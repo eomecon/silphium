@@ -43,17 +43,26 @@ runtime（外壳）：task intake → lease → 事件日志 → workspace 生�
 
 ## 五、接入方案（下一步，暂不改造 heron）
 
-目标：silphium 能执行简单任务，先不做交互式工具调用。
+目标：在对话里就能派发执行，不做独立子命令。用户在 chat 里说"把这个仓库的 README 补一句构建说明"，模型自己决定调用执行工具，过程与结果都在对话里。
 
-1. 新子命令 `silphium run "<任务>"`：
-   - 参数：`--workdir`（必填，缺省当前目录）、`--model`、`--max-steps`、`--mode yolo|confirm`、`--dry-run`。
-   - 直接调用 `heron.Run`，`OnEvent` 逐条打到终端。
-   - 先只支持 `Local` 环境；docker 留给后面。
-2. 事件落库：把 `Event{Kind, Detail}` 写进已有的 `run_event` 表（表建好了但一直没写入），字段：`run, seq, kind, detail`。这一步让执行过程可查，也为以后搬远端做准备。
-3. 与对话的关系：`run` 是独立子命令，不接进 `chat`。`chat` 里想触发执行，以后再加工具调用（那是 M4）。
-4. 依赖：silphium 的 `go.mod` 加 `github.com/eomecon/heron`（本地 replace 到 ../heron，等 heron 发 tag 再换版本）。
+工具形态取"子任务"，不取"单条命令"：
 
-验收：在一个临时 git 仓库里 `silphium run "把这个仓库的 README 补一句构建说明"`，能看到逐条 bash 执行、结束后 `run_event` 里有完整记录。
+- 单条命令（`exec(cmd)`）等于把 silphium 自己变成 agent loop，heron 的轨迹、限额、审批、跑分全部用不上。
+- 子任务（`task(instruction, workdir)`）复用 `heron.Run` 的整套执行能力，silphium 的 core 只负责对话与派发。
+
+要做的事：
+
+1. `internal/llm` 支持 tool calling：请求带 `tools`，响应解析 `tool_calls`（当前只解 `delta.content`），并能回传 `role=tool` 的消息。这是整件事的前提，没有它就没有"派发"。
+2. `internal/core` 的对话循环加工具轮：模型返回 tool_calls → 执行 → 结果作为 tool 消息回灌 → 继续，直到模型不再调用工具。设最大工具轮数，防止打转。
+3. 新增 `internal/tools`（新包）：
+   - `exec_task` 工具，参数 `{instruction, workdir?, max_steps?}`，内部调 `heron.Run`。
+   - `OnEvent` 逐条转成 `run_event`（`run, seq, kind, detail`），并在对话里以执行块展示：命令、输出、退出码。
+   - 工具结果只回灌 `Result.Output` 与是否失败，不把整段轨迹塞进上下文。
+4. 审批：`Mode` 用 `confirm`，`Confirm` 回调接到 CLI 的 y/n 提示；拒绝时**不 abort 任务**，而是把"用户拒绝 + 理由"作为工具结果回灌，让模型自己改方案。这条和 heron 现有的 abort 语义不同，需要工具层处理。
+5. 依赖：`go.mod` 加 `github.com/eomecon/heron`，本地 `replace` 到 `../heron`，等 heron 发 tag 再换版本。
+
+验收：在 chat 里说"把这个仓库的 README 补一句构建说明"，模型调工具、逐条命令可见、确认两次、拒绝一次后改方案、最终 README 被改且 `run_event` 有完整记录。
+
 
 ## 六、以后才做的 heron 改造（不着急）
 
@@ -65,5 +74,5 @@ runtime（外壳）：task intake → lease → 事件日志 → workspace 生�
 
 ## 七、待定
 
-- `run` 的审批：默认 yolo 还是 confirm？在 CLI 里 confirm 需要终端交互，非交互场景要提供 `--yes`。
-- 一次 `run` 算不算一条记忆来源？按 plan.md 第六节，只有对话轮次进记忆；执行记录要不要也抽取，等 M2 跑一段再定。
+- 审批粒度：每条命令确认太烦，按"每次派发的第一个危险命令"确认还是按任务级授权一次，等真用过再定。
+- 一次 `exec_task` 算不算一条记忆来源？按 plan.md 第六节，只有对话轮次进记忆；执行记录要不要也抽取，等 M2 跑一段再定。
