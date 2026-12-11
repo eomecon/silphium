@@ -1,0 +1,127 @@
+// Package core defines the agent loop contract: one Input in, a stream of
+// Events out.
+//
+// The package must not import internal/store or internal/transport. Everything
+// it needs arrives through Input or one of the interfaces below, so the same
+// core can be driven by the CLI today and by a TUI later.
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+)
+
+// Core runs one interaction: assemble the context, generate, propose memory.
+type Core interface {
+	// Run starts a run and streams its events. The channel closes when the run
+	// reaches a terminal state. The error covers failures to start at all.
+	Run(ctx context.Context, in Input) (<-chan Event, error)
+}
+
+// Memory is the knowledge store the core talks to. v1 only writes candidates;
+// adopting one is a human decision.
+type Memory interface {
+	Recall(ctx context.Context, q Query) ([]Item, error)
+	Propose(ctx context.Context, c Candidate) (string, error)
+	Adopt(ctx context.Context, id string) error
+}
+
+// Tools is the tool registry. v1 has no tools; the interface exists so adding
+// them later does not change Core.
+type Tools interface {
+	List() []Tool
+	Execute(ctx context.Context, name string, args json.RawMessage) (string, error)
+}
+
+// Tool describes one callable tool.
+type Tool struct {
+	Name       string
+	Schema     string // JSON Schema
+	Capability string // read | write | exec | net
+}
+
+// Input is one user turn plus the context assembled for it.
+type Input struct {
+	RunID       string
+	SessionID   string
+	Text        string
+	History     []Message
+	Memories    []Item
+	Attachments []Attachment
+}
+
+// Message is one past turn included in the context.
+type Message struct {
+	Role    string
+	Content string
+}
+
+// Attachment is a file or a long text attached to the current turn.
+type Attachment struct {
+	Name   string
+	Mime   string
+	Size   int64
+	Path   string
+	SHA256 string
+}
+
+// Query narrows a recall request.
+type Query struct {
+	Text  string
+	Scope string
+	Limit int
+}
+
+// Item is one memory returned by Recall.
+type Item struct {
+	ID         string
+	Scope      string
+	Type       string
+	Content    string
+	Status     string
+	SourceTurn string
+}
+
+// Candidate is a memory proposed by the core and not yet adopted.
+type Candidate struct {
+	Scope      string
+	Type       string
+	Content    string
+	SourceTurn string
+	Dedupe     string
+}
+
+// EventType names a streamed event. The values match the run_event table.
+type EventType string
+
+const (
+	EventRunStart       EventType = "run.start"
+	EventTextDelta      EventType = "text.delta"
+	EventMemoryProposed EventType = "memory.proposed"
+	EventRunEnd         EventType = "run.end"
+	EventError          EventType = "error"
+)
+
+// RunState is where a run stands. awaiting_approval arrives with tools.
+type RunState string
+
+const (
+	RunQueued  RunState = "queued"
+	RunRunning RunState = "running"
+	RunDone    RunState = "done"
+	RunFailed  RunState = "failed"
+	RunAborted RunState = "aborted"
+)
+
+// Event is one item in the run stream.
+type Event struct {
+	Type    EventType
+	RunID   string
+	Seq     int
+	Text    string          // text.delta
+	State   RunState        // run.start, run.end
+	Payload json.RawMessage // event specific payload
+	Err     error           // error
+	At      time.Time
+}
