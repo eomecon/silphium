@@ -11,7 +11,7 @@
 
 ```sh
 make db        # 前台启动数据库，数据在 var/data/silphium.db
-make schema    # 应用 schema/0001_init.surql，幂等
+make schema    # 按编号应用 schema/*.surql，幂等
 make build
 ./bin/silphium doctor
 ./bin/silphium chat
@@ -30,4 +30,7 @@ make build
 ## 当前状态
 
 M0 骨架：echo core（把输入原样当回复，逐块发出），不接模型，没有工具、web 和 TUI。
+
+模型报错、Ctrl-C 中断时，屏幕上已经出现的半截回复会存成中断态（`turn.interrupted`）：
+留在库里可查，但不进入下一轮上下文，不会被当成完整回答。
 设计与后续里程碑见 `docs/plan.md`。

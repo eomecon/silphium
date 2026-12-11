@@ -23,12 +23,15 @@ db:
 		exec "$$bin" start --user "$(DB_USER)" --pass "$(DB_PASS)" --bind "$(BIND)" "surrealkv://$(DB_PATH)"; \
 	}
 
-# Apply schema/0001_init.surql. Every statement is idempotent, so this is safe
-# to run any number of times. The SurrealDB CLI drops a history.txt in the
-# working directory, so it runs from var/tmp.
+# Apply every numbered migration in schema/, in file order. All statements are
+# idempotent, so this is safe to run any number of times. The SurrealDB CLI drops
+# a history.txt in the working directory, so it runs from var/tmp.
 schema:
 	@mkdir -p var/tmp
-	@bin=$$(scripts/install-surreal.sh) && cd var/tmp && "$$bin" sql -e "$(ENDPOINT)" -u "$(DB_USER)" -p "$(DB_PASS)" --ns "$(NS)" --db "$(DB)" < "$(CURDIR)/schema/0001_init.surql"
+	@bin=$$(scripts/install-surreal.sh) && for f in "$(CURDIR)"/schema/*.surql; do \
+		echo "应用 $$f"; \
+		(cd var/tmp && "$$bin" sql -e "$(ENDPOINT)" -u "$(DB_USER)" -p "$(DB_PASS)" --ns "$(NS)" --db "$(DB)" < "$$f") || exit 1; \
+	done
 
 build:
 	$(GO) build -o bin/silphium ./cmd/silphium

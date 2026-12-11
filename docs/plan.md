@@ -61,6 +61,24 @@ type Tool struct {
 
 唯一硬约束：`internal/core` 不得 import `internal/transport` 和 `internal/store`。违反这条，第二版要重写。
 
+事件流是唯一跨层契约，所以错误必须是能直接落库的形状：
+
+```go
+type Event struct {
+    Type    EventType // run.start | text.delta | memory.proposed | run.end | error
+    RunID   string
+    Seq     int
+    Text    string          // text.delta
+    State   RunState        // run.start, run.end
+    Payload json.RawMessage
+    Code    string          // error，以及没到 done 的 run.end
+    Message string          // 与 Code 成对，人能读
+    At      time.Time
+}
+```
+
+错误不用 `error` 类型：`run_event.payload` 要原样写进库，`error` 序列化后什么都不剩。所以错误一律是 `code + message` 两个字符串。`canceled`、`internal` 是 core 自己定义的 code，接模型后还会有上游报错的 code。
+
 core 在 v1 里的循环只有三段：组装上下文（最近 N 轮 + 召回记忆 + 本轮附件）→ 流式生成 → 抽取候选。没有工具循环。
 
 ## 四、数据模型
@@ -68,7 +86,7 @@ core 在 v1 里的循环只有三段：组装上下文（最近 N 轮 + 召回�
 | 表 | 关键字段 | 可变性 |
 | --- | --- | --- |
 | `session` | title, created_at, archived | 可改名、可归档 |
-| `turn` | session, seq, role, content, model, usage | 只追加 |
+| `turn` | session, seq, role, content, model, usage, interrupted | 只追加 |
 | `attach` | turn, name, mime, size, path, sha256 | 只追加 |
 | `run_event` | run, seq, type, payload | 只追加 |
 | `memory` | scope, type, content, status, source_turn, dedupe, superseded_by | 可 supersede，不物理删除 |
@@ -115,6 +133,10 @@ queued → running → done | failed | aborted
 
 事件：`run.start`、`text.delta`、`memory.proposed`、`run.end`、`error`。
 
+终止态只有一种正常结束：真的收到 `run.end` 且状态是 `done`。流提前关闭、ctx 取消、进程被杀都算没正常结束，按 `failed` / `aborted` 处理。core 在取消路径上要用一个短超时补发 `run.end(aborted)`，带上 `code` 和 `message`，否则 transport 只能看到一个空荡荡的 channel 关闭。
+
+落库时序与终止态解耦：本轮只要产生过内容，就一定追加 assistant turn——正常结束是 `interrupted=false`，其余是 `interrupted=true`。中断的那条留在库里可查，但组装上下文时跳过，半截回答不能当完整回答用。用户已经看到的内容不落库，库里的历史和屏幕就会互相矛盾，下一轮模型拿到的是错上下文。
+
 v1 没有审批状态。加工具之后会插入 `awaiting_approval`，那时它必须是落库状态而不是阻塞的 goroutine，这样进程被杀也能接着等。
 
 ## 六、记忆准入
@@ -147,7 +169,7 @@ v1 没有工具，知识几乎全部来自"你贴给它的东西"，所以 `atta
 
 工具、编排、runtime 在 M3 之后另立计划。
 
-M0 已完成并验收（afc57ea）：doctor 连上 4.0.2、schema 幂等、chat 两句后 `--resume` 读到 4 个 turn、重启进程数据仍在、`go list -deps ./internal/core` 不含 store/transport。
+M0 已完成并验收（afc57ea）：doctor 连上 4.0.2、schema 幂等、chat 两句后 `--resume` 读到 4 个 turn、重启进程数据仍在、`go list -deps ./internal/core` 不含 store/transport。评审出的两个 P0（assistant 落库时序、缺 `run.end` 被当成功）与 seq 冲突重试已修：中断的半截回复带 `turn.interrupted` 落库、不进上下文，schema 由 `schema/0002_turn_interrupted.surql` 补字段。
 
 判断点：M2 跑完如果这个库对你没用，加编排也救不了它。
 

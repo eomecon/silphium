@@ -114,6 +114,14 @@ const (
 	RunAborted RunState = "aborted"
 )
 
+// Error codes carried by an error event, and by a run.end that did not reach
+// done. They are plain strings on purpose: an error must survive a round trip
+// through run_event.payload, and a Go error value does not.
+const (
+	CodeCanceled = "canceled" // the caller cancelled the run
+	CodeInternal = "internal" // the core itself failed
+)
+
 // Event is one item in the run stream.
 type Event struct {
 	Type    EventType
@@ -122,6 +130,12 @@ type Event struct {
 	Text    string          // text.delta
 	State   RunState        // run.start, run.end
 	Payload json.RawMessage // event specific payload
-	Err     error           // error
+	Code    string          // error, and run.end when it is not done
+	Message string          // error detail, paired with Code; human readable
 	At      time.Time
+}
+
+// Ended reports whether ev is the run.end of a successfully finished run.
+func (ev Event) Ended() bool {
+	return ev.Type == EventRunEnd && ev.State == RunDone
 }

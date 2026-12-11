@@ -29,28 +29,46 @@ var requiredIndexes = map[string][]string{
 	"doc":       {"doc_title_ft", "doc_body_ft"},
 }
 
+// requiredFields maps a table to fields doctor expects on it. Fields added by a
+// later migration belong here too: a SCHEMAFULL table rejects writes to an
+// undefined field, so a missing one breaks the app, not just a query.
+var requiredFields = map[string][]string{
+	"turn": {"interrupted"},
+}
+
 // SchemaStatus reports what the database is missing.
 type SchemaStatus struct {
 	MissingTables    []string
 	MissingAnalyzers []string
 	MissingIndexes   []string
+	MissingFields    []string
 }
 
-// Ready reports whether every table, analyzer and index exists.
+// Ready reports whether every table, analyzer, index and field exists.
 func (s SchemaStatus) Ready() bool {
-	return len(s.MissingTables) == 0 && len(s.MissingAnalyzers) == 0 && len(s.MissingIndexes) == 0
+	return len(s.MissingTables) == 0 && len(s.MissingAnalyzers) == 0 &&
+		len(s.MissingIndexes) == 0 && len(s.MissingFields) == 0
 }
 
-// ApplySchema executes the embedded schema statement by statement, so a failure
-// names the statement that broke. Every statement is idempotent.
+// ApplySchema executes the embedded migrations in file order, statement by
+// statement, so a failure names the file and statement that broke. Every
+// statement is idempotent, so applying the whole set again is a no-op.
 func (s *Store) ApplySchema(ctx context.Context) (int, error) {
-	statements := SplitStatements(root.SchemaV1)
-	for i, stmt := range statements {
-		if _, err := surrealdb.Query[any](ctx, s.db, stmt, nil); err != nil {
-			return i, fmt.Errorf("第 %d 条 schema 语句失败: %w\n%s", i+1, err, stmt)
+	migrations, err := root.Migrations()
+	if err != nil {
+		return 0, err
+	}
+
+	applied := 0
+	for _, migration := range migrations {
+		for i, stmt := range SplitStatements(migration.SQL) {
+			if _, err := surrealdb.Query[any](ctx, s.db, stmt, nil); err != nil {
+				return applied, fmt.Errorf("%s 第 %d 条语句失败: %w\n%s", migration.Name, i+1, err, stmt)
+			}
+			applied++
 		}
 	}
-	return len(statements), nil
+	return applied, nil
 }
 
 // SchemaStatus reads the live definitions and lists what is missing.
@@ -74,9 +92,20 @@ func (s *Store) SchemaStatus(ctx context.Context) (SchemaStatus, error) {
 		}
 	}
 
-	tables := make([]string, 0, len(requiredIndexes))
+	// One INFO FOR TABLE per table feeds both the index and the field checks.
+	tables := make([]string, 0, len(requiredIndexes)+len(requiredFields))
+	seen := make(map[string]bool, len(requiredIndexes)+len(requiredFields))
 	for table := range requiredIndexes {
-		tables = append(tables, table)
+		if !seen[table] {
+			seen[table] = true
+			tables = append(tables, table)
+		}
+	}
+	for table := range requiredFields {
+		if !seen[table] {
+			seen[table] = true
+			tables = append(tables, table)
+		}
 	}
 	sort.Strings(tables)
 
@@ -90,6 +119,11 @@ func (s *Store) SchemaStatus(ctx context.Context) (SchemaStatus, error) {
 				status.MissingIndexes = append(status.MissingIndexes, table+"."+index)
 			}
 		}
+		for _, field := range requiredFields[table] {
+			if _, ok := got.Fields[field]; !ok {
+				status.MissingFields = append(status.MissingFields, table+"."+field)
+			}
+		}
 	}
 
 	return status, nil
@@ -101,6 +135,7 @@ type infoDB struct {
 }
 
 type infoTable struct {
+	Fields  map[string]string `json:"fields"`
 	Indexes map[string]string `json:"indexes"`
 }
 

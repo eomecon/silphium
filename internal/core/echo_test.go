@@ -71,7 +71,21 @@ func TestEchoStopsOnCancel(t *testing.T) {
 		t.Fatalf("first event = %q", first.Type)
 	}
 	cancel()
-	for range events {
+
+	// A cancelled run must still report how it ended, and it must never claim
+	// done: the transport decides what to persist from this last event.
+	var last Event
+	for ev := range events {
+		last = ev
+	}
+	if last.Type != EventRunEnd {
+		t.Fatalf("last event = %q, want run.end", last.Type)
+	}
+	if last.State != RunAborted {
+		t.Fatalf("run.end state = %q, want aborted", last.State)
+	}
+	if last.Code != CodeCanceled || last.Message == "" {
+		t.Fatalf("run.end code/message = %q/%q, want a cancelled run with a reason", last.Code, last.Message)
 	}
 }
 

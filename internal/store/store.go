@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	surrealdb "github.com/surrealdb/surrealdb.go/v2"
@@ -19,6 +20,9 @@ var (
 	ErrSessionNotFound = errors.New("会话不存在")
 	// ErrNoSession is returned when no session has been created yet.
 	ErrNoSession = errors.New("还没有任何会话")
+	// ErrSeqConflict is returned when two writers picked the same (session, seq)
+	// and the retry did not settle it either.
+	ErrSeqConflict = errors.New("会话内 seq 冲突")
 )
 
 // Config is how to reach the database. Zero values fall back to the local
@@ -59,7 +63,11 @@ type Turn struct {
 	Seq       int
 	Role      string
 	Content   string
-	CreatedAt time.Time
+	// Interrupted marks an assistant reply that was cut short (model error,
+	// Ctrl-C, killed process). The row is kept for audit but never replayed as
+	// context: a half answer must not pass as a complete one.
+	Interrupted bool
+	CreatedAt   time.Time
 }
 
 // Store is a thin wrapper around one SurrealDB connection.
@@ -162,19 +170,51 @@ func (s *Store) LatestSession(ctx context.Context) (Session, error) {
 	return rows[0].session(), nil
 }
 
-// AppendTurn adds one turn, choosing the next seq inside the database so the
-// unique index on (session, seq) is the source of truth.
-func (s *Store) AppendTurn(ctx context.Context, sessionID, role, content string) (Turn, error) {
+// AppendTurn adds one turn and returns it. seq comes from a read-then-write in
+// the database, so two writers can pick the same value; then the unique index on
+// (session, seq) rejects the loser and one retry settles it. Any other failure
+// is reported as is, so callers can tell a race from a real error with
+// errors.Is(err, ErrSeqConflict).
+func (s *Store) AppendTurn(ctx context.Context, sessionID, role, content string, interrupted bool) (Turn, error) {
+	return appendWithRetry(func() (Turn, error) {
+		return s.appendTurn(ctx, sessionID, role, content, interrupted)
+	})
+}
+
+// appendWithRetry tolerates one lost race on (session, seq): the loser re-reads
+// the max seq and tries once more. Any other failure is returned unchanged, so
+// errors.Is(err, ErrSeqConflict) stays the way to tell a race from a real error.
+func appendWithRetry(create func() (Turn, error)) (Turn, error) {
+	const attempts = 2
+	var conflict error
+	for attempt := 0; attempt < attempts; attempt++ {
+		turn, err := create()
+		if err == nil {
+			return turn, nil
+		}
+		if !errors.Is(err, ErrSeqConflict) {
+			return Turn{}, err
+		}
+		conflict = err
+	}
+	return Turn{}, fmt.Errorf("追加 turn 失败，%d 次仍冲突: %w", attempts, conflict)
+}
+
+func (s *Store) appendTurn(ctx context.Context, sessionID, role, content string, interrupted bool) (Turn, error) {
 	rows, err := list[turnRow](ctx, s.db, `
 		CREATE turn SET
 			session = type::record($sid),
 			seq = ((SELECT VALUE seq FROM turn WHERE session = type::record($sid) ORDER BY seq DESC LIMIT 1)[0] ?? 0) + 1,
 			role = $role,
 			content = $content,
+			interrupted = $interrupted,
 			created_at = time::now();`,
-		map[string]any{"sid": sessionID, "role": role, "content": content})
+		map[string]any{"sid": sessionID, "role": role, "content": content, "interrupted": interrupted})
 	if err != nil {
-		return Turn{}, err
+		if isSeqConflict(err) {
+			return Turn{}, fmt.Errorf("%w: %v", ErrSeqConflict, err)
+		}
+		return Turn{}, fmt.Errorf("追加 turn 失败: %w", err)
 	}
 	if len(rows) == 0 {
 		return Turn{}, fmt.Errorf("追加 turn 没有返回记录")
@@ -182,27 +222,62 @@ func (s *Store) AppendTurn(ctx context.Context, sessionID, role, content string)
 	return rows[0].turn(), nil
 }
 
-// Turns returns every turn of a session in seq order.
-func (s *Store) Turns(ctx context.Context, sessionID string) ([]Turn, error) {
-	return s.turns(ctx, sessionID, 0)
+// seqConflictIndex is the unique index AppendTurn races on, and
+// seqConflictMarker is how SurrealDB 4.0 words the violation:
+//
+//	Database index `turn_session_seq` already contains [session:x, 7], with record `turn:y`
+const (
+	seqConflictIndex  = "turn_session_seq"
+	seqConflictMarker = "already contains"
+)
+
+// isSeqConflict reports whether err is that index rejecting a duplicate seq.
+// The SDK only hands back a *surrealdb.QueryError carrying the server text, so
+// matching on it is the only signal available.
+func isSeqConflict(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	var qe *surrealdb.QueryError
+	if errors.As(err, &qe) {
+		msg = qe.Message
+	}
+	return strings.Contains(msg, seqConflictIndex) && strings.Contains(msg, seqConflictMarker)
 }
 
-// RecentTurns returns at most n of the newest turns, oldest first.
-func (s *Store) RecentTurns(ctx context.Context, sessionID string, n int) ([]Turn, error) {
+// Turns returns every turn of a session in seq order, including interrupted
+// replies: the table is the audit trail.
+func (s *Store) Turns(ctx context.Context, sessionID string) ([]Turn, error) {
+	return s.turns(ctx, sessionID, 0, false)
+}
+
+// ContextTurns returns at most n of the newest replayable turns, oldest first.
+// Interrupted replies are skipped: they stay in the table for the human, not for
+// the model.
+func (s *Store) ContextTurns(ctx context.Context, sessionID string, n int) ([]Turn, error) {
 	if n <= 0 {
 		return nil, fmt.Errorf("n 必须大于 0")
 	}
-	return s.turns(ctx, sessionID, n)
+	return s.turns(ctx, sessionID, n, true)
 }
 
-func (s *Store) turns(ctx context.Context, sessionID string, limit int) ([]Turn, error) {
-	query := `SELECT id, session, seq, role, content, created_at FROM turn WHERE session = type::record($sid) ORDER BY seq ASC;`
+func (s *Store) turns(ctx context.Context, sessionID string, limit int, replayOnly bool) ([]Turn, error) {
+	where := "session = type::record($sid)"
+	if replayOnly {
+		where += " AND interrupted = false"
+	}
+	order, limitClause := "ASC", ""
 	vars := map[string]any{"sid": sessionID}
 	if limit > 0 {
-		query = `SELECT id, session, seq, role, content, created_at FROM turn WHERE session = type::record($sid) ORDER BY seq DESC LIMIT $limit;`
+		// Walk backwards to keep the newest n rows, then flip below.
+		order, limitClause = "DESC", " LIMIT $limit"
 		vars["limit"] = limit
 	}
 
+	query := fmt.Sprintf(
+		"SELECT id, session, seq, role, content, interrupted, created_at FROM turn WHERE %s ORDER BY seq %s%s;",
+		where, order, limitClause)
 	rows, err := list[turnRow](ctx, s.db, query, vars)
 	if err != nil {
 		return nil, err
@@ -213,7 +288,6 @@ func (s *Store) turns(ctx context.Context, sessionID string, limit int) ([]Turn,
 		turns = append(turns, row.turn())
 	}
 	if limit > 0 {
-		// The query walked backwards to keep the newest n rows.
 		for i, j := 0, len(turns)-1; i < j; i, j = i+1, j-1 {
 			turns[i], turns[j] = turns[j], turns[i]
 		}
@@ -240,22 +314,24 @@ func (r sessionRow) session() Session {
 }
 
 type turnRow struct {
-	ID        *models.RecordID `json:"id,omitempty"`
-	Session   *models.RecordID `json:"session"`
-	Seq       int              `json:"seq"`
-	Role      string           `json:"role"`
-	Content   string           `json:"content"`
-	CreatedAt time.Time        `json:"created_at"`
+	ID          *models.RecordID `json:"id,omitempty"`
+	Session     *models.RecordID `json:"session"`
+	Seq         int              `json:"seq"`
+	Role        string           `json:"role"`
+	Content     string           `json:"content"`
+	Interrupted bool             `json:"interrupted"`
+	CreatedAt   time.Time        `json:"created_at"`
 }
 
 func (r turnRow) turn() Turn {
 	return Turn{
-		ID:        recordID(r.ID),
-		SessionID: recordID(r.Session),
-		Seq:       r.Seq,
-		Role:      r.Role,
-		Content:   r.Content,
-		CreatedAt: r.CreatedAt,
+		ID:          recordID(r.ID),
+		SessionID:   recordID(r.Session),
+		Seq:         r.Seq,
+		Role:        r.Role,
+		Content:     r.Content,
+		Interrupted: r.Interrupted,
+		CreatedAt:   r.CreatedAt,
 	}
 }
 
