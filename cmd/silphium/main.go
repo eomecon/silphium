@@ -51,6 +51,7 @@ func usage() {
 chat 参数:
   --resume   续最近一个会话
   --new      开新会话（默认）
+  --echo-delay  每块之间的延迟（如 20ms），用来手工验证中断；接模型后无用
 
 数据库参数（doctor 与 chat 都接受）:
   --endpoint  SurrealDB 地址，默认 ws://127.0.0.1:8000
@@ -118,6 +119,7 @@ func runChat(args []string) error {
 	db := registerDBFlags(fs)
 	resume := fs.Bool("resume", false, "续最近一个会话")
 	fresh := fs.Bool("new", false, "开一个新会话（默认行为）")
+	echoDelay := fs.Duration("echo-delay", 0, "echo core 每块之间的延迟，用来手工验证中断，接模型后无用")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -139,9 +141,11 @@ func runChat(args []string) error {
 		return cli.ErrSchemaMissing
 	}
 
+	echo := core.NewEcho()
+	echo.Delay = *echoDelay
 	app := &cli.App{
 		Store: s,
-		Core:  core.NewEcho(),
+		Core:  echo,
 		In:    os.Stdin,
 		Out:   os.Stdout,
 	}

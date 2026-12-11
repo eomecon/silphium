@@ -1,0 +1,390 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/eomecon/silphium/internal/core"
+	"github.com/eomecon/silphium/internal/store"
+)
+
+// fakeStore keeps turns in memory. AppendTurn honours ctx, so a write on a
+// cancelled context fails exactly like the real store does: that is how the
+// cancellation test proves the partial reply is saved on a detached context.
+type fakeStore struct {
+	mu       sync.Mutex
+	sessions []store.Session
+	turns    []store.Turn
+	seq      int
+}
+
+func newFakeStore() *fakeStore { return &fakeStore{} }
+
+func (s *fakeStore) Config() store.Config                    { return store.Config{} }
+func (s *fakeStore) Health(context.Context) error            { return nil }
+func (s *fakeStore) Version(context.Context) (string, error) { return "fake", nil }
+func (s *fakeStore) SchemaStatus(context.Context) (store.SchemaStatus, error) {
+	return store.SchemaStatus{}, nil
+}
+
+func (s *fakeStore) CreateSession(_ context.Context, title string) (store.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if title == "" {
+		title = "新会话"
+	}
+	session := store.Session{ID: fmt.Sprintf("session:%d", len(s.sessions)), Title: title}
+	s.sessions = append(s.sessions, session)
+	return session, nil
+}
+
+func (s *fakeStore) LatestSession(context.Context) (store.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.sessions) == 0 {
+		return store.Session{}, store.ErrNoSession
+	}
+	return s.sessions[len(s.sessions)-1], nil
+}
+
+func (s *fakeStore) Turns(_ context.Context, sessionID string) ([]store.Turn, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]store.Turn, 0, len(s.turns))
+	for _, turn := range s.turns {
+		if turn.SessionID == sessionID {
+			out = append(out, turn)
+		}
+	}
+	return out, nil
+}
+
+func (s *fakeStore) ContextTurns(_ context.Context, sessionID string, n int) ([]store.Turn, error) {
+	if n <= 0 {
+		return nil, errors.New("n 必须大于 0")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	replayable := make([]store.Turn, 0, len(s.turns))
+	for _, turn := range s.turns {
+		if turn.SessionID == sessionID && !turn.Interrupted {
+			replayable = append(replayable, turn)
+		}
+	}
+	if len(replayable) > n {
+		replayable = replayable[len(replayable)-n:]
+	}
+	return replayable, nil
+}
+
+func (s *fakeStore) AppendTurn(ctx context.Context, sessionID, role, content string, interrupted bool) (store.Turn, error) {
+	if err := ctx.Err(); err != nil {
+		return store.Turn{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.seq++
+	turn := store.Turn{
+		ID:          fmt.Sprintf("turn:%d", s.seq),
+		SessionID:   sessionID,
+		Seq:         s.seq,
+		Role:        role,
+		Content:     content,
+		Interrupted: interrupted,
+	}
+	s.turns = append(s.turns, turn)
+	return turn, nil
+}
+
+// scriptCore runs one scripted event stream and records the Input it was given.
+type scriptCore struct {
+	script func(ctx context.Context, out chan<- core.Event)
+	input  core.Input
+}
+
+func (c *scriptCore) Run(ctx context.Context, in core.Input) (<-chan core.Event, error) {
+	c.input = in
+	out := make(chan core.Event)
+	go func() {
+		defer close(out)
+		c.script(ctx, out)
+	}()
+	return out, nil
+}
+
+// emit sends one event, giving up when the run is cancelled.
+func emit(ctx context.Context, out chan<- core.Event, ev core.Event) bool {
+	select {
+	case out <- ev:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func newTestApp(t *testing.T) (*App, *fakeStore, *bytes.Buffer, store.Session) {
+	t.Helper()
+	st := newFakeStore()
+	out := &bytes.Buffer{}
+	session, err := st.CreateSession(context.Background(), "测试会话")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	return &App{Store: st, Out: out}, st, out, session
+}
+
+// TestTurnKeepsPartialReplyWhenStreamClosesWithoutRunEnd is the first P0 case: a
+// core that just stops. The text the user saw must be stored, marked
+// interrupted, and kept out of the next prompt.
+func TestTurnKeepsPartialReplyWhenStreamClosesWithoutRunEnd(t *testing.T) {
+	app, st, out, session := newTestApp(t)
+	closing := &scriptCore{script: func(ctx context.Context, out chan<- core.Event) {
+		emit(ctx, out, core.Event{Type: core.EventRunStart, State: core.RunRunning})
+		emit(ctx, out, core.Event{Type: core.EventTextDelta, Text: "半截"})
+		emit(ctx, out, core.Event{Type: core.EventTextDelta, Text: "回复"})
+		// No run.end: the channel closes here.
+	}}
+	app.Core = closing
+
+	if err := app.turn(context.Background(), session.ID, "第一句"); err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+
+	turns, err := st.Turns(context.Background(), session.ID)
+	if err != nil {
+		t.Fatalf("Turns: %v", err)
+	}
+	if len(turns) != 2 {
+		t.Fatalf("stored %d turns, want 2: %+v", len(turns), turns)
+	}
+	if turns[0].Role != "user" || turns[0].Content != "第一句" || turns[0].Interrupted {
+		t.Fatalf("user turn = %+v", turns[0])
+	}
+	if turns[1].Role != "assistant" || turns[1].Content != "半截回复" {
+		t.Fatalf("assistant turn = %+v", turns[1])
+	}
+	if !turns[1].Interrupted {
+		t.Fatal("assistant turn is not marked interrupted")
+	}
+	if !strings.Contains(out.String(), "没有收到 run.end") {
+		t.Fatalf("output does not explain the interruption: %q", out.String())
+	}
+
+	// The half reply must not come back as context for the next turn.
+	next := &scriptCore{script: func(ctx context.Context, out chan<- core.Event) {
+		emit(ctx, out, core.Event{Type: core.EventTextDelta, Text: "ok"})
+		emit(ctx, out, core.Event{Type: core.EventRunEnd, State: core.RunDone})
+	}}
+	app.Core = next
+	if err := app.turn(context.Background(), session.ID, "第二句"); err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	if len(next.input.History) != 1 {
+		t.Fatalf("history = %+v, want only the first user turn", next.input.History)
+	}
+	if next.input.History[0].Role != "user" || next.input.History[0].Content != "第一句" {
+		t.Fatalf("history = %+v", next.input.History)
+	}
+}
+
+// TestTurnKeepsPartialReplyWhenCoreSendsErrorEvent is the second P0 case: a core
+// that emits text and then an error event with a serialisable code and message.
+func TestTurnKeepsPartialReplyWhenCoreSendsErrorEvent(t *testing.T) {
+	app, st, out, session := newTestApp(t)
+	failing := &scriptCore{script: func(ctx context.Context, out chan<- core.Event) {
+		emit(ctx, out, core.Event{Type: core.EventRunStart, State: core.RunRunning})
+		emit(ctx, out, core.Event{Type: core.EventTextDelta, Text: "说到一半"})
+		emit(ctx, out, core.Event{Type: core.EventError, Code: "upstream", Message: "连接被重置"})
+		// A failed run that also never sends run.end.
+	}}
+	app.Core = failing
+
+	if err := app.turn(context.Background(), session.ID, "讲个长的"); err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+
+	turns, err := st.Turns(context.Background(), session.ID)
+	if err != nil {
+		t.Fatalf("Turns: %v", err)
+	}
+	if len(turns) != 2 {
+		t.Fatalf("stored %d turns, want 2: %+v", len(turns), turns)
+	}
+	if !turns[1].Interrupted || turns[1].Content != "说到一半" {
+		t.Fatalf("assistant turn = %+v", turns[1])
+	}
+	// The code and message must survive to the terminal; an error value would not.
+	if !strings.Contains(out.String(), "upstream: 连接被重置") {
+		t.Fatalf("output lost the error code/message: %q", out.String())
+	}
+
+	next := &scriptCore{script: func(ctx context.Context, out chan<- core.Event) {
+		emit(ctx, out, core.Event{Type: core.EventTextDelta, Text: "ok"})
+		emit(ctx, out, core.Event{Type: core.EventRunEnd, State: core.RunDone})
+	}}
+	app.Core = next
+	if err := app.turn(context.Background(), session.ID, "再来"); err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	for _, message := range next.input.History {
+		if message.Content == "说到一半" {
+			t.Fatalf("interrupted reply leaked into history: %+v", next.input.History)
+		}
+	}
+}
+
+// TestTurnDropsEmptyReplyWhenRunFails: nothing was produced, so there is no reply
+// to keep, and the user gets the reason as an error.
+func TestTurnDropsEmptyReplyWhenRunFails(t *testing.T) {
+	app, st, _, session := newTestApp(t)
+	app.Core = &scriptCore{script: func(ctx context.Context, out chan<- core.Event) {
+		emit(ctx, out, core.Event{Type: core.EventError, Code: "upstream", Message: "boom"})
+	}}
+
+	err := app.turn(context.Background(), session.ID, "第一句")
+	if err == nil || !strings.Contains(err.Error(), "upstream: boom") {
+		t.Fatalf("turn error = %v, want the core's code and message", err)
+	}
+
+	turns, err := st.Turns(context.Background(), session.ID)
+	if err != nil {
+		t.Fatalf("Turns: %v", err)
+	}
+	if len(turns) != 1 || turns[0].Role != "user" {
+		t.Fatalf("turns = %+v, want only the user turn", turns)
+	}
+}
+
+// TestTurnStoresCompleteReplyOnDone: the ordinary path still stores a reply that
+// does reach the next context.
+func TestTurnStoresCompleteReplyOnDone(t *testing.T) {
+	app, st, _, session := newTestApp(t)
+	app.Core = &scriptCore{script: func(ctx context.Context, out chan<- core.Event) {
+		emit(ctx, out, core.Event{Type: core.EventRunStart, State: core.RunRunning})
+		emit(ctx, out, core.Event{Type: core.EventTextDelta, Text: "完整回复"})
+		emit(ctx, out, core.Event{Type: core.EventRunEnd, State: core.RunDone})
+	}}
+
+	if err := app.turn(context.Background(), session.ID, "第一句"); err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+
+	turns, err := st.Turns(context.Background(), session.ID)
+	if err != nil {
+		t.Fatalf("Turns: %v", err)
+	}
+	if len(turns) != 2 || turns[1].Interrupted || turns[1].Content != "完整回复" {
+		t.Fatalf("turns = %+v", turns)
+	}
+
+	next := &scriptCore{script: func(ctx context.Context, out chan<- core.Event) {
+		emit(ctx, out, core.Event{Type: core.EventTextDelta, Text: "ok"})
+		emit(ctx, out, core.Event{Type: core.EventRunEnd, State: core.RunDone})
+	}}
+	app.Core = next
+	if err := app.turn(context.Background(), session.ID, "第二句"); err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	if len(next.input.History) != 2 || next.input.History[1].Content != "完整回复" {
+		t.Fatalf("history = %+v, want the complete reply included", next.input.History)
+	}
+}
+
+// TestTurnSavesPartialReplyWhenContextCancelled covers Ctrl-C: the run is
+// cancelled mid-stream, and the write must still land.
+func TestTurnSavesPartialReplyWhenContextCancelled(t *testing.T) {
+	app, st, out, session := newTestApp(t)
+	blocking := &scriptCore{script: func(ctx context.Context, out chan<- core.Event) {
+		emit(ctx, out, core.Event{Type: core.EventRunStart, State: core.RunRunning})
+		emit(ctx, out, core.Event{Type: core.EventTextDelta, Text: "被中断的"})
+		<-ctx.Done()
+	}}
+	app.Core = blocking
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- app.turn(ctx, session.ID, "长文本") }()
+
+	// Cancel once the delta is out: the reply is already on screen.
+	deadline := time.After(2 * time.Second)
+	for {
+		turns, err := st.Turns(context.Background(), session.ID)
+		if err != nil {
+			t.Fatalf("Turns: %v", err)
+		}
+		if len(turns) > 0 {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("user turn never landed")
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	time.Sleep(20 * time.Millisecond) // let the delta reach the transport
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("turn: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("turn did not return after cancellation")
+	}
+
+	turns, err := st.Turns(context.Background(), session.ID)
+	if err != nil {
+		t.Fatalf("Turns: %v", err)
+	}
+	if len(turns) != 2 {
+		t.Fatalf("stored %d turns, want 2: %+v", len(turns), turns)
+	}
+	if !turns[1].Interrupted {
+		t.Fatalf("assistant turn = %+v, want interrupted", turns[1])
+	}
+	if turns[1].Content == "" {
+		t.Fatal("partial reply was not saved")
+	}
+	if !strings.Contains(out.String(), "收到中断信号") {
+		t.Fatalf("output does not report the interruption: %q", out.String())
+	}
+}
+
+func TestSummarizeTerminalStates(t *testing.T) {
+	cases := []struct {
+		name     string
+		sawEnd   bool
+		endState core.RunState
+		failed   bool
+		code     string
+		message  string
+		want     runOutcome
+		reason   string
+	}{
+		{name: "run.end done", sawEnd: true, endState: core.RunDone, want: outcomeDone},
+		{name: "run.end failed", sawEnd: true, endState: core.RunFailed, code: "upstream", message: "boom", want: outcomeFailed, reason: "upstream: boom"},
+		{name: "run.end aborted", sawEnd: true, endState: core.RunAborted, code: core.CodeCanceled, message: "context canceled", want: outcomeAborted, reason: "context canceled"},
+		{name: "closed without run.end", want: outcomeAborted, reason: "没有收到 run.end"},
+		{name: "error event without run.end", failed: true, code: "upstream", message: "boom", want: outcomeFailed, reason: "upstream: boom"},
+		{name: "error event then done", sawEnd: true, endState: core.RunDone, failed: true, code: "upstream", message: "boom", want: outcomeFailed, reason: "upstream: boom"},
+		{name: "unknown end state", sawEnd: true, endState: core.RunQueued, want: outcomeFailed, reason: "run.end 状态异常"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := summarize(tc.sawEnd, tc.endState, tc.failed, tc.code, tc.message)
+			if got.outcome != tc.want {
+				t.Fatalf("outcome = %v, want %v", got.outcome, tc.want)
+			}
+			if tc.reason != "" && !strings.Contains(got.reason, tc.reason) {
+				t.Fatalf("reason = %q, want it to contain %q", got.reason, tc.reason)
+			}
+		})
+	}
+}

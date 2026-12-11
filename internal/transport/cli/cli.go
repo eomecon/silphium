@@ -17,9 +17,28 @@ import (
 // ErrSchemaMissing means the database is reachable but the schema is not there.
 var ErrSchemaMissing = errors.New("schema 未应用，先运行 make schema")
 
+// historyTurns bounds how many past turns reach the model. Thirty turns of real
+// text already blow up a prompt, so the window stays small and explicit.
+const historyTurns = 20
+
+// Store is the slice of store.Store the terminal needs. Keeping it an interface
+// lets the CLI be tested without a database and lets a TUI arrive with the same
+// wiring.
+type Store interface {
+	Config() store.Config
+	Health(ctx context.Context) error
+	Version(ctx context.Context) (string, error)
+	SchemaStatus(ctx context.Context) (store.SchemaStatus, error)
+	CreateSession(ctx context.Context, title string) (store.Session, error)
+	LatestSession(ctx context.Context) (store.Session, error)
+	Turns(ctx context.Context, sessionID string) ([]store.Turn, error)
+	ContextTurns(ctx context.Context, sessionID string, n int) ([]store.Turn, error)
+	AppendTurn(ctx context.Context, sessionID, role, content string, interrupted bool) (store.Turn, error)
+}
+
 // App wires one store and one core to a terminal.
 type App struct {
-	Store *store.Store
+	Store Store
 	Core  core.Core
 	In    io.Reader
 	Out   io.Writer
@@ -53,6 +72,9 @@ func (a *App) Doctor(ctx context.Context) error {
 		if len(status.MissingIndexes) > 0 {
 			fmt.Fprintf(a.Out, "缺少索引: %s\n", strings.Join(status.MissingIndexes, ", "))
 		}
+		if len(status.MissingFields) > 0 {
+			fmt.Fprintf(a.Out, "缺少字段: %s\n", strings.Join(status.MissingFields, ", "))
+		}
 		fmt.Fprintln(a.Out, "schema: 未应用")
 		return ErrSchemaMissing
 	}
@@ -85,7 +107,7 @@ func (a *App) Chat(ctx context.Context, opts ChatOptions) error {
 		}
 		fmt.Fprintf(a.Out, "续会话 %s，已存 %d 轮，最近几条：\n", session.ID, len(turns))
 		for _, turn := range tail(turns, 6) {
-			fmt.Fprintf(a.Out, "%s: %s\n", roleLabel(turn.Role), ellipsis(turn.Content, 200))
+			fmt.Fprintf(a.Out, "%s: %s%s\n", roleLabel(turn.Role), ellipsis(turn.Content, 200), interruptedMark(turn))
 		}
 	} else {
 		fmt.Fprintf(a.Out, "新会话 %s\n", session.ID)
@@ -116,6 +138,12 @@ func (a *App) Chat(ctx context.Context, opts ChatOptions) error {
 		if err := a.turn(ctx, session.ID, line); err != nil {
 			fmt.Fprintf(a.Out, "出错: %v\n", err)
 		}
+		if ctx.Err() != nil {
+			// The interrupt cancelled the whole session context, so no further
+			// turn can run; leave cleanly and let --resume pick up the stored turns.
+			fmt.Fprintln(a.Out, "已中断，退出。用 --resume 续这次会话。")
+			return nil
+		}
 	}
 }
 
@@ -133,19 +161,24 @@ func (a *App) openSession(ctx context.Context, opts ChatOptions) (store.Session,
 }
 
 // turn writes the user turn, streams the core reply, and writes it back.
+//
+// The reply is persisted whatever the terminal state was, as long as the core
+// produced text: the user already saw those bytes, so dropping them would make
+// the stored history disagree with the screen and poison the next prompt. A run
+// that did not reach run.end(done) is stored with interrupted set, which keeps
+// it out of history assembly.
 func (a *App) turn(ctx context.Context, sessionID, text string) error {
-	if _, err := a.Store.AppendTurn(ctx, sessionID, "user", text); err != nil {
-		return err
-	}
-
-	history, err := a.Store.RecentTurns(ctx, sessionID, 20)
+	userTurn, err := a.Store.AppendTurn(ctx, sessionID, "user", text, false)
 	if err != nil {
 		return err
 	}
-	if len(history) > 0 {
-		// The newest turn is the user line just written; it travels as Text.
-		history = history[:len(history)-1]
+
+	history, err := a.Store.ContextTurns(ctx, sessionID, historyTurns)
+	if err != nil {
+		return err
 	}
+	// The newest turn is the user line just written; it travels as Text.
+	history = withoutTurn(history, userTurn.ID)
 
 	in := core.Input{
 		SessionID: sessionID,
@@ -157,41 +190,157 @@ func (a *App) turn(ctx context.Context, sessionID, text string) error {
 		return err
 	}
 
-	var (
-		reply  strings.Builder
-		failed bool
-	)
-	for ev := range events {
-		switch ev.Type {
-		case core.EventTextDelta:
-			reply.WriteString(ev.Text)
-			fmt.Fprint(a.Out, ev.Text)
-		case core.EventError:
-			failed = true
-			fmt.Fprintf(a.Out, "\n[错误事件] %v\n", ev.Err)
-		case core.EventRunEnd:
-			if ev.State != core.RunDone && ev.State != core.RunAborted {
-				failed = true
-			}
-		}
-	}
+	var reply strings.Builder
+	summary := a.collect(ctx, events, &reply)
 	fmt.Fprintln(a.Out)
 
-	if reply.Len() == 0 {
+	// Persist on a context that outlives Ctrl-C: this write exists precisely
+	// because the run died, so it must not die with the same cancellation.
+	saveCtx := context.WithoutCancel(ctx)
+	if reply.Len() > 0 {
+		interrupted := summary.outcome != outcomeDone
+		if _, err := a.Store.AppendTurn(saveCtx, sessionID, "assistant", reply.String(), interrupted); err != nil {
+			return fmt.Errorf("保存回复失败: %w", err)
+		}
+		if interrupted {
+			fmt.Fprintf(a.Out, "%s：%s。半截回复已存为中断态，不进下一轮上下文。\n",
+				summary.label(), summary.reason)
+		}
+		return nil
+	}
+	return summary.err()
+}
+
+// runOutcome is how one run ended, decided from the event stream alone.
+type runOutcome int
+
+const (
+	outcomeDone    runOutcome = iota // run.end(done) arrived
+	outcomeFailed                    // an error event, or run.end(failed)
+	outcomeAborted                   // cancelled, or the stream closed without run.end
+)
+
+type runSummary struct {
+	outcome runOutcome
+	reason  string // short, user facing; empty for a clean run
+}
+
+func (s runSummary) label() string {
+	switch s.outcome {
+	case outcomeDone:
+		return "正常结束"
+	case outcomeFailed:
+		return "运行失败"
+	default:
+		return "已中断"
+	}
+}
+
+func (s runSummary) err() error {
+	if s.outcome == outcomeDone {
 		return errors.New("core 没有返回任何内容")
 	}
-	if failed {
-		return errors.New("run 没有正常结束，回复未落库")
-	}
+	return fmt.Errorf("%s：%s", s.label(), s.reason)
+}
 
-	_, err = a.Store.AppendTurn(ctx, sessionID, "assistant", reply.String())
-	return err
+// collect drains one run and decides its terminal state, streaming text as it
+// arrives. Only an explicit run.end(done) counts as a complete run: a channel
+// that closes early is a failure, not a short but valid answer, so a half reply
+// can never be mistaken for a whole one.
+func (a *App) collect(ctx context.Context, events <-chan core.Event, reply *strings.Builder) runSummary {
+	var (
+		sawEnd   bool
+		endState core.RunState
+		failed   bool
+		code     string
+		message  string
+		stopped  bool
+	)
+	for {
+		select {
+		case ev, ok := <-events:
+			if !ok {
+				return summarize(sawEnd, endState, failed, code, message)
+			}
+			switch ev.Type {
+			case core.EventTextDelta:
+				reply.WriteString(ev.Text)
+				fmt.Fprint(a.Out, ev.Text)
+			case core.EventError:
+				failed = true
+				code, message = ev.Code, ev.Message
+				fmt.Fprintf(a.Out, "\n[错误] %s\n", detail(code, message, "core 返回了错误事件"))
+			case core.EventRunEnd:
+				sawEnd, endState = true, ev.State
+				if ev.State != core.RunDone {
+					code, message = ev.Code, ev.Message
+				}
+			}
+		case <-ctx.Done():
+			// The caller gave up on this run; stop reading so the partial reply
+			// can still be written before the process exits.
+			stopped = true
+		}
+		if stopped {
+			return runSummary{outcome: outcomeAborted, reason: "收到中断信号"}
+		}
+	}
+}
+
+// summarize turns what the stream delivered into a terminal state.
+func summarize(sawEnd bool, endState core.RunState, failed bool, code, message string) runSummary {
+	if !sawEnd {
+		if failed {
+			return runSummary{outcome: outcomeFailed, reason: detail(code, message, "core 报错后关闭了流")}
+		}
+		return runSummary{outcome: outcomeAborted, reason: "流提前关闭，没有收到 run.end"}
+	}
+	switch {
+	case failed:
+		return runSummary{outcome: outcomeFailed, reason: detail(code, message, "core 返回了错误事件")}
+	case endState == core.RunDone:
+		return runSummary{outcome: outcomeDone}
+	case endState == core.RunFailed:
+		return runSummary{outcome: outcomeFailed, reason: detail(code, message, "run.end 报告 failed")}
+	case endState == core.RunAborted:
+		return runSummary{outcome: outcomeAborted, reason: detail(code, message, "run.end 报告 aborted")}
+	default:
+		return runSummary{outcome: outcomeFailed, reason: "run.end 状态异常: " + string(endState)}
+	}
+}
+
+// detail prefers the core's own code and message over a generic fallback.
+func detail(code, message, fallback string) string {
+	switch {
+	case code == "" && message == "":
+		return fallback
+	case message == "":
+		return code
+	case code == "":
+		return message
+	default:
+		return code + ": " + message
+	}
 }
 
 func messages(turns []store.Turn) []core.Message {
 	out := make([]core.Message, 0, len(turns))
 	for _, turn := range turns {
 		out = append(out, core.Message{Role: turn.Role, Content: turn.Content})
+	}
+	return out
+}
+
+// withoutTurn returns turns without the one whose id matches.
+func withoutTurn(turns []store.Turn, id string) []store.Turn {
+	if id == "" {
+		return turns
+	}
+	out := turns[:0]
+	for _, turn := range turns {
+		if turn.ID != id {
+			out = append(out, turn)
+		}
 	}
 	return out
 }
@@ -212,6 +361,15 @@ func roleLabel(role string) string {
 	default:
 		return role
 	}
+}
+
+// interruptedMark flags an audit row in the resume banner, so a half reply never
+// reads as a real answer.
+func interruptedMark(turn store.Turn) string {
+	if turn.Interrupted {
+		return "（中断，未进上下文）"
+	}
+	return ""
 }
 
 func ellipsis(s string, n int) string {
