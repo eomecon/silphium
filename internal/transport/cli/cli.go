@@ -49,18 +49,43 @@ type Store interface {
 	AppendTurn(ctx context.Context, sessionID, role, content string, interrupted bool) (store.Turn, error)
 }
 
+// Memories is the slice of the memory layer the terminal needs: listing,
+// confirmation, retiring, and writing what the extractor proposed. Keeping it an
+// interface lets the commands be tested without a database.
+type Memories interface {
+	Candidates(ctx context.Context, limit int) ([]core.Item, error)
+	Adopted(ctx context.Context, limit int) ([]core.Item, error)
+	Recall(ctx context.Context, q core.Query) ([]core.Item, error)
+	Propose(ctx context.Context, c core.Candidate) (string, error)
+	Adopt(ctx context.Context, id string) error
+	Drop(ctx context.Context, id string) error
+}
+
+// Extractor proposes memory candidates for one finished exchange.
+type Extractor interface {
+	Candidates(ctx context.Context, userText, reply string) []core.Candidate
+}
+
 // App wires one store and one core to a terminal.
 type App struct {
 	Store Store
 	Core  core.Core
 	In    io.Reader
 	Out   io.Writer
-	// MaxTurns bounds how many past turns are replayed. Zero means historyTurns.
+	// Memories is nil when the session runs without memory commands.
+	Memories Memories
+	// Extractor is nil when nothing should be proposed in the background.
+	Extractor Extractor
+	// MaxTurns bounds how many past turns are replayed. Zero means DefaultMaxTurns.
 	MaxTurns int
 	// Model and Endpoint are shown in the banner and in failure hints. Both are
 	// empty when the core does not call a model (echo).
 	Model    string
 	Endpoint string
+
+	// lastCandidates is the list /memo printed, so /adopt <n> means the row the
+	// user just read.
+	lastCandidates []core.Item
 }
 
 // maxTurns resolves the replay window.
@@ -143,6 +168,9 @@ func (a *App) Chat(ctx context.Context, opts ChatOptions) error {
 		fmt.Fprintf(a.Out, "模型: %s @ %s\n", a.Model, a.Endpoint)
 	}
 	fmt.Fprintln(a.Out, "输入内容回车发送，/exit 退出")
+	if a.Memories != nil {
+		fmt.Fprintln(a.Out, memoryUsage)
+	}
 
 	// Reading happens on its own goroutine so the prompt can also react to
 	// Ctrl-C: a bare scanner.Scan blocks inside the read syscall, which is why
@@ -172,6 +200,10 @@ func (a *App) Chat(ctx context.Context, opts ChatOptions) error {
 				continue
 			case "/exit", "/quit":
 				return nil
+			}
+			if strings.HasPrefix(line, "/") {
+				a.command(ctx, line)
+				continue
 			}
 
 			if err := a.turn(ctx, session.ID, line); err != nil {
@@ -279,8 +311,14 @@ func (a *App) turn(ctx context.Context, sessionID, text string) error {
 	saveCtx := context.WithoutCancel(ctx)
 	if reply.Len() > 0 {
 		interrupted := summary.outcome != outcomeDone
-		if _, err := a.Store.AppendTurn(saveCtx, sessionID, "assistant", reply.String(), interrupted); err != nil {
+		assistant, err := a.Store.AppendTurn(saveCtx, sessionID, "assistant", reply.String(), interrupted)
+		if err != nil {
 			return fmt.Errorf("保存回复失败: %w", err)
+		}
+		if !interrupted {
+			// Only a complete answer is worth mining: a half reply does not say
+			// what the model meant to say.
+			a.extractInBackground(ctx, text, reply.String(), assistant.ID)
 		}
 		if interrupted {
 			fmt.Fprintf(a.Out, "%s：%s。半截回复已存为中断态，不进下一轮上下文。\n",
