@@ -14,6 +14,9 @@ import (
 // which endpoint the client points at, and tests drive a fake client.
 type Chat struct {
 	Client llm.Client
+	// Memory supplies background for each turn. Nil means no recall: the run
+	// still works, it just has no long-term memory.
+	Memory Memory
 }
 
 // NewChat returns a core backed by a model client.
@@ -42,7 +45,7 @@ func (c *Chat) Run(ctx context.Context, in Input) (<-chan Event, error) {
 			return
 		}
 
-		chunks, err := c.Client.Stream(ctx, llm.Request{Messages: wireMessages(in)})
+		chunks, err := c.Client.Stream(ctx, llm.Request{Messages: wireMessages(in, c.recall(ctx, in))})
 		if err != nil {
 			// The request never got as far as a stream. Report it like any other
 			// upstream failure so the code and message can be stored.
@@ -99,11 +102,32 @@ func (c *Chat) Run(ctx context.Context, in Input) (<-chan Event, error) {
 	return out, nil
 }
 
-// wireMessages is the conversation sent to the model: the replayed history plus
-// the user line of this run. History arrives without the current turn, so the
-// text is appended last.
-func wireMessages(in Input) []llm.Message {
-	out := make([]llm.Message, 0, len(in.History)+1)
+// recall collects the memories that belong in this prompt. Input.Memories wins
+// when the caller already recalled (a test or a replay); otherwise the query
+// goes to the Memory implementation. A recall failure is not a run failure:
+// losing background is better than refusing to answer.
+func (c *Chat) recall(ctx context.Context, in Input) []Item {
+	if len(in.Memories) > 0 {
+		return in.Memories
+	}
+	if c.Memory == nil || in.Text == "" {
+		return nil
+	}
+	items, err := c.Memory.Recall(ctx, Query{Text: in.Text, Scopes: recallScopes, Limit: recallLimit})
+	if err != nil {
+		return nil
+	}
+	return items
+}
+
+// wireMessages is the conversation sent to the model: recalled memory first,
+// then the replayed history, then the user line of this run. History arrives
+// without the current turn, so the text is appended last.
+func wireMessages(in Input, memories []Item) []llm.Message {
+	out := make([]llm.Message, 0, len(in.History)+2)
+	if message, ok := memoryMessage(memories); ok {
+		out = append(out, llm.Message{Role: message.Role, Content: message.Content})
+	}
 	for _, message := range in.History {
 		out = append(out, llm.Message{Role: message.Role, Content: message.Content})
 	}

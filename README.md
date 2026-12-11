@@ -35,14 +35,27 @@ SILPHIUM_MODEL=xylem-auto-1.1                 # 默认值
 SILPHIUM_API_KEY=                             # 可选，有就发 Bearer
 SILPHIUM_TIMEOUT=120s
 SILPHIUM_MAX_TURNS=20                         # 回放到上下文里的最近轮数
+SILPHIUM_EXTRACT_MODEL=deepseek-v4.1-flash    # 抽取记忆用的小模型（默认值）
 ```
 
 不接模型、只排查输入输出时用 `./bin/silphium chat --echo`，它把输入原样回显。
 
+每轮完整对话结束后，后台用小模型抽记忆候选，不会挡住下一轮输入。确认工作靠斜杠命令：
+
+```sh
+/memo                 # 列出候选（编号、scope、类型、出处）
+/adopt 2              # 把第 2 条候选入册；相近的旧条目转为 stale
+/drop 2               # 作废第 2 条候选
+/mem                  # 列出已入册的记忆
+/mem --search 中文标点 # 全文检索已入册的记忆，带出处
+```
+
+只有 `adopted` 的记忆会作为背景注入下一轮对话，并标注来源会话与轮次；候选永远不进上下文。
+
 ## 当前状态
 
-M1 对话：模型接入、流式输出、会话恢复、最近若干轮 + 中断态过滤后组装上下文。
-还没有记忆抽取、工具、web 和 TUI。
+M2 记忆：抽取候选、人工确认、全文召回注入、每条可回溯到原始 turn。
+追加进 M1 的对话能力之上，仍然没有工具、web 和 TUI。
 
 模型报错、Ctrl-C 中断时，屏幕上已经出现的半截回复会存成中断态（`turn.interrupted`）：
 留在库里可查，但不进入下一轮上下文，不会被当成完整回答。

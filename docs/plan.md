@@ -173,6 +173,8 @@ M0 已完成并验收（afc57ea）：doctor 连上 4.0.2、schema 幂等、chat 
 
 M1 对话已完成：`internal/llm` 是 OpenAI 兼容的流式客户端（只取 `delta.content`），`core.Chat` 是默认实现（echo 退成测试替身和 `--echo` 开关），CLI 默认走模型、支持 `--resume`、`SILPHIUM_MAX_TURNS` 控制回放轮数，Ctrl-C 在流式和提示符两处都能退出（退出码 130，半截回复按中断态落库）。验收：三轮对话后问项目名答出 silphium；流式中断后 `--resume` 看到中断态且下一轮上下文不含它；重启进程历史完整；网关停掉时给可读错误；离线用例覆盖 reasoning 丢弃、截断、500。
 
+M2 记忆已完成：`internal/memory` 是 `core.Memory` 的 SurrealDB 实现（Propose 按 dedupe 幂等、同 scope+type 相近候选只留一条；Adopt 把相近的已入册条目置 stale 并写 superseded_by；Recall 用 zh analyzer 分词后 OR 检索、只返回 adopted、带来源 turn/会话/轮次），`internal/extract` 用小模型（默认 deepseek-v4.1-flash）抽候选、严格 JSON、解析失败重试一次、失败静默，`core.Chat` 把召回结果作为一条标注"不是当前指令"的 system 消息放在历史与当前输入之前。CLI 提供 /memo、/adopt n、/drop n、/mem、/mem --search。验收：约定一句话后 /memo 出现候选、/adopt 后 /mem 可查、新会话回答引用记忆 id 与会话/轮次、中文关键词检索命中、同句说两遍只出一条候选。
+
 判断点：M2 跑完如果这个库对你没用，加编排也救不了它。
 
 ## 八、技术风险

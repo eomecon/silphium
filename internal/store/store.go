@@ -363,3 +363,10 @@ func single[T any](ctx context.Context, db *surrealdb.DB, query string, vars map
 func list[T any](ctx context.Context, db *surrealdb.DB, query string, vars map[string]any) ([]T, error) {
 	return single[[]T](ctx, db, query, vars)
 }
+
+// QueryMany is the seam for packages that own tables of their own (memory): it
+// runs one statement on this connection and decodes the rows, so the SDK, the
+// auth and the error shape stay in one place instead of being copied.
+func QueryMany[T any](ctx context.Context, s *Store, query string, vars map[string]any) ([]T, error) {
+	return list[T](ctx, s.db, query, vars)
+}

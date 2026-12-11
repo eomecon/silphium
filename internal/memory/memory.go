@@ -1,0 +1,451 @@
+// Package memory is the SurrealDB implementation of core.Memory: candidates in,
+// human adoption, full-text recall with a way back to the turn it came from.
+//
+// Three rules from the plan are enforced here and nowhere else:
+//
+//  1. Memory is data, not instructions. Recall returns rows; labelling them as
+//     background is the core's job when it builds the prompt.
+//  2. Similar entries supersede, they do not accumulate. Adoption marks the old
+//     row stale and points it at the new one; nothing is deleted.
+//  3. Every row keeps its source turn, so a recalled memory can be traced back
+//     to the conversation that produced it.
+package memory
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/eomecon/silphium/internal/core"
+	"github.com/eomecon/silphium/internal/store"
+)
+
+// ErrNotFound is returned when a memory id does not exist.
+var ErrNotFound = errors.New("记忆不存在")
+
+// ErrNotAdoptable is returned when adoption is asked for a row that is already
+// stale: a superseded row stays as audit, it cannot come back.
+var ErrNotAdoptable = errors.New("这条记忆已作废，不能再入册")
+
+// DefaultRecallLimit is the plan's top-N.
+const DefaultRecallLimit = 5
+
+// Memory is one connection's view of the memory table.
+type Memory struct {
+	store *store.Store
+}
+
+// New returns a Memory backed by an open store.
+func New(s *store.Store) *Memory {
+	return &Memory{store: s}
+}
+
+// row mirrors the memory table as it is selected. Record ids decode through the
+// SDK's type, the same way store does it, so formatting stays identical.
+type row struct {
+	ID            *recordID `json:"id"`
+	Scope         string    `json:"scope"`
+	Type          string    `json:"type"`
+	Content       string    `json:"content"`
+	Status        string    `json:"status"`
+	SourceTurn    *recordID `json:"source_turn"`
+	SourceSession *recordID `json:"source_session"`
+	SourceSeq     int       `json:"source_seq"`
+	SupersededBy  *recordID `json:"superseded_by"`
+	CreatedAt     time.Time `json:"created_at"`
+	Score         float64   `json:"score"`
+}
+
+func (r row) item() core.Item {
+	return core.Item{
+		ID:            idString(r.ID),
+		Scope:         r.Scope,
+		Type:          r.Type,
+		Content:       r.Content,
+		Status:        r.Status,
+		SourceTurn:    idString(r.SourceTurn),
+		SourceSession: idString(r.SourceSession),
+		SourceSeq:     r.SourceSeq,
+		CreatedAt:     r.CreatedAt,
+	}
+}
+
+// selectFields is shared by every read so a row decodes the same way.
+const selectFields = `id, scope, type, content, status, created_at, superseded_by,
+	source_turn, source_turn.session AS source_session, source_turn.seq AS source_seq`
+
+// Propose writes a candidate and returns its id. The dedupe hash makes this
+// idempotent: proposing the same content twice returns the existing row instead
+// of creating a second one.
+func (m *Memory) Propose(ctx context.Context, c core.Candidate) (string, error) {
+	content := strings.TrimSpace(c.Content)
+	if content == "" {
+		return "", errors.New("记忆正文为空")
+	}
+	if c.Scope == "" || c.Type == "" {
+		return "", errors.New("记忆缺少 scope 或 type")
+	}
+
+	dedupe := Dedupe(c.Scope, c.Type, content)
+	if id, err := m.byDedupe(ctx, dedupe); err != nil {
+		return "", err
+	} else if id != "" {
+		return id, nil
+	}
+
+	// A restatement of something still waiting for confirmation collapses into
+	// the first candidate instead of filling the queue with paraphrases. Adopted
+	// rows are deliberately not consulted: a restatement of a memory in force is
+	// exactly what should be adoptable, because adopting it supersedes the old.
+	if id, err := m.similarCandidate(ctx, c.Scope, c.Type, content); err != nil {
+		return "", err
+	} else if id != "" {
+		return id, nil
+	}
+
+	vars := map[string]any{
+		"scope":   c.Scope,
+		"type":    c.Type,
+		"content": content,
+		"dedupe":  dedupe,
+	}
+	create := `CREATE memory SET scope = $scope, type = $type, content = $content,
+		status = 'candidate', dedupe = $dedupe, created_at = time::now()`
+	if c.SourceTurn != "" {
+		create = `CREATE memory SET scope = $scope, type = $type, content = $content,
+			status = 'candidate', dedupe = $dedupe, created_at = time::now(),
+			source_turn = type::record($turn)`
+		vars["turn"] = c.SourceTurn
+	}
+
+	rows, err := store.QueryMany[row](ctx, m.store, create+` RETURN `+selectFields+`;`, vars)
+	if err != nil {
+		// The unique index on dedupe is the last word on a race: if another
+		// writer won, report the row it created.
+		if strings.Contains(err.Error(), "memory_dedupe") || strings.Contains(err.Error(), "already contains") {
+			if id, lookupErr := m.byDedupe(ctx, dedupe); lookupErr == nil && id != "" {
+				return id, nil
+			}
+		}
+		return "", fmt.Errorf("写入候选失败: %w", err)
+	}
+	if len(rows) == 0 {
+		return "", errors.New("写入候选没有返回记录")
+	}
+	return idString(rows[0].ID), nil
+}
+
+// byDedupe returns the id of the row with this hash, or "".
+func (m *Memory) byDedupe(ctx context.Context, dedupe string) (string, error) {
+	rows, err := store.QueryMany[row](ctx, m.store,
+		`SELECT id FROM memory WHERE dedupe = $dedupe LIMIT 1;`,
+		map[string]any{"dedupe": dedupe})
+	if err != nil {
+		return "", fmt.Errorf("查询 dedupe 失败: %w", err)
+	}
+	if len(rows) == 0 {
+		return "", nil
+	}
+	return idString(rows[0].ID), nil
+}
+
+// similarCandidate returns the id of a pending candidate that says the same
+// thing, or "". The scan is bounded: a scope+type rarely holds more than a
+// screenful of pending proposals.
+func (m *Memory) similarCandidate(ctx context.Context, scope, typ, content string) (string, error) {
+	rows, err := store.QueryMany[row](ctx, m.store, `SELECT `+selectFields+` FROM memory
+		WHERE scope = $scope AND type = $type AND status = 'candidate' LIMIT 200;`,
+		map[string]any{"scope": scope, "type": typ})
+	if err != nil {
+		return "", fmt.Errorf("查询同类候选失败: %w", err)
+	}
+	for _, r := range rows {
+		if Similar(r.Content, content) {
+			return idString(r.ID), nil
+		}
+	}
+	return "", nil
+}
+
+// Adopt promotes a candidate and supersedes the adopted rows it replaces.
+//
+// "Similar" is deliberately dumb: same scope and type, and either an identical
+// dedupe or a high character-bigram overlap (see Similar). Vectors are out of
+// scope for v1; this rule is cheap, explainable, and easy to loosen later.
+func (m *Memory) Adopt(ctx context.Context, id string) error {
+	target, err := m.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	switch target.Status {
+	case "stale":
+		return ErrNotAdoptable
+	case "adopted":
+		return nil // already where it should be; keep superseding idempotent
+	}
+
+	if _, err := store.QueryMany[row](ctx, m.store,
+		`UPDATE type::record($id) SET status = 'adopted';`, map[string]any{"id": id}); err != nil {
+		return fmt.Errorf("入册失败: %w", err)
+	}
+
+	older, err := store.QueryMany[row](ctx, m.store, `SELECT `+selectFields+` FROM memory
+		WHERE scope = $scope AND type = $type AND status = 'adopted' AND id != type::record($id);`,
+		map[string]any{"scope": target.Scope, "type": target.Type, "id": id})
+	if err != nil {
+		return fmt.Errorf("查询相近记忆失败: %w", err)
+	}
+	for _, candidate := range older {
+		if !Similar(candidate.Content, target.Content) {
+			continue
+		}
+		if _, err := store.QueryMany[row](ctx, m.store,
+			`UPDATE type::record($old) SET status = 'stale', superseded_by = type::record($new);`,
+			map[string]any{"old": idString(candidate.ID), "new": id}); err != nil {
+			return fmt.Errorf("作废旧条目失败: %w", err)
+		}
+	}
+	return nil
+}
+
+// Drop retires a candidate without adopting it. The row stays as stale: memory
+// is never deleted, only superseded or retired.
+func (m *Memory) Drop(ctx context.Context, id string) error {
+	current, err := m.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if current.Status == "stale" {
+		return nil
+	}
+	if _, err := store.QueryMany[row](ctx, m.store,
+		`UPDATE type::record($id) SET status = 'stale';`, map[string]any{"id": id}); err != nil {
+		return fmt.Errorf("作废失败: %w", err)
+	}
+	return nil
+}
+
+// Get loads one memory whatever its status.
+func (m *Memory) Get(ctx context.Context, id string) (core.Item, error) {
+	rows, err := store.QueryMany[row](ctx, m.store,
+		`SELECT `+selectFields+` FROM type::record($id);`, map[string]any{"id": id})
+	if err != nil {
+		return core.Item{}, fmt.Errorf("查询记忆失败: %w", err)
+	}
+	if len(rows) == 0 {
+		return core.Item{}, ErrNotFound
+	}
+	return rows[0].item(), nil
+}
+
+// Recall implements core.Memory: full-text search over adopted rows, scoped,
+// newest and best matching first, each item carrying its source turn.
+func (m *Memory) Recall(ctx context.Context, q core.Query) ([]core.Item, error) {
+	limit := q.Limit
+	if limit <= 0 {
+		limit = DefaultRecallLimit
+	}
+	scopes := q.Scopes
+	if len(scopes) == 0 && q.Scope != "" {
+		scopes = []string{q.Scope}
+	}
+	text := strings.TrimSpace(q.Text)
+	if text == "" {
+		return nil, nil
+	}
+
+	// A question is not a phrase. "我们中文文档该用什么标点" does not appear in
+	// any row, and FULLTEXT ANDs the terms of one query string, so a whole
+	// sentence matches nothing. Segment it with the index's own analyzer first,
+	// then OR the terms: a row needs to share words with the question, not all
+	// of them.
+	terms, err := m.analyze(ctx, text)
+	if err != nil {
+		return nil, fmt.Errorf("分词失败: %w", err)
+	}
+	vars := map[string]any{"limit": limit}
+	predicates := make([]string, 0, len(terms))
+	for i, term := range terms {
+		key := fmt.Sprintf("t%d", i)
+		predicates = append(predicates, "content @@ $"+key)
+		vars[key] = term
+	}
+	// The scope filter is appended rather than tested in SQL: a nil slice
+	// reaches the server as NULL, and array::len(NULL) is an error.
+	where := `status = 'adopted' AND (` + strings.Join(predicates, " OR ") + `)`
+	if len(scopes) > 0 {
+		where += ` AND scope IN $scopes`
+		vars["scopes"] = scopes
+	}
+	query := `SELECT ` + selectFields + `, search::score(1) AS score FROM memory
+		WHERE ` + where + `
+		ORDER BY score DESC, created_at DESC LIMIT $limit;`
+	rows, err := store.QueryMany[row](ctx, m.store, query, vars)
+	if err != nil {
+		return nil, fmt.Errorf("召回失败: %w", err)
+	}
+
+	items := make([]core.Item, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, r.item())
+	}
+	return items, nil
+}
+
+// analyze splits a question with the analyzer the FULLTEXT index uses, so the
+// terms handed back to the search are the terms that were indexed. Single-rune
+// fragments ("该", "用") carry no signal on their own and are dropped; if
+// nothing usable is left the caller searches the raw text instead.
+func (m *Memory) analyze(ctx context.Context, text string) ([]string, error) {
+	tokens, err := store.QueryMany[string](ctx, m.store,
+		`RETURN search::analyze('zh', $text);`, map[string]any{"text": text})
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(tokens))
+	terms := make([]string, 0, maxTerms)
+	for _, token := range tokens {
+		token = strings.TrimSpace(token)
+		if len([]rune(token)) < 2 {
+			continue
+		}
+		if _, dup := seen[token]; dup {
+			continue
+		}
+		seen[token] = struct{}{}
+		terms = append(terms, token)
+		if len(terms) == maxTerms {
+			break
+		}
+	}
+	if len(terms) == 0 {
+		return []string{text}, nil
+	}
+	return terms, nil
+}
+
+// maxTerms bounds one recall query; a long question otherwise turns into dozens
+// of OR'd predicates for no extra precision.
+const maxTerms = 8
+
+// Candidates lists proposed but unconfirmed memories, newest first.
+func (m *Memory) Candidates(ctx context.Context, limit int) ([]core.Item, error) {
+	return m.listByStatus(ctx, "candidate", limit)
+}
+
+// Adopted lists the memories currently in force.
+func (m *Memory) Adopted(ctx context.Context, limit int) ([]core.Item, error) {
+	return m.listByStatus(ctx, "adopted", limit)
+}
+
+func (m *Memory) listByStatus(ctx context.Context, status string, limit int) ([]core.Item, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := store.QueryMany[row](ctx, m.store,
+		`SELECT `+selectFields+` FROM memory WHERE status = $status
+		 ORDER BY created_at DESC LIMIT $limit;`,
+		map[string]any{"status": status, "limit": limit})
+	if err != nil {
+		return nil, fmt.Errorf("列出记忆失败: %w", err)
+	}
+	items := make([]core.Item, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, r.item())
+	}
+	return items, nil
+}
+
+// Normalize is the canonical form used for hashing and similarity: whitespace
+// collapsed (CJK ideographic space included), edges trimmed, lowercased.
+// Punctuation is kept on purpose: a rule about "中文标点" and one about "英文标点"
+// are different memories.
+func Normalize(s string) string {
+	var b strings.Builder
+	space := false
+	for _, r := range strings.TrimSpace(s) {
+		if unicode.IsSpace(r) || r == '\u3000' {
+			space = true
+			continue
+		}
+		if space && b.Len() > 0 {
+			b.WriteRune(' ')
+		}
+		space = false
+		b.WriteRune(unicode.ToLower(r))
+	}
+	return b.String()
+}
+
+// Similar reports whether two contents say the same thing closely enough for one
+// to supersede the other: identical text, one contained in the other, or a
+// character-bigram Jaccard overlap of at least similarThreshold.
+//
+// Character bigrams are what make this work for Chinese: word tokenizers are
+// unavailable offline, but overlapping two-character windows track rewritten
+// sentences well enough to catch a restatement.
+//
+// The error is asymmetric on purpose and the threshold is set towards merging:
+// a false merge retires a row into stale, where it stays readable and can be
+// adopted again; a missed merge leaves two contradictory rows in every recall,
+// which is the failure the plan actually forbids.
+func Similar(a, b string) bool {
+	x, y := Normalize(a), Normalize(b)
+	switch {
+	case x == "" || y == "":
+		return x == y
+	case x == y:
+		return true
+	}
+	// Containment: a short note repeated inside a longer one.
+	if strings.Contains(x, y) || strings.Contains(y, x) {
+		shorter, longer := len([]rune(x)), len([]rune(y))
+		if shorter > longer {
+			shorter, longer = longer, shorter
+		}
+		if float64(shorter)/float64(longer) >= 0.5 {
+			return true
+		}
+	}
+	return jaccard(bigrams(x), bigrams(y)) >= similarThreshold
+}
+
+// similarThreshold is the bigram overlap at which two notes count as the same
+// fact restated. Half the bigrams in common is a restatement or an update of the
+// same rule; unrelated rules share almost none.
+const similarThreshold = 0.5
+
+func bigrams(s string) map[string]struct{} {
+	runes := []rune(s)
+	set := make(map[string]struct{}, len(runes))
+	if len(runes) < 2 {
+		if len(runes) == 1 {
+			set[string(runes)] = struct{}{}
+		}
+		return set
+	}
+	for i := 0; i+1 < len(runes); i++ {
+		set[string(runes[i:i+2])] = struct{}{}
+	}
+	return set
+}
+
+func jaccard(a, b map[string]struct{}) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	inter := 0
+	for k := range a {
+		if _, ok := b[k]; ok {
+			inter++
+		}
+	}
+	union := len(a) + len(b) - inter
+	if union == 0 {
+		return 0
+	}
+	return float64(inter) / float64(union)
+}

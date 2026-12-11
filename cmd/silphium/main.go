@@ -12,7 +12,9 @@ import (
 	"syscall"
 
 	"github.com/eomecon/silphium/internal/core"
+	"github.com/eomecon/silphium/internal/extract"
 	"github.com/eomecon/silphium/internal/llm"
+	"github.com/eomecon/silphium/internal/memory"
 	"github.com/eomecon/silphium/internal/store"
 	"github.com/eomecon/silphium/internal/transport/cli"
 )
@@ -67,6 +69,14 @@ chat 参数:
   SILPHIUM_MODEL     默认 xylem-auto-1.1
   SILPHIUM_API_KEY   可选，设置后加 Authorization: Bearer
   SILPHIUM_TIMEOUT   请求超时，默认 120s
+  SILPHIUM_EXTRACT_MODEL  抽取记忆用的小模型，默认 deepseek-v4.1-flash
+
+chat 内的斜杠命令:
+  /memo              列出记忆候选
+  /adopt <n>         把第 n 条候选入册
+  /drop <n>          作废第 n 条候选
+  /mem               列出已入册的记忆
+  /mem --search <词> 全文检索已入册的记忆
 
 数据库参数（doctor 与 chat 都接受）:
   --endpoint  SurrealDB 地址，默认 ws://127.0.0.1:8000
@@ -167,7 +177,9 @@ func runChat(args []string) error {
 		return cli.ErrSchemaMissing
 	}
 
-	app := &cli.App{Store: s, In: os.Stdin, Out: os.Stdout, MaxTurns: *maxTurns}
+	memories := memory.New(s)
+
+	app := &cli.App{Store: s, In: os.Stdin, Out: os.Stdout, MaxTurns: *maxTurns, Memories: memories}
 	if *echoOnly {
 		echo := core.NewEcho()
 		echo.Delay = *echoDelay
@@ -177,13 +189,20 @@ func runChat(args []string) error {
 		if err != nil {
 			return err
 		}
-		app.Core = core.NewChat(llm.NewOpenAI(cfg))
+		client := llm.NewOpenAI(cfg)
+		chatCore := core.NewChat(client)
+		chatCore.Memory = memories
+		app.Core = chatCore
+		app.Extractor = extract.New(client, envOr(extractEnvModel, extract.DefaultModel))
 		// Only for the banner and for the hint printed when the gateway is down.
 		app.Model, app.Endpoint = cfg.Model, cfg.BaseURL
 	}
 
 	return app.Chat(ctx, cli.ChatOptions{Resume: *resume, New: *fresh})
 }
+
+// extractEnvModel overrides the small model used for memory extraction.
+const extractEnvModel = "SILPHIUM_EXTRACT_MODEL"
 
 // maxTurnsFromEnv reads the replay-window default. A typo here would silently
 // shrink the context, so it is an error instead of a fallback.

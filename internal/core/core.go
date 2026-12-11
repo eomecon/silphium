@@ -68,19 +68,27 @@ type Attachment struct {
 
 // Query narrows a recall request.
 type Query struct {
-	Text  string
-	Scope string
-	Limit int
+	Text string
+	// Scope is a single scope filter; Scopes is the multi-scope form the core
+	// uses ("person" and "project" in one recall). Either may be empty.
+	Scope  string
+	Scopes []string
+	Limit  int
 }
 
-// Item is one memory returned by Recall.
+// Item is one memory returned by Recall. It carries everything needed to point
+// back at the conversation that produced it: the source turn, its session and
+// its sequence number.
 type Item struct {
-	ID         string
-	Scope      string
-	Type       string
-	Content    string
-	Status     string
-	SourceTurn string
+	ID            string
+	Scope         string
+	Type          string
+	Content       string
+	Status        string
+	SourceTurn    string
+	SourceSession string
+	SourceSeq     int
+	CreatedAt     time.Time
 }
 
 // Candidate is a memory proposed by the core and not yet adopted.
