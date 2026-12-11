@@ -8,15 +8,22 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 
 	"github.com/eomecon/silphium/internal/core"
+	"github.com/eomecon/silphium/internal/llm"
 	"github.com/eomecon/silphium/internal/store"
 	"github.com/eomecon/silphium/internal/transport/cli"
 )
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
+		// Ctrl-C is not a failure of the program: the terminal already explained
+		// it, so only the exit code carries it.
+		if errors.Is(err, cli.ErrInterrupted) {
+			os.Exit(130)
+		}
 		fmt.Fprintf(os.Stderr, "错误: %v\n", err)
 		os.Exit(1)
 	}
@@ -51,7 +58,15 @@ func usage() {
 chat 参数:
   --resume   续最近一个会话
   --new      开新会话（默认）
-  --echo-delay  每块之间的延迟（如 20ms），用来手工验证中断；接模型后无用
+  --echo     不调用模型，把输入原样回显（排查用，不花钱）
+  --echo-delay  每块之间的延迟（如 20ms），仅配合 --echo
+  --max-turns   回放到上下文的最近轮数，默认 20（也可用 SILPHIUM_MAX_TURNS）
+
+模型参数（chat 默认走模型，读环境变量）:
+  SILPHIUM_BASE_URL  默认 http://127.0.0.1:10178/v1
+  SILPHIUM_MODEL     默认 xylem-auto-1.1
+  SILPHIUM_API_KEY   可选，设置后加 Authorization: Bearer
+  SILPHIUM_TIMEOUT   请求超时，默认 120s
 
 数据库参数（doctor 与 chat 都接受）:
   --endpoint  SurrealDB 地址，默认 ws://127.0.0.1:8000
@@ -119,9 +134,20 @@ func runChat(args []string) error {
 	db := registerDBFlags(fs)
 	resume := fs.Bool("resume", false, "续最近一个会话")
 	fresh := fs.Bool("new", false, "开一个新会话（默认行为）")
-	echoDelay := fs.Duration("echo-delay", 0, "echo core 每块之间的延迟，用来手工验证中断，接模型后无用")
+	echoOnly := fs.Bool("echo", false, "不调用模型，把输入原样回显（排查用，不花钱）")
+	echoDelay := fs.Duration("echo-delay", 0, "echo core 每块之间的延迟，仅配合 --echo")
+
+	maxTurnsDefault, err := maxTurnsFromEnv()
+	if err != nil {
+		return err
+	}
+	maxTurns := fs.Int("max-turns", maxTurnsDefault, "回放到上下文的最近轮数（默认 20，也可用 SILPHIUM_MAX_TURNS）")
+
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *maxTurns <= 0 {
+		return errors.New("--max-turns 必须是正整数")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -141,15 +167,33 @@ func runChat(args []string) error {
 		return cli.ErrSchemaMissing
 	}
 
-	echo := core.NewEcho()
-	echo.Delay = *echoDelay
-	app := &cli.App{
-		Store: s,
-		Core:  echo,
-		In:    os.Stdin,
-		Out:   os.Stdout,
+	app := &cli.App{Store: s, In: os.Stdin, Out: os.Stdout, MaxTurns: *maxTurns}
+	if *echoOnly {
+		echo := core.NewEcho()
+		echo.Delay = *echoDelay
+		app.Core = echo
+	} else {
+		cfg, err := llm.FromEnv()
+		if err != nil {
+			return err
+		}
+		app.Core = core.NewChat(llm.NewOpenAI(cfg))
+		// Only for the banner and for the hint printed when the gateway is down.
+		app.Model, app.Endpoint = cfg.Model, cfg.BaseURL
 	}
+
 	return app.Chat(ctx, cli.ChatOptions{Resume: *resume, New: *fresh})
+}
+
+// maxTurnsFromEnv reads the replay-window default. A typo here would silently
+// shrink the context, so it is an error instead of a fallback.
+func maxTurnsFromEnv() (int, error) {
+	raw := envOr("SILPHIUM_MAX_TURNS", strconv.Itoa(cli.DefaultMaxTurns))
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("SILPHIUM_MAX_TURNS=%q 必须是正整数", raw)
+	}
+	return n, nil
 }
 
 func newFlagSet(name string) *flag.FlagSet {

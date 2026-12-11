@@ -171,6 +171,8 @@ v1 没有工具，知识几乎全部来自"你贴给它的东西"，所以 `atta
 
 M0 已完成并验收（afc57ea）：doctor 连上 4.0.2、schema 幂等、chat 两句后 `--resume` 读到 4 个 turn、重启进程数据仍在、`go list -deps ./internal/core` 不含 store/transport。评审出的两个 P0（assistant 落库时序、缺 `run.end` 被当成功）与 seq 冲突重试已修：中断的半截回复带 `turn.interrupted` 落库、不进上下文，schema 由 `schema/0002_turn_interrupted.surql` 补字段。
 
+M1 对话已完成：`internal/llm` 是 OpenAI 兼容的流式客户端（只取 `delta.content`），`core.Chat` 是默认实现（echo 退成测试替身和 `--echo` 开关），CLI 默认走模型、支持 `--resume`、`SILPHIUM_MAX_TURNS` 控制回放轮数，Ctrl-C 在流式和提示符两处都能退出（退出码 130，半截回复按中断态落库）。验收：三轮对话后问项目名答出 silphium；流式中断后 `--resume` 看到中断态且下一轮上下文不含它；重启进程历史完整；网关停掉时给可读错误；离线用例覆盖 reasoning 丢弃、截断、500。
+
 判断点：M2 跑完如果这个库对你没用，加编排也救不了它。
 
 ## 八、技术风险

@@ -27,10 +27,24 @@ make build
 对应 `SILPHIUM_ENDPOINT`、`SILPHIUM_USER`、`SILPHIUM_PASS`、`SILPHIUM_NAMESPACE`、
 `SILPHIUM_DATABASE`）。默认连本机 `ws://127.0.0.1:8000`，ns `silphium`，db `main`。
 
+`chat` 默认走模型（OpenAI 兼容接口）：
+
+```sh
+SILPHIUM_BASE_URL=http://127.0.0.1:10178/v1   # 默认值
+SILPHIUM_MODEL=xylem-auto-1.1                 # 默认值
+SILPHIUM_API_KEY=                             # 可选，有就发 Bearer
+SILPHIUM_TIMEOUT=120s
+SILPHIUM_MAX_TURNS=20                         # 回放到上下文里的最近轮数
+```
+
+不接模型、只排查输入输出时用 `./bin/silphium chat --echo`，它把输入原样回显。
+
 ## 当前状态
 
-M0 骨架：echo core（把输入原样当回复，逐块发出），不接模型，没有工具、web 和 TUI。
+M1 对话：模型接入、流式输出、会话恢复、最近若干轮 + 中断态过滤后组装上下文。
+还没有记忆抽取、工具、web 和 TUI。
 
 模型报错、Ctrl-C 中断时，屏幕上已经出现的半截回复会存成中断态（`turn.interrupted`）：
 留在库里可查，但不进入下一轮上下文，不会被当成完整回答。
+Ctrl-C 会以 130 退出，并提示用 `--resume` 续会话。
 设计与后续里程碑见 `docs/plan.md`。
