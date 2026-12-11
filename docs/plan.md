@@ -73,21 +73,31 @@ core 在 v1 里的循环只有三段：组装上下文（最近 N 轮 + 召回�
 | `run_event` | run, seq, type, payload | 只追加 |
 | `memory` | scope, type, content, status, source_turn, dedupe, superseded_by | 可 supersede，不物理删除 |
 | `doc` | title, body, scope, version | 版本化 |
+| `project` | name, path, description | 可改名 |
 
-关系：
+关系（SurrealDB 的关系表 IN / OUT 各只能指一个表，所以按对象拆）：
 
 - `derived_from`：memory → turn
 - `cites`：doc → memory
-- `about`：memory、doc → project
+- `about`：memory → project
+- `doc_about`：doc → project
 
 索引：
 
 ```surql
 DEFINE ANALYZER zh TOKENIZERS segment(chinese), blank, class FILTERS lowercase;
 DEFINE ANALYZER en TOKENIZERS blank, class FILTERS lowercase, snowball(english);
--- FULLTEXT 打在 turn.content、memory.content、doc.title+body
--- UNIQUE(memory.dedupe)、UNIQUE(turn.session, turn.seq)
+-- FULLTEXT 每条索引只能挂一个字段 + 一个 analyzer（4.0 的限制）
+--   turn.content    → zh
+--   memory.content  → zh
+--   doc.title       → zh
+--   doc.body        → zh
+--   UNIQUE(memory.dedupe)、UNIQUE(turn.session, turn.seq)
 ```
+
+因为一个字段只能挂一个 analyzer，中英混排的正文统一走 `zh`（它的 tokenizer 里带 `blank`、`class`，英文本来能切；丢掉的只有词干化）。等真的出现英文语料占比高的场景，再加独立的英文列或分表，不要现在为它设计。
+
+schema 采用编号迁移：`schema/0001_init.surql` 起，只追加不改历史，已应用记录写进 `migration` 表；要改字段发新编号或用 `OVERWRITE`。
 
 三条不可变规则：
 
@@ -136,6 +146,8 @@ v1 没有工具，知识几乎全部来自"你贴给它的东西"，所以 `atta
 | M3 TUI | 终端界面（bubbletea），复用同一 core | 换界面时 core 一行不改 |
 
 工具、编排、runtime 在 M3 之后另立计划。
+
+M0 已完成并验收（afc57ea）：doctor 连上 4.0.2、schema 幂等、chat 两句后 `--resume` 读到 4 个 turn、重启进程数据仍在、`go list -deps ./internal/core` 不含 store/transport。
 
 判断点：M2 跑完如果这个库对你没用，加编排也救不了它。
 
