@@ -120,6 +120,10 @@ const (
 const (
 	CodeCanceled = "canceled" // the caller cancelled the run
 	CodeInternal = "internal" // the core itself failed
+	// CodeUpstream means the model endpoint failed before a stream existed
+	// (unreachable, bad url). Errors inside a stream keep the model client's own
+	// code, such as HTTP_500 or stream_truncated.
+	CodeUpstream = "upstream"
 )
 
 // Event is one item in the run stream.

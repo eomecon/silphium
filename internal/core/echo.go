@@ -8,8 +8,8 @@ import (
 )
 
 // Echo is a model-free core: it streams the user's own text back as the
-// assistant reply. It exists to exercise the whole path (turn -> run stream ->
-// turn) before a model is wired in.
+// assistant reply. It remains the test double for the whole path (turn -> run
+// stream -> turn); it is no longer the default core, Chat is.
 type Echo struct {
 	// ChunkRunes is how many runes one text.delta carries.
 	ChunkRunes int
@@ -19,11 +19,6 @@ type Echo struct {
 	Delay time.Duration
 }
 
-// abortSendTimeout bounds how long a cancelled run waits for the consumer to
-// take its final event. A run that is already abandoned must not block the
-// goroutine forever.
-const abortSendTimeout = 200 * time.Millisecond
-
 // NewEcho returns an Echo core with the default chunk size.
 func NewEcho() *Echo {
 	return &Echo{ChunkRunes: 8}
@@ -31,10 +26,6 @@ func NewEcho() *Echo {
 
 // Run implements Core.
 func (e *Echo) Run(ctx context.Context, in Input) (<-chan Event, error) {
-	runID := in.RunID
-	if runID == "" {
-		runID = newRunID()
-	}
 	size := e.ChunkRunes
 	if size <= 0 {
 		size = 8
@@ -43,49 +34,15 @@ func (e *Echo) Run(ctx context.Context, in Input) (<-chan Event, error) {
 	out := make(chan Event)
 	go func() {
 		defer close(out)
+		s := newRunStream(in.RunID, out)
 
-		seq := 0
-		stamp := func(ev Event) Event {
-			ev.RunID = runID
-			ev.Seq = seq
-			ev.At = time.Now()
-			seq++
-			return ev
-		}
-		emit := func(ev Event) bool {
-			ev = stamp(ev)
-			select {
-			case out <- ev:
-				return true
-			case <-ctx.Done():
-				return false
-			}
-		}
-		// emitAborted reports why the run stopped. It runs on an already
-		// cancelled context, so it waits only briefly for the reader instead of
-		// giving up silently: the transport treats a bare close as a failed run,
-		// and a missing reason makes that failure useless to debug.
-		emitAborted := func() {
-			reason := "run cancelled"
-			if err := ctx.Err(); err != nil {
-				reason = err.Error()
-			}
-			ev := stamp(Event{Type: EventRunEnd, State: RunAborted, Code: CodeCanceled, Message: reason})
-			timer := time.NewTimer(abortSendTimeout)
-			defer timer.Stop()
-			select {
-			case out <- ev:
-			case <-timer.C:
-			}
-		}
-
-		if !emit(Event{Type: EventRunStart, State: RunRunning}) {
-			emitAborted()
+		if !s.emit(ctx, Event{Type: EventRunStart, State: RunRunning}) {
+			s.abortEnd(ctx)
 			return
 		}
 		for _, chunk := range chunkText(in.Text, size) {
-			if !emit(Event{Type: EventTextDelta, Text: chunk}) {
-				emitAborted()
+			if !s.emit(ctx, Event{Type: EventTextDelta, Text: chunk}) {
+				s.abortEnd(ctx)
 				return
 			}
 			if e.Delay > 0 {
@@ -94,7 +51,7 @@ func (e *Echo) Run(ctx context.Context, in Input) (<-chan Event, error) {
 				case <-timer.C:
 				case <-ctx.Done():
 					timer.Stop()
-					emitAborted()
+					s.abortEnd(ctx)
 					return
 				}
 			}
@@ -102,11 +59,11 @@ func (e *Echo) Run(ctx context.Context, in Input) (<-chan Event, error) {
 		// A cancelled run must never be reported as done, even when every chunk
 		// happened to be delivered before the cancellation was observed.
 		if ctx.Err() != nil {
-			emitAborted()
+			s.abortEnd(ctx)
 			return
 		}
-		if !emit(Event{Type: EventRunEnd, State: RunDone}) {
-			emitAborted()
+		if !s.emit(ctx, Event{Type: EventRunEnd, State: RunDone}) {
+			s.abortEnd(ctx)
 		}
 	}()
 

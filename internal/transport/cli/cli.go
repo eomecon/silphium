@@ -17,9 +17,22 @@ import (
 // ErrSchemaMissing means the database is reachable but the schema is not there.
 var ErrSchemaMissing = errors.New("schema 未应用，先运行 make schema")
 
-// historyTurns bounds how many past turns reach the model. Thirty turns of real
-// text already blow up a prompt, so the window stays small and explicit.
-const historyTurns = 20
+// ErrInterrupted means the user pressed Ctrl-C. Whoever started the chat maps it
+// to a non-zero exit code; the transport has already told the user how to
+// resume, so it prints nothing more.
+var ErrInterrupted = errors.New("对话已中断")
+
+// DefaultMaxTurns is the default replay window, counted in turns: one user line
+// or one reply each.
+//
+// A turn count is a crude proxy for prompt size, chosen because it is exact,
+// cheap, and needs no tokenizer while the only conversation is this one. It is
+// also the wrong unit in general: one pasted file weighs as much as fifty short
+// lines. Switch to a token budget (count tokens, keep the newest turns that fit,
+// always keep the current turn) once attachments or long pastes routinely enter
+// the history, and before memory recall starts injecting text into the same
+// prompt.
+const DefaultMaxTurns = 20
 
 // Store is the slice of store.Store the terminal needs. Keeping it an interface
 // lets the CLI be tested without a database and lets a TUI arrive with the same
@@ -42,6 +55,20 @@ type App struct {
 	Core  core.Core
 	In    io.Reader
 	Out   io.Writer
+	// MaxTurns bounds how many past turns are replayed. Zero means historyTurns.
+	MaxTurns int
+	// Model and Endpoint are shown in the banner and in failure hints. Both are
+	// empty when the core does not call a model (echo).
+	Model    string
+	Endpoint string
+}
+
+// maxTurns resolves the replay window.
+func (a *App) maxTurns() int {
+	if a.MaxTurns > 0 {
+		return a.MaxTurns
+	}
+	return DefaultMaxTurns
 }
 
 // Doctor checks connectivity and whether the schema has been applied.
@@ -112,39 +139,92 @@ func (a *App) Chat(ctx context.Context, opts ChatOptions) error {
 	} else {
 		fmt.Fprintf(a.Out, "新会话 %s\n", session.ID)
 	}
+	if a.Model != "" {
+		fmt.Fprintf(a.Out, "模型: %s @ %s\n", a.Model, a.Endpoint)
+	}
 	fmt.Fprintln(a.Out, "输入内容回车发送，/exit 退出")
 
-	scanner := bufio.NewScanner(a.In)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	// Reading happens on its own goroutine so the prompt can also react to
+	// Ctrl-C: a bare scanner.Scan blocks inside the read syscall, which is why
+	// interrupting at the prompt used to look like a hung process.
+	lines, readErr := a.readLines(ctx)
 
 	for {
 		fmt.Fprint(a.Out, "你> ")
-		if !scanner.Scan() {
+		select {
+		case <-ctx.Done():
 			fmt.Fprintln(a.Out)
-			if err := scanner.Err(); err != nil {
-				return fmt.Errorf("读取输入失败: %w", err)
+			a.interruptedHint()
+			return ErrInterrupted
+
+		case line, ok := <-lines:
+			if !ok {
+				fmt.Fprintln(a.Out)
+				if err := <-readErr; err != nil {
+					return fmt.Errorf("读取输入失败: %w", err)
+				}
+				return nil
 			}
-			return nil
-		}
 
-		line := strings.TrimSpace(scanner.Text())
-		switch line {
-		case "":
-			continue
-		case "/exit", "/quit":
-			return nil
-		}
+			line = strings.TrimSpace(line)
+			switch line {
+			case "":
+				continue
+			case "/exit", "/quit":
+				return nil
+			}
 
-		if err := a.turn(ctx, session.ID, line); err != nil {
-			fmt.Fprintf(a.Out, "出错: %v\n", err)
-		}
-		if ctx.Err() != nil {
-			// The interrupt cancelled the whole session context, so no further
-			// turn can run; leave cleanly and let --resume pick up the stored turns.
-			fmt.Fprintln(a.Out, "已中断，退出。用 --resume 续这次会话。")
-			return nil
+			if err := a.turn(ctx, session.ID, line); err != nil {
+				fmt.Fprintf(a.Out, "出错: %v\n", err)
+				a.reachabilityHint(err)
+			}
+			if ctx.Err() != nil {
+				// The interrupt cancelled the whole session context, so no further
+				// turn can run; the partial reply is already stored. Leave with a
+				// non-zero code and say how to continue.
+				a.interruptedHint()
+				return ErrInterrupted
+			}
 		}
 	}
+}
+
+// interruptedHint tells the user what happened to the half-saved reply and how
+// to pick the conversation up again.
+func (a *App) interruptedHint() {
+	fmt.Fprintln(a.Out, "已中断，退出。半截回复按中断态存下了；用 --resume 续这次会话。")
+}
+
+// reachabilityHint names the endpoint when a failure already mentions it, which
+// is what a stopped gateway looks like. The raw error is worth keeping, but on
+// its own it reads like a bug in the program.
+func (a *App) reachabilityHint(err error) {
+	if a.Endpoint == "" || !strings.Contains(err.Error(), a.Endpoint) {
+		return
+	}
+	fmt.Fprintf(a.Out, "提示: 模型网关 %s 连不上，先确认它在跑（SILPHIUM_BASE_URL）。\n", a.Endpoint)
+}
+
+// readLines feeds input lines into a channel. The goroutine outlives a
+// cancellation only until stdin closes: there is no portable way to interrupt a
+// blocking read, and the process is exiting anyway.
+func (a *App) readLines(ctx context.Context) (<-chan string, <-chan error) {
+	lines := make(chan string)
+	errs := make(chan error, 1)
+	go func() {
+		defer close(lines)
+		scanner := bufio.NewScanner(a.In)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for scanner.Scan() {
+			select {
+			case lines <- scanner.Text():
+			case <-ctx.Done():
+				return
+			}
+		}
+		errs <- scanner.Err()
+	}()
+	return lines, errs
 }
 
 func (a *App) openSession(ctx context.Context, opts ChatOptions) (store.Session, bool, error) {
@@ -173,7 +253,7 @@ func (a *App) turn(ctx context.Context, sessionID, text string) error {
 		return err
 	}
 
-	history, err := a.Store.ContextTurns(ctx, sessionID, historyTurns)
+	history, err := a.Store.ContextTurns(ctx, sessionID, a.maxTurns())
 	if err != nil {
 		return err
 	}
@@ -269,7 +349,8 @@ func (a *App) collect(ctx context.Context, events <-chan core.Event, reply *stri
 			case core.EventError:
 				failed = true
 				code, message = ev.Code, ev.Message
-				fmt.Fprintf(a.Out, "\n[错误] %s\n", detail(code, message, "core 返回了错误事件"))
+				// Not printed here: the run's terminal line is the single place
+				// that reports why it stopped, so the reason never shows twice.
 			case core.EventRunEnd:
 				sawEnd, endState = true, ev.State
 				if ev.State != core.RunDone {
