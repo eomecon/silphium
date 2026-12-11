@@ -9,6 +9,7 @@ Go + SurrealDB。先做单 agent，编排与远端 runtime 后置。
 做：
 
 - 单用户、本机、单二进制
+- 命令行界面（`silphium chat`）先行，core 验证后再做 TUI
 - 对话（流式）、多会话、会话持久化
 - 每轮结束抽取记忆候选，人工确认后入册
 - 检索召回并注入上下文，每条召回可回溯到原始对话
@@ -17,6 +18,7 @@ Go + SurrealDB。先做单 agent，编排与远端 runtime 后置。
 不做（v1 明确排除）：
 
 - 工具调用（shell、文件读写、网络执行）
+- web 界面（本版不做）
 - 多用户、权限体系
 - 编排（多角色、流程、交接）
 - 远端 runtime
@@ -131,7 +133,7 @@ v1 没有工具，知识几乎全部来自"你贴给它的东西"，所以 `atta
 | M0 骨架 | `surreal start`、`schema/0001_init.surql` 幂等执行、`silphium chat` echo | 重启进程后 turn 还在 |
 | M1 对话 | 模型接入（OpenAI 兼容 base_url）、流式输出、会话恢复、最近 N 轮 + 附件组装 | 50 轮后仍能答出"第一句话是什么" |
 | M2 记忆 | 抽取、确认、召回注入、回溯出处 | 新开会话，它引用一条几天前的记忆并能给出出处 |
-| M3 界面 | 单页 web（见未决项） | 换掉界面时 core 一行不改 |
+| M3 TUI | 终端界面（bubbletea），复用同一 core | 换界面时 core 一行不改 |
 
 工具、编排、runtime 在 M3 之后另立计划。
 
@@ -152,11 +154,13 @@ internal/core/       # agent 循环，Input → Event
 internal/tools/      # v1 空注册表
 internal/memory/     # Memory 接口 + SurrealDB 实现
 internal/store/      # 客户端薄封装 + 迁移执行
-internal/transport/  # cli/, http/（SSE）
+internal/transport/  # cli/, tui/（web 不做）
 schema/0001_init.surql
 docs/                # 本文件、decisions/
 ```
 
-## 十、未决
+## 十、已决
 
-- 界面形态：CLI 先行还是直接做 web 单页。
+- 2026-12-11 名字定为 `silphium`。
+- 2026-12-11 v1 不接工具，只对话。
+- 2026-12-11 界面 CLI 先行，用来验证 core；本版不做 web；之后做 TUI。
