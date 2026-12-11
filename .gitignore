@@ -1,0 +1,9 @@
+# local runtime data: database files, downloaded binaries
+/var/
+/bin/
+
+# the surreal sql CLI writes this into its working directory
+history.txt
+
+# macOS
+.DS_Store
