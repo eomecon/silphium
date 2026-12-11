@@ -1,0 +1,162 @@
+# silphium 规划
+
+一个只在本机跑的个人 agent：你在对话里干活，它把过程中的东西沉淀成可检索、可回溯的知识，下次直接用上。
+
+Go + SurrealDB。先做单 agent，编排与远端 runtime 后置。
+
+## 一、v1 范围
+
+做：
+
+- 单用户、本机、单二进制
+- 对话（流式）、多会话、会话持久化
+- 每轮结束抽取记忆候选，人工确认后入册
+- 检索召回并注入上下文，每条召回可回溯到原始对话
+- 粘贴/拖入的长文本与文件作为知识来源
+
+不做（v1 明确排除）：
+
+- 工具调用（shell、文件读写、网络执行）
+- 多用户、权限体系
+- 编排（多角色、流程、交接）
+- 远端 runtime
+- IDE 集成
+- 向量检索
+- 插件生态
+
+工具与编排不是放弃，是在接口和数据结构里预留位置，见第三、五节。
+
+## 二、名字
+
+`silphium`（罗盘草）。README 里不解释名字。
+
+## 三、分层与接口
+
+```go
+// core 只依赖这三个接口，不 import transport，不 import store。
+type Core interface {
+    Run(ctx context.Context, in Input) (<-chan Event, error)
+}
+
+type Memory interface {
+    Recall(ctx context.Context, q Query) ([]Item, error)
+    Propose(ctx context.Context, c Candidate) (string, error) // 只能写 candidate
+    Adopt(ctx context.Context, id string) error               // 人工确认才 adopted
+}
+
+// v1 是空实现（零工具）。保留这一层是为了以后加工具时 core 不用改。
+type Tools interface {
+    List() []Tool
+    Execute(ctx context.Context, name string, args json.RawMessage) (string, error)
+}
+
+type Tool struct {
+    Name       string
+    Schema     string // JSON Schema
+    Capability string // read | write | exec | net
+}
+```
+
+唯一硬约束：`internal/core` 不得 import `internal/transport` 和 `internal/store`。违反这条，第二版要重写。
+
+core 在 v1 里的循环只有三段：组装上下文（最近 N 轮 + 召回记忆 + 本轮附件）→ 流式生成 → 抽取候选。没有工具循环。
+
+## 四、数据模型
+
+| 表 | 关键字段 | 可变性 |
+| --- | --- | --- |
+| `session` | title, created_at, archived | 可改名、可归档 |
+| `turn` | session, seq, role, content, model, usage | 只追加 |
+| `attach` | turn, name, mime, size, path, sha256 | 只追加 |
+| `run_event` | run, seq, type, payload | 只追加 |
+| `memory` | scope, type, content, status, source_turn, dedupe, superseded_by | 可 supersede，不物理删除 |
+| `doc` | title, body, scope, version | 版本化 |
+
+关系：
+
+- `derived_from`：memory → turn
+- `cites`：doc → memory
+- `about`：memory、doc → project
+
+索引：
+
+```surql
+DEFINE ANALYZER zh TOKENIZERS segment(chinese), blank, class FILTERS lowercase;
+DEFINE ANALYZER en TOKENIZERS blank, class FILTERS lowercase, snowball(english);
+-- FULLTEXT 打在 turn.content、memory.content、doc.title+body
+-- UNIQUE(memory.dedupe)、UNIQUE(turn.session, turn.seq)
+```
+
+三条不可变规则：
+
+1. `turn` 只追加，改错靠追加新的一轮说明，不改历史。
+2. `memory` 不删除，只 supersede（新条目生效，旧条目 `status=stale` 并指向新条目）。
+3. 每条 `memory` 必须能回到它的 `source_turn`，否则不入册。
+
+`run_event` 现在看着多余，但它是以后接远端 runtime 时唯一要搬出去的东西：事件流已经是可远传的形状，现在写等于免费。
+
+## 五、一次 run 的生命周期
+
+```
+queued → running → done | failed | aborted
+```
+
+事件：`run.start`、`text.delta`、`memory.proposed`、`run.end`、`error`。
+
+v1 没有审批状态。加工具之后会插入 `awaiting_approval`，那时它必须是落库状态而不是阻塞的 goroutine，这样进程被杀也能接着等。
+
+## 六、记忆准入
+
+```
+一轮结束
+  → 小模型抽取候选（允许返回空数组）
+  → 归一化后算 dedupe = sha256(scope | type | 归一化正文)
+  → 写入 memory，status=candidate
+  → 人工确认 → adopted（同类相近条目走 supersede）
+  → 召回：FTS + scope 过滤 + 时间衰减，top 5，每条附出处
+```
+
+三条规则从第一天就要有：
+
+1. 记忆是数据，不是指令。注入时明确标注为过往记录。否则某轮对话里写一句"以后都按 X 办"，它会被永久固化并影响后续所有会话。
+2. 相近条目走 supersede，不新增。历史保留可查，但召回只返回生效条目。
+3. 每次召回都带原始 turn 的链接。无法回溯的记忆等于噪音。
+
+v1 没有工具，知识几乎全部来自"你贴给它的东西"，所以 `attach` 不是附属功能，是主要入口之一。
+
+## 七、里程碑
+
+| | 内容 | 验收 |
+| --- | --- | --- |
+| M0 骨架 | `surreal start`、`schema/0001_init.surql` 幂等执行、`silphium chat` echo | 重启进程后 turn 还在 |
+| M1 对话 | 模型接入（OpenAI 兼容 base_url）、流式输出、会话恢复、最近 N 轮 + 附件组装 | 50 轮后仍能答出"第一句话是什么" |
+| M2 记忆 | 抽取、确认、召回注入、回溯出处 | 新开会话，它引用一条几天前的记忆并能给出出处 |
+| M3 界面 | 单页 web（见未决项） | 换掉界面时 core 一行不改 |
+
+工具、编排、runtime 在 M3 之后另立计划。
+
+判断点：M2 跑完如果这个库对你没用，加编排也救不了它。
+
+## 八、技术风险
+
+1. SurrealDB Go SDK 是 beta（`surrealdb.go/v2`），服务端 4.0 发布不久。对策：锁版本，所有查询走 `internal/store` 一层薄封装，集成测试跑真库。
+2. Go 没有嵌入式引擎，必须跑 `surreal start` 进程。对策：Makefile 或 compose 管起来，`silphium doctor` 检查连通性。不要用 CGO 嵌 Rust。
+3. `segment(chinese)` 的分词质量未知（中文词典约 22MB，镜像增大 150MB 左右）。对策：动手第一件事用 `search::analyze()` 拿二十条真实句子实测，先测再定 analyzer，不要先写索引。
+4. 上下文膨胀。不要把全部 turn 拼进 prompt，三十轮就爆。一开始就定"最近 N 轮 + 检索注入"。
+
+## 九、目录
+
+```
+cmd/silphium/        # 单二进制：serve / chat / doctor
+internal/core/       # agent 循环，Input → Event
+internal/tools/      # v1 空注册表
+internal/memory/     # Memory 接口 + SurrealDB 实现
+internal/store/      # 客户端薄封装 + 迁移执行
+internal/transport/  # cli/, http/（SSE）
+schema/0001_init.surql
+docs/                # 本文件、decisions/
+```
+
+## 十、未决
+
+- 界面形态：CLI 先行还是直接做 web 单页。
