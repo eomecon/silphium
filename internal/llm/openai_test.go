@@ -1,0 +1,452 @@
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+// newSSEServer starts a server that runs handle for every request.
+func newSSEServer(t *testing.T, handle func(w http.ResponseWriter, r *http.Request)) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		handle(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// writeFrame writes one data: line and flushes it, so the client sees the
+// chunk before the next one is produced.
+func writeFrame(t *testing.T, w http.ResponseWriter, payload string) {
+	t.Helper()
+	// t.Errorf, not Fatalf: this runs on the server's goroutine.
+	if _, err := fmt.Fprintf(w, "data: %s\n\n", payload); err != nil {
+		t.Errorf("写分片失败: %v", err)
+	}
+	w.(http.Flusher).Flush()
+}
+
+// contentFrame builds a delta frame carrying content.
+func contentFrame(text string) string {
+	b, _ := json.Marshal(map[string]any{
+		"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": text}}},
+	})
+	return string(b)
+}
+
+// reasoningFrame builds a delta frame carrying only reasoning_content.
+func reasoningFrame(text string) string {
+	b, _ := json.Marshal(map[string]any{
+		"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"reasoning_content": text}}},
+	})
+	return string(b)
+}
+
+// collect drains the stream into a slice.
+func collect(t *testing.T, ch <-chan Chunk) []Chunk {
+	t.Helper()
+	var out []Chunk
+	for chunk := range ch {
+		out = append(out, chunk)
+	}
+	return out
+}
+
+func clientFor(srv *httptest.Server) *OpenAI {
+	return NewOpenAI(Config{BaseURL: srv.URL, Model: "test-model", Timeout: 5 * time.Second})
+}
+
+// TestStreamContentOnly checks that reasoning fragments are dropped, that
+// content arrives in order, and that the run ends with exactly one Done chunk.
+func TestStreamContentOnly(t *testing.T) {
+	srv := newSSEServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeFrame(t, w, contentFrame("Hel"))
+		writeFrame(t, w, reasoningFrame("the user wants a greeting"))
+		writeFrame(t, w, contentFrame("lo "))
+		writeFrame(t, w, `{"choices":[],"usage":{"total_tokens":7}}`)
+		writeFrame(t, w, contentFrame("world"))
+		writeFrame(t, w, `{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`)
+		writeFrame(t, w, "[DONE]")
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ch, err := clientFor(srv).Stream(ctx, Request{
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Stream 返回错误: %v", err)
+	}
+	chunks := collect(t, ch)
+
+	var text strings.Builder
+	for _, chunk := range chunks {
+		if chunk.Code != "" {
+			t.Fatalf("意外的错误分片: %+v", chunk)
+		}
+		text.WriteString(chunk.Text)
+	}
+	if got := text.String(); got != "Hello world" {
+		t.Fatalf("拼接结果 = %q, 期望 %q", got, "Hello world")
+	}
+	if len(chunks) != 4 {
+		t.Fatalf("收到 %d 个分片, 期望 4: %+v", len(chunks), chunks)
+	}
+	if !chunks[len(chunks)-1].Done {
+		t.Fatalf("最后一个分片不是 Done: %+v", chunks[len(chunks)-1])
+	}
+	// reasoning_content must never reach Text, not even glued into the answer.
+	for _, chunk := range chunks {
+		if strings.Contains(chunk.Text, "greeting") || strings.Contains(chunk.Message, "greeting") {
+			t.Fatalf("reasoning 内容泄漏: %+v", chunk)
+		}
+	}
+}
+
+// TestStreamStopsAfterDone checks that nothing follows the [DONE] marker.
+func TestStreamStopsAfterDone(t *testing.T) {
+	srv := newSSEServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeFrame(t, w, contentFrame("ok"))
+		writeFrame(t, w, "[DONE]")
+		writeFrame(t, w, contentFrame("leak"))
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ch, err := clientFor(srv).Stream(ctx, Request{Messages: []Message{{Role: "user", Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("Stream 返回错误: %v", err)
+	}
+	chunks := collect(t, ch)
+
+	if len(chunks) != 2 {
+		t.Fatalf("[DONE] 之后还有分片: %+v", chunks)
+	}
+	for _, chunk := range chunks {
+		if strings.Contains(chunk.Text, "leak") {
+			t.Fatalf("收到 [DONE] 之后的分片: %+v", chunk)
+		}
+	}
+	if !chunks[1].Done {
+		t.Fatalf("第二个分片不是 Done: %+v", chunks[1])
+	}
+}
+
+// TestStreamHTTPError checks that a non-2xx response becomes an error chunk
+// whose code is the status and whose message carries the body.
+func TestStreamHTTPError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, `{"error":{"message":"boom: model exploded"}}`)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ch, err := clientFor(srv).Stream(ctx, Request{Messages: []Message{{Role: "user", Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("HTTP 错误不应从 Stream 返回: %v", err)
+	}
+	chunks := collect(t, ch)
+
+	if len(chunks) != 1 {
+		t.Fatalf("收到 %d 个分片, 期望 1: %+v", len(chunks), chunks)
+	}
+	if chunks[0].Code != "HTTP_500" {
+		t.Fatalf("Code = %q, 期望 HTTP_500", chunks[0].Code)
+	}
+	if !strings.Contains(chunks[0].Message, "boom") {
+		t.Fatalf("Message = %q, 应当带上响应体", chunks[0].Message)
+	}
+	if chunks[0].Done {
+		t.Fatalf("错误分片不应被标记 Done: %+v", chunks[0])
+	}
+}
+
+// TestStreamTruncated checks that a connection that dies mid-stream is reported
+// as an error, not as a silently finished reply.
+func TestStreamTruncated(t *testing.T) {
+	srv := newSSEServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeFrame(t, w, contentFrame("half an ans"))
+		writeFrame(t, w, contentFrame("wer"))
+		// Return without [DONE]: the body ends here.
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ch, err := clientFor(srv).Stream(ctx, Request{Messages: []Message{{Role: "user", Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("Stream 返回错误: %v", err)
+	}
+	chunks := collect(t, ch)
+
+	last := chunks[len(chunks)-1]
+	if last.Done {
+		t.Fatalf("中途断开被当成正常结束: %+v", chunks)
+	}
+	if last.Code == "" {
+		t.Fatalf("中途断开没有错误码: %+v", chunks)
+	}
+	if last.Code != CodeStreamTruncated {
+		t.Fatalf("Code = %q, 期望 %q", last.Code, CodeStreamTruncated)
+	}
+	if len(chunks) != 3 {
+		t.Fatalf("收到 %d 个分片, 期望 2 个内容 + 1 个错误: %+v", len(chunks), chunks)
+	}
+}
+
+// TestStreamBadJSON checks that a malformed data line is an error chunk.
+func TestStreamBadJSON(t *testing.T) {
+	srv := newSSEServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeFrame(t, w, contentFrame("ok"))
+		writeFrame(t, w, "{not json")
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ch, err := clientFor(srv).Stream(ctx, Request{Messages: []Message{{Role: "user", Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("Stream 返回错误: %v", err)
+	}
+	chunks := collect(t, ch)
+
+	last := chunks[len(chunks)-1]
+	if last.Code != CodeStreamBroken {
+		t.Fatalf("Code = %q, 期望 %q", last.Code, CodeStreamBroken)
+	}
+}
+
+// TestStreamCancel checks that cancelling the context closes the channel
+// promptly and leaves no goroutine behind.
+func TestStreamCancel(t *testing.T) {
+	// The handler blocks until the client walks away, which is what a real
+	// gateway does while it waits for the next token.
+	served := make(chan struct{})
+	srv := newSSEServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeFrame(t, w, contentFrame("first"))
+		close(served)
+		<-r.Context().Done()
+	})
+
+	before := runtime.NumGoroutine()
+	ctx, cancel := context.WithCancel(context.Background())
+
+	ch, err := clientFor(srv).Stream(ctx, Request{Messages: []Message{{Role: "user", Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("Stream 返回错误: %v", err)
+	}
+	select {
+	case chunk := <-ch:
+		if chunk.Text != "first" {
+			t.Fatalf("首片 = %+v", chunk)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("没有收到首片")
+	}
+	<-served
+	cancel()
+
+	// The channel must close without the caller draining it.
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case _, ok := <-ch:
+			if !ok {
+				goto closed
+			}
+		case <-deadline:
+			t.Fatal("取消后 channel 未关闭")
+		}
+	}
+
+closed:
+	// Goroutine count settles once the body is closed; poll briefly so a
+	// scheduling delay does not read as a leak.
+	var now int
+	for i := 0; i < 50; i++ {
+		now = runtime.NumGoroutine()
+		if now <= before {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("goroutine 数 %d -> %d, 疑似泄漏", before, now)
+}
+
+// TestStreamTimeout checks that a stalled body hits the request deadline.
+func TestStreamTimeout(t *testing.T) {
+	srv := newSSEServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeFrame(t, w, contentFrame("first"))
+		<-r.Context().Done()
+	})
+
+	client := NewOpenAI(Config{BaseURL: srv.URL, Model: "test-model", Timeout: 200 * time.Millisecond})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ch, err := client.Stream(ctx, Request{Messages: []Message{{Role: "user", Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("Stream 返回错误: %v", err)
+	}
+	start := time.Now()
+	chunks := collect(t, ch)
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("超时没有生效, 等了 %v", elapsed)
+	}
+	last := chunks[len(chunks)-1]
+	if last.Code != CodeTimeout {
+		t.Fatalf("Code = %q, 期望 %q: %+v", last.Code, CodeTimeout, chunks)
+	}
+}
+
+// TestRequestShape checks the wire format: path, auth header, and body fields.
+func TestRequestShape(t *testing.T) {
+	type captured struct {
+		path string
+		auth string
+		body chatPayload
+		raw  map[string]any
+	}
+	got := make(chan captured, 1)
+
+	srv := newSSEServer(t, func(w http.ResponseWriter, r *http.Request) {
+		raw := map[string]any{}
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &raw)
+		var body chatPayload
+		_ = json.Unmarshal(b, &body)
+		got <- captured{path: r.URL.Path, auth: r.Header.Get("Authorization"), body: body, raw: raw}
+		writeFrame(t, w, "[DONE]")
+	})
+
+	temp := 0.0
+	// Trailing slash must not double up into "//chat/completions".
+	client := NewOpenAI(Config{BaseURL: srv.URL + "/v1/", Model: "default-model", APIKey: "sk-test"})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ch, err := client.Stream(ctx, Request{
+		Messages:    []Message{{Role: "system", Content: "be brief"}, {Role: "user", Content: "hi"}},
+		Temperature: &temp,
+	})
+	if err != nil {
+		t.Fatalf("Stream 返回错误: %v", err)
+	}
+	collect(t, ch)
+
+	req := <-got
+	if req.path != "/v1/chat/completions" {
+		t.Fatalf("path = %q", req.path)
+	}
+	if req.auth != "Bearer sk-test" {
+		t.Fatalf("Authorization = %q", req.auth)
+	}
+	if !req.body.Stream {
+		t.Fatalf("请求没有要求流式: %+v", req.body)
+	}
+	opts, ok := req.raw["stream_options"].(map[string]any)
+	if !ok || opts["include_usage"] != true {
+		t.Fatalf("stream_options = %+v", req.raw["stream_options"])
+	}
+	if req.body.Model != "default-model" {
+		t.Fatalf("model = %q, 期望客户端默认值", req.body.Model)
+	}
+	if v, ok := req.raw["temperature"]; !ok || v != 0.0 {
+		t.Fatalf("temperature = %v, 期望 0 被显式发送", v)
+	}
+	if len(req.body.Messages) != 2 || req.body.Messages[0].Role != "system" {
+		t.Fatalf("messages = %+v", req.body.Messages)
+	}
+}
+
+// TestNoAuthHeaderWithoutKey keeps the local gateway call free of a header the
+// user never configured.
+func TestNoAuthHeaderWithoutKey(t *testing.T) {
+	auth := make(chan string, 1)
+	srv := newSSEServer(t, func(w http.ResponseWriter, r *http.Request) {
+		auth <- r.Header.Get("Authorization")
+		writeFrame(t, w, "[DONE]")
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ch, err := clientFor(srv).Stream(ctx, Request{Messages: []Message{{Role: "user", Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("Stream 返回错误: %v", err)
+	}
+	collect(t, ch)
+	if got := <-auth; got != "" {
+		t.Fatalf("Authorization = %q, 期望为空", got)
+	}
+}
+
+// TestStreamArgumentErrors checks that a request that cannot start is a
+// returned error, not a chunk.
+func TestStreamArgumentErrors(t *testing.T) {
+	client := NewOpenAI(Config{BaseURL: "http://127.0.0.1:1", Model: "m"})
+	ctx := context.Background()
+
+	if _, err := client.Stream(ctx, Request{}); err == nil {
+		t.Fatal("空消息列表应当报错")
+	}
+	noURL := NewOpenAI(Config{Model: "m"})
+	if _, err := noURL.Stream(ctx, Request{Messages: []Message{{Role: "user", Content: "hi"}}}); err == nil {
+		t.Fatal("缺 base URL 应当报错")
+	}
+	// Nothing listens on port 1: the connection failure belongs to Stream.
+	if _, err := client.Stream(ctx, Request{Messages: []Message{{Role: "user", Content: "hi"}}}); err == nil {
+		t.Fatal("连不上应当报错")
+	}
+}
+
+// TestFromEnv checks defaults and the one value that can be malformed.
+func TestFromEnv(t *testing.T) {
+	for _, key := range []string{EnvBaseURL, EnvModel, EnvAPIKey, EnvTimeout} {
+		t.Setenv(key, "")
+	}
+	cfg, err := FromEnv()
+	if err != nil {
+		t.Fatalf("FromEnv: %v", err)
+	}
+	if cfg.BaseURL != DefaultBaseURL || cfg.Model != DefaultModel {
+		t.Fatalf("默认值不对: %+v", cfg)
+	}
+	if cfg.Timeout != DefaultTimeout {
+		t.Fatalf("默认超时 = %v", cfg.Timeout)
+	}
+	if cfg.APIKey != "" {
+		t.Fatalf("默认 api key = %q", cfg.APIKey)
+	}
+
+	t.Setenv(EnvTimeout, "5s")
+	t.Setenv(EnvAPIKey, "sk-local")
+	cfg, err = FromEnv()
+	if err != nil {
+		t.Fatalf("FromEnv: %v", err)
+	}
+	if cfg.Timeout != 5*time.Second || cfg.APIKey != "sk-local" {
+		t.Fatalf("覆盖值没生效: %+v", cfg)
+	}
+
+	t.Setenv(EnvTimeout, "two minutes")
+	if _, err = FromEnv(); err == nil {
+		t.Fatal("非法超时应当报错")
+	}
+}

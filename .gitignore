@@ -5,5 +5,10 @@
 # the surreal sql CLI writes this into its working directory
 history.txt
 
+# local secrets; .env.example is the template and stays tracked
+/.env
+/.env.*
+!/.env.example
+
 # macOS
 .DS_Store
