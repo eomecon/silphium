@@ -1,0 +1,296 @@
+package llm
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// maxLine bounds one SSE line. A content delta of a few hundred KB is already
+// absurd; anything larger is a broken upstream and should fail loudly rather
+// than exhaust memory.
+const maxLine = 1 << 20
+
+// errorBodyLimit is how much of a non-2xx response body is kept as the message.
+// Gateways put the useful line at the front; the rest is usually HTML noise.
+const errorBodyLimit = 500
+
+// OpenAI is a Client for an OpenAI-compatible endpoint (the local gateway, or
+// any provider speaking the same dialect).
+type OpenAI struct {
+	cfg  Config
+	http *http.Client
+}
+
+// NewOpenAI returns a client for cfg. Configuration problems are reported by
+// Stream, which is where the values are first used.
+func NewOpenAI(cfg Config) *OpenAI {
+	return &OpenAI{cfg: cfg, http: &http.Client{}}
+}
+
+// chatPayload is the request body. Field order follows the usual examples so a
+// request dump stays readable.
+type chatPayload struct {
+	Model         string        `json:"model"`
+	Messages      []wireMessage `json:"messages"`
+	Stream        bool          `json:"stream"`
+	StreamOptions streamOptions `json:"stream_options"`
+	Temperature   *float64      `json:"temperature,omitempty"`
+}
+
+// streamOptions asks for a final usage frame. The local gateway accepts it (and
+// answers with choices: []), so it stays; the parsing below ignores that frame.
+type streamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
+}
+
+type wireMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// streamFrame is one data: line of the reply. Only delta.content is decoded.
+// reasoning_content is left out on purpose: it must never reach Text, a log or
+// the database, and a field that is never decoded cannot leak.
+type streamFrame struct {
+	Choices []struct {
+		Delta struct {
+			Content string `json:"content"`
+		} `json:"delta"`
+	} `json:"choices"`
+	Error *streamError `json:"error"`
+}
+
+type streamError struct {
+	Message string `json:"message"`
+	Type    string `json:"type"`
+	Code    any    `json:"code"`
+}
+
+// Stream implements Client.
+//
+// The POST happens on the calling goroutine so that a dead endpoint or a bad
+// argument is a plain returned error. Everything after the headers — status
+// errors, truncation, cancellation — is delivered on the channel, whose closing
+// always means "this stream is over".
+func (c *OpenAI) Stream(ctx context.Context, req Request) (<-chan Chunk, error) {
+	model := req.Model
+	if model == "" {
+		model = c.cfg.Model
+	}
+	switch {
+	case c.cfg.BaseURL == "":
+		return nil, errors.New("llm: 未配置 base URL")
+	case model == "":
+		return nil, errors.New("llm: 未指定 model")
+	case len(req.Messages) == 0:
+		return nil, errors.New("llm: 消息列表为空")
+	}
+
+	body, err := json.Marshal(c.payload(model, req))
+	if err != nil {
+		return nil, fmt.Errorf("llm: 编码请求失败: %w", err)
+	}
+
+	timeout := c.cfg.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	// The deadline covers connecting and the entire body read, which is what a
+	// stalled model looks like: headers arrive, tokens never do.
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+
+	url := strings.TrimRight(c.cfg.BaseURL, "/") + "/chat/completions"
+	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("llm: 构造请求失败: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "text/event-stream")
+	if c.cfg.APIKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+	}
+
+	resp, err := c.http.Do(httpReq)
+	if err != nil {
+		cancel()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("llm: 请求已取消: %w", ctxErr)
+		}
+		return nil, fmt.Errorf("llm: 连接 %s 失败: %w", c.cfg.BaseURL, err)
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		msg := readErrorBody(resp.Body)
+		_ = resp.Body.Close()
+		cancel()
+		out := make(chan Chunk, 1)
+		out <- Chunk{Code: StatusCode(resp.StatusCode), Message: msg}
+		close(out)
+		return out, nil
+	}
+
+	out := make(chan Chunk)
+	go func() {
+		defer close(out)
+		defer cancel()
+		defer func() { _ = resp.Body.Close() }()
+		c.readStream(streamState{
+			out:     out,
+			caller:  ctx,    // cancelled here means nobody is listening any more
+			req:     reqCtx, // its deadline is a failure worth reporting
+			timeout: timeout,
+			body:    resp.Body,
+		})
+	}()
+	return out, nil
+}
+
+// streamState is one open response body being turned into chunks. The two
+// contexts are kept apart because they mean different things: caller
+// cancellation closes the stream silently, a request deadline is an error the
+// consumer must see.
+type streamState struct {
+	out     chan<- Chunk
+	caller  context.Context
+	req     context.Context
+	timeout time.Duration
+	body    io.Reader
+}
+
+func (c *OpenAI) payload(model string, req Request) chatPayload {
+	msgs := make([]wireMessage, 0, len(req.Messages))
+	for _, m := range req.Messages {
+		msgs = append(msgs, wireMessage{Role: m.Role, Content: m.Content})
+	}
+	return chatPayload{
+		Model:         model,
+		Messages:      msgs,
+		Stream:        true,
+		StreamOptions: streamOptions{IncludeUsage: true},
+		Temperature:   req.Temperature,
+	}
+}
+
+// readStream turns the SSE body into chunks. It returns when the stream ends in
+// any way; the caller closes the channel.
+func (c *OpenAI) readStream(s streamState) {
+	scanner := bufio.NewScanner(s.body)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxLine)
+
+	for scanner.Scan() {
+		line := strings.TrimRight(scanner.Text(), "\r")
+		// Blank lines separate events; "event:" names the event type and ":"
+		// starts a comment (some gateways send keep-alives that way).
+		if line == "" || strings.HasPrefix(line, "event:") || strings.HasPrefix(line, ":") {
+			continue
+		}
+		data, ok := sseData(line)
+		if !ok || data == "" {
+			continue
+		}
+		if data == "[DONE]" {
+			s.send(Chunk{Done: true})
+			return
+		}
+
+		var frame streamFrame
+		if err := json.Unmarshal([]byte(data), &frame); err != nil {
+			s.send(Chunk{Code: CodeStreamBroken, Message: "解析 SSE 数据失败: " + err.Error()})
+			return
+		}
+		if frame.Error != nil {
+			s.send(Chunk{Code: CodeUpstreamError, Message: upstreamMessage(*frame.Error)})
+			return
+		}
+		// A usage-only frame carries no choices; nothing to stream.
+		if len(frame.Choices) == 0 {
+			continue
+		}
+		if text := frame.Choices[0].Delta.Content; text != "" {
+			if !s.send(Chunk{Text: text}) {
+				return
+			}
+		}
+	}
+
+	if s.caller.Err() != nil {
+		return // the caller walked away before its deadline; stay quiet
+	}
+	if s.req.Err() != nil {
+		s.send(Chunk{Code: CodeTimeout, Message: "请求超过 " + s.timeout.String() + " 未完成"})
+		return
+	}
+	if err := scanner.Err(); err != nil {
+		s.send(Chunk{Code: CodeStreamBroken, Message: "读取流失败: " + err.Error()})
+		return
+	}
+	// A body that ends without [DONE] is a broken stream, not a finished reply.
+	// Reporting it as Done would store half an answer as a whole one.
+	s.send(Chunk{Code: CodeStreamTruncated, Message: "流在 [DONE] 之前结束"})
+}
+
+// send hands one chunk to the consumer, giving up as soon as it stops reading.
+func (s streamState) send(ch Chunk) bool {
+	select {
+	case s.out <- ch:
+		return true
+	case <-s.caller.Done():
+		return false
+	case <-s.req.Done():
+		// The deadline fired while nobody was reading. Still make one
+		// immediate attempt so a slow consumer gets the error as well.
+		select {
+		case s.out <- ch:
+			return true
+		default:
+			return false
+		}
+	}
+}
+
+// sseData returns the payload of a "data:" line.
+func sseData(line string) (string, bool) {
+	const prefix = "data:"
+	if !strings.HasPrefix(line, prefix) {
+		return "", false
+	}
+	return strings.TrimSpace(strings.TrimPrefix(line, prefix)), true
+}
+
+// readErrorBody keeps the first errorBodyLimit bytes of a failed response. The
+// useful message is at the front; the rest is usually HTML noise.
+func readErrorBody(body io.Reader) string {
+	b, err := io.ReadAll(io.LimitReader(body, errorBodyLimit))
+	msg := strings.TrimSpace(string(b))
+	switch {
+	case msg == "" && err != nil:
+		return "读响应体失败: " + err.Error()
+	case msg == "":
+		return "上游没有返回响应体"
+	}
+	return msg
+}
+
+// upstreamMessage flattens the error object some gateways send mid-stream.
+func upstreamMessage(e streamError) string {
+	detail := e.Message
+	if e.Type != "" {
+		detail += " (" + e.Type + ")"
+	}
+	if code, ok := e.Code.(string); ok && code != "" {
+		detail += " [" + code + "]"
+	}
+	if detail == "" {
+		return "上游在流中报告了错误"
+	}
+	return detail
+}
