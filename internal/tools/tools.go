@@ -145,6 +145,10 @@ type Registry struct {
 	onEvent func(Event)
 	// memory is the memory layer for recall_memory. nil disables the tool.
 	memory Memory
+	// turns is the history layer for search_turns. nil disables the tool.
+	turns TurnSearcher
+	// session resolves the current session id for search_turns' default.
+	session func() string
 }
 
 // RegistryConfig configures a Registry.
@@ -160,6 +164,11 @@ type RegistryConfig struct {
 	OnEvent  func(Event)
 	// Memory is the memory layer for recall_memory. nil disables the tool.
 	Memory Memory
+	// Turns is the history layer for search_turns. nil disables the tool.
+	Turns TurnSearcher
+	// Session resolves the current session id, the default target of
+	// search_turns. nil means a call must name its session.
+	Session func() string
 }
 
 // NewRegistry builds a Registry. runner must not be nil.
@@ -178,6 +187,8 @@ func NewRegistry(cfg RegistryConfig) *Registry {
 		onReject: cfg.OnReject,
 		onEvent:  cfg.OnEvent,
 		memory:   cfg.Memory,
+		turns:    cfg.Turns,
+		session:  cfg.Session,
 	}
 }
 
@@ -206,6 +217,15 @@ func (r *Registry) List() []core.Tool {
 			Capability:  recall.Capability(),
 		})
 	}
+	if r.turns != nil {
+		search := NewSearchTurns(r.turns, r.session)
+		tools = append(tools, core.Tool{
+			Name:        search.Name(),
+			Description: search.Description(),
+			Schema:      string(search.Parameters()),
+			Capability:  search.Capability(),
+		})
+	}
 	return tools
 }
 
@@ -220,6 +240,12 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 		}
 		recall := NewRecallMemory(r.memory)
 		return recall.Execute(ctx, args)
+	case "search_turns":
+		if r.turns == nil {
+			return "", fmt.Errorf("search_turns 未启用")
+		}
+		search := NewSearchTurns(r.turns, r.session)
+		return search.Execute(ctx, args)
 	default:
 		return "", fmt.Errorf("未知工具 %q", name)
 	}

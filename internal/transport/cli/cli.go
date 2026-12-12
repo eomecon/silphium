@@ -138,6 +138,11 @@ func (a *App) maxTurns() int {
 	return DefaultMaxTurns
 }
 
+// SessionID returns the session the chat loop is running in. It is empty before
+// Chat starts, so callers that need it (the search_turns default) read it lazily
+// through this getter rather than capturing the value up front.
+func (a *App) SessionID() string { return a.sessionID }
+
 // Doctor checks connectivity and whether the schema has been applied.
 func (a *App) Doctor(ctx context.Context) error {
 	cfg := a.Store.Config()

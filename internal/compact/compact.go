@@ -26,6 +26,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/eomecon/silphium/internal/core"
 )
 
 // Defaults from the design. Budget is in estimated tokens for the history, not
@@ -112,6 +114,16 @@ type Summarizer interface {
 	Summarize(ctx context.Context, req Request) (string, error)
 }
 
+// Extractor distils memory candidates from text about to be folded away.
+//
+// It exists so the raw turns are captured as long-term memory *before* the
+// summary replaces them (Hermes' on_pre_compress). Folding a segment is the one
+// moment a fact is guaranteed to leave the model's context, so it is the moment
+// worth extracting at, not only per turn.
+type Extractor interface {
+	FromTexts(ctx context.Context, texts []string) []core.Candidate
+}
+
 // Request is one summarization call. Shrink > 0 means "rewrite the summary
 // below this length, keep the section structure".
 type Request struct {
@@ -146,6 +158,13 @@ type Compactor struct {
 	ToolStubRunes   int
 	ToolKeepTurns   int
 	FallbackTurns   int
+
+	// Extractor distils candidates from the segment about to be folded. nil
+	// disables pre-compaction extraction.
+	Extractor Extractor
+	// OnPreCompress receives the candidates extracted just before folding.
+	// nil keeps them nowhere; the transport wires this to memory.Propose.
+	OnPreCompress func(ctx context.Context, candidates []core.Candidate)
 
 	// Now is the clock. Tests advance it to walk through the cooldown.
 	Now func() time.Time
@@ -410,6 +429,11 @@ func (c *Compactor) fold(ctx context.Context, sessionID string, prev Summary, ha
 		}, nil
 	}
 
+	// Before the segment leaves the context, turn its facts into long-term
+	// memory candidates. This is the pre-compaction hook: the text is about to
+	// be replaced by a summary, so anything worth keeping must be captured now.
+	c.extractPreCompress(ctx, middle)
+
 	req := Request{
 		Model:      c.Model,
 		Focus:      focus,
@@ -477,6 +501,34 @@ func (c *Compactor) fold(ctx context.Context, sessionID string, prev Summary, ha
 		out.note = fmt.Sprintf("摘要超过 %d 字符，已截断", c.maxSummaryRunes())
 	}
 	return out, nil
+}
+
+// extractPreCompress turns the facts of the segment about to be folded into
+// memory candidates, and hands them to the sink. It runs before the summary
+// model so a failed summary still captures the facts that are leaving context.
+//
+// Best-effort in every direction: a nil extractor, an empty segment, or an
+// extractor that returns nothing all do nothing, and nothing here can fail the
+// turn. Provenance goes to the last folded turn, so a candidate from the middle
+// of a conversation still points at a real row.
+func (c *Compactor) extractPreCompress(ctx context.Context, middle []Turn) {
+	if c.Extractor == nil || len(middle) == 0 || ctx.Err() != nil {
+		return
+	}
+	candidates := c.Extractor.FromTexts(ctx, []string{formatTranscript(middle)})
+	if len(candidates) == 0 {
+		return
+	}
+	last := middle[len(middle)-1]
+	for i := range candidates {
+		if candidates[i].SourceTurn == "" {
+			candidates[i].SourceTurn = last.ID
+		}
+	}
+	c.logf("compact: pre-compress extraction produced %d candidates", len(candidates))
+	if c.OnPreCompress != nil {
+		c.OnPreCompress(ctx, candidates)
+	}
 }
 
 // store writes one summary row, and is the rung where a broken database turns

@@ -258,6 +258,12 @@ conversation_summary
 - **累计文件追踪已写但今天取不到值**。实现是从 tool 调用的参数里取 `path`/`file`/`files`/`workdir`，与上一版摘要的"文件: …"行合并；但历史里没有 tool 行（工具输出进 `run_event`，`turn` 只存文本），所以这段现在为空、不注入。等 M6b 把工具调用存进上下文再点亮。
 - **`search_turns` 与"压缩前沉淀记忆"不在 M6a**。stub 文案与摘要尾部已经指向 `search_turns`，工具本身与 `on_pre_compress` 抽取留给 M6b；现在被剪掉的工具输出只能靠 `/history` 找回。
 
+**M6b 实现状态**（2026-12-12，`internal/tools`、`internal/store`、`internal/compact`）。上面缺口补上两处，第三处按设计可选而未点亮：
+
+- **`search_turns` 已落地**（`internal/tools/search_turns.go`，检索在 `store.SearchTurns`）。参数 `query`（必填）/`session`（默认当前会话）/`from_seq`/`to_seq`/`role`/`limit`（默认 5）/`max_chars`（默认 800，单条截断）；复用 `turn_content_ft`，用 zh analyzer 分词后按词 OR，按 BM25 排序，不新增迁移。和 `recall_memory` 并列注册；分工是前者查原始对话（长、未加工）、后者查已入册记忆（短、已确认）。
+- **压缩前沉淀已落地**（`compact.Compactor` 的 `Extractor` + `OnPreCompress`，抽取走 `extract.FromTexts`）。折叠中间段之前先抽一遍候选，出处落在被折叠的最后一轮，候选走 `memory.Propose`，与每轮抽取同一出口、同一候选池。冷却期间（摘要模型连续失败）跳过抽取，不继续打已失败的端点。摘要 prompt 末尾要求模型单独写一行"更早的原文可用 search_turns 取回"。
+- **累计文件追踪仍未点亮**，原因未变：`turn` 表只存文本，assistant 轮里的 tool 调用没有落库；`compact` 的 `filesFromTurns` 已能从 `Turn.Calls` 取，但今天没有来源填充它。这块留待把工具调用写进历史时再做，不影响 search_turns 与压缩前沉淀。
+
 ### 3.6 压缩之后还能把原文取回来
 
 这是 Prime Agent 给的最重要一条：**压缩敢丢，是因为原文还在库里且能被取回**。我们只做"给人看的 `/history`"不够——模型自己取不回来，就等于丢了。
@@ -327,6 +333,8 @@ M5b 后（2026-12-12，f8d0dd0）：正例 3/4，反例 **4/4**，平均注入 1
 仍失败的正例：`不主动推送`。这一例从 M4-0 起每次都失败，与本轮改动无关：召回命中了相关记忆，但答案措辞不含期望关键词（"不 push/只 commit"）。要么改抽取提示词让它产出更接近用户原话的表述，要么改召回前的查询改写，留给后续里程碑。
 
 M6a 后（2026-12-12，工作区）：正例 3/4，反例 4/4，平均注入 202 字符/轮，平均候选 0.6 条/轮。压缩只改历史组装、不碰召回与抽取的通道，命中率与 M5b 一致；`不主动推送` 仍失败，原因同上。压缩本身另有一条 40 轮实测：预算 2000 tokens 下每轮发送估算都 ≤ 2000（压完 1313–1603），第 3 轮的约定在第一次压缩（seq 1–22）就进了摘要，五轮滚动摘要之后仍能答出三条要点。
+
+M6b 后（2026-12-12，工作区）：正例 3/4，反例 4/4，平均注入 221 字符/轮，平均候选 0.7 条/轮。`search_turns` 与 `on_pre_compress` 只动历史检索与压缩边界，不碰召回与抽取的通道，命中率与 M6a 一致；`不主动推送` 仍失败，原因同上。40 轮实测（预算 100 tokens）：第 3 轮约定在第一次压缩（seq 1–11）被折叠，第 35 轮模型调 `search_turns {"query":"三条","from_seq":1,"to_seq":10}` 取回原文并逐条答出三条约定；压缩前抽取在每次折叠时都产出了候选（日志 `pre-compress extraction produced N candidates`）。
 
 ## 七、风险
 
