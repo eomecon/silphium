@@ -3,11 +3,13 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/eomecon/silphium/internal/core"
+	"github.com/eomecon/silphium/internal/memory"
 )
 
 // extractTimeout bounds one background extraction. It is generous for a small
@@ -16,7 +18,23 @@ const extractTimeout = 90 * time.Second
 
 // memoryUsage is printed in the banner so the commands are discoverable.
 const memoryUsage = "记忆: /memo 看候选，/adopt <n> 入册，/drop <n> 作废，/mem 看已入册，" +
-	"/mem --search <词> 检索，/mem stale-suggest 看长期没用过的"
+	"/mem --search <词> 检索，/mem stale-suggest 看长期没用过的，/mem tidy 合并近义条目"
+
+// tidyUsage explains the two modes. Tidy retires rows, so the destructive form
+// is opt-in and the default only reports.
+const tidyUsage = "用法: /mem tidy [--apply]\n" +
+	"  默认只列出可以合并的近义簇（dry-run，不调模型、不写库）；\n" +
+	"  --apply 才真正合并：每簇改写成一条候选，旧条目置为 stale 并记住出处。"
+
+// wantsApply reads the tidy flags. Only --apply changes the database.
+func wantsApply(args []string) bool {
+	for _, arg := range args {
+		if arg == "--apply" {
+			return true
+		}
+	}
+	return false
+}
 
 // staleSuggestAge is how old a never-recalled memory must be before /mem
 // stale-suggest lists it: the plan's 30 days.
@@ -87,6 +105,8 @@ func (a *App) command(ctx context.Context, line string) {
 			a.pinMemory(ctx, fields[2], false)
 		case "stale-suggest":
 			a.showStaleSuggest(ctx)
+		case "tidy":
+			a.tidy(ctx, wantsApply(fields[2:]))
 		default:
 			fmt.Fprintln(a.Out, memoryUsage)
 		}
@@ -213,8 +233,14 @@ func (a *App) queryMemories(ctx context.Context, run func() ([]core.Item, error)
 }
 
 // provenance says where a memory came from, in the terms a human can act on.
+// An exec_task conclusion names the task run: that is the row a reader can look
+// up, and it is a different question from "which turn did this happen in".
 func provenance(item core.Item) string {
 	switch {
+	case item.SourceTask != "" && item.SourceSession != "" && item.SourceSeq > 0:
+		return fmt.Sprintf("来自 %s（会话 %s 第 %d 轮 %s）", item.SourceTask, item.SourceSession, item.SourceSeq, item.SourceTurn)
+	case item.SourceTask != "":
+		return "来自 " + item.SourceTask
 	case item.SourceSession != "" && item.SourceSeq > 0:
 		return fmt.Sprintf("来自 会话 %s 第 %d 轮 %s", item.SourceSession, item.SourceSeq, item.SourceTurn)
 	case item.SourceTurn != "":
@@ -357,6 +383,112 @@ func (a *App) restoreMemory(ctx context.Context, id string) {
 	}
 	fmt.Fprintf(a.Out, "已恢复 %s。\n", id)
 }
+
+// tidy merges near-duplicate memories that the per-turn gates let through.
+//
+// The default is a report: clustering is cheap and safe, but a merge rewrites
+// text and retires rows, so it only happens with --apply.
+//
+// Two lists, never one: candidates and adopted rows are clustered separately,
+// because they are at different stages of the human decision (see
+// memory.Clusters). The merged result is always a candidate, even when the
+// cluster was adopted: a rewrite can change what a rule means, and only a person
+// can confirm that.
+func (a *App) tidy(ctx context.Context, apply bool) {
+	if a.Memories == nil {
+		fmt.Fprintln(a.Out, "记忆未启用。")
+		return
+	}
+	candidates, ok := a.queryMemories(ctx, func() ([]core.Item, error) {
+		return a.Memories.Candidates(ctx, tidyScanLimit)
+	})
+	if !ok {
+		return
+	}
+	adopted, ok := a.queryMemories(ctx, func() ([]core.Item, error) {
+		return a.Memories.Adopted(ctx, tidyScanLimit)
+	})
+	if !ok {
+		return
+	}
+	clusters := append(memory.Clusters(candidates), memory.Clusters(adopted)...)
+
+	if len(clusters) == 0 {
+		fmt.Fprintf(a.Out, "没有可合并的近义簇（阈值：同状态、同 scope/type、≥%d 条、合计 ≥%d 字符，rule 不合并）。\n",
+			memory.MinClusterSize, memory.MinClusterRunes)
+		return
+	}
+
+	fmt.Fprintf(a.Out, "发现 %d 个近义簇（%s）：\n\n", len(clusters), tidyMode(apply))
+	for i, cluster := range clusters {
+		fmt.Fprintf(a.Out, "%d. [%s] %s/%s，%d 条，合计 %d 字符\n", i+1, cluster.Status,
+			cluster.Scope, cluster.Type, len(cluster.Items), cluster.Runes())
+		for _, item := range cluster.Items {
+			fmt.Fprintf(a.Out, "   - [%s] %s\n", item.ID, ellipsis(item.Content, 100))
+		}
+	}
+
+	if !apply {
+		fmt.Fprintln(a.Out, "\n这是 dry-run：没有调用模型，也没有改库。确认要合并就再跑 /mem tidy --apply。")
+		return
+	}
+	if a.Merger == nil {
+		fmt.Fprintln(a.Out, "\n合并需要小模型改写，但当前没有配置模型（echo 模式），已跳过。")
+		return
+	}
+
+	fmt.Fprintln(a.Out, "\n开始合并（每簇一次模型调用）：")
+	merged := 0
+	for i, cluster := range clusters {
+		contents := make([]string, 0, len(cluster.Items))
+		for _, item := range cluster.Items {
+			contents = append(contents, item.Content)
+		}
+		content, ok := a.Merger.Merge(ctx, contents, cluster.Scope, cluster.Type)
+		if !ok {
+			fmt.Fprintf(a.Out, "\n%d. [%s] %s/%s：改写失败，这一簇保持原样。\n", i+1, cluster.Status, cluster.Scope, cluster.Type)
+			continue
+		}
+		newID, err := a.Memories.Tidy(ctx, cluster.Ids(), cluster.Scope, cluster.Type, content)
+		if err != nil {
+			fmt.Fprintf(a.Out, "\n%d. [%s] %s/%s：写入失败: %v\n", i+1, cluster.Status, cluster.Scope, cluster.Type, err)
+			continue
+		}
+		merged++
+		printMerge(a.Out, i+1, cluster, newID, content)
+	}
+
+	if merged == 0 {
+		fmt.Fprintln(a.Out, "\n没有簇被合并。")
+		return
+	}
+	fmt.Fprintf(a.Out, "\n已合并 %d 簇，旧条目全部置为 stale（仍可 /mem show 查），合并结果都是候选："+
+		"用 /memo 查看，/adopt <n> 入册后才生效。\n", merged)
+}
+
+// tidyMode names what the command is about to do, so a reader can tell the
+// report from the run.
+func tidyMode(apply bool) string {
+	if apply {
+		return "--apply：会改写并作废旧条目"
+	}
+	return "dry-run：只看不改"
+}
+
+// printMerge is the side-by-side the design insists on: without the old text
+// next to the new one, nobody can judge whether the rewrite kept the meaning.
+func printMerge(out io.Writer, index int, cluster memory.Cluster, newID, content string) {
+	fmt.Fprintf(out, "\n%d. [%s] %s/%s：旧 %d 条 → 新 1 条 [%s]\n",
+		index, cluster.Status, cluster.Scope, cluster.Type, len(cluster.Items), newID)
+	for _, item := range cluster.Items {
+		fmt.Fprintf(out, "旧 [%s] %s\n", item.ID, item.Content)
+	}
+	fmt.Fprintf(out, "新 [%s] %s\n", newID, content)
+}
+
+// tidyScanLimit bounds one tidy pass over each status: a screenful of rows is
+// all a person can review, and the model call count is one per cluster.
+const tidyScanLimit = 200
 
 // showStaleSuggest lists adopted memories that were never recalled and are old
 // enough to be suspects. It only lists: deciding what is obsolete is the

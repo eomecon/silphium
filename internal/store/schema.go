@@ -36,7 +36,7 @@ var requiredIndexes = map[string][]string{
 var requiredFields = map[string][]string{
 	"turn": {"interrupted"},
 	"memory": {"pinned", "importance", "valid_until", "deleted_at",
-		"use_count", "last_used_at", "tags", "valid_from"},
+		"use_count", "last_used_at", "tags", "valid_from", "source_task"},
 }
 
 // SchemaStatus reports what the database is missing.

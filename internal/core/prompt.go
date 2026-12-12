@@ -77,10 +77,15 @@ func memoryMessage(items []Item) (Message, bool) {
 
 // formatMemory is one recall line: the id the user can look up again, the
 // provenance, and the text. Provenance is spelled out as session + turn number
-// because that is what a human can act on ("which conversation said this?").
+// because that is what a human can act on ("which conversation said this?"); a
+// conclusion distilled from an exec_task names the task run instead.
 func formatMemory(item Item) string {
 	source := "来源未记录"
 	switch {
+	case item.SourceTask != "" && item.SourceSession != "" && item.SourceSeq > 0:
+		source = fmt.Sprintf("来自 %s（会话 %s 第 %d 轮 %s）", item.SourceTask, item.SourceSession, item.SourceSeq, item.SourceTurn)
+	case item.SourceTask != "":
+		source = "来自 " + item.SourceTask
 	case item.SourceSession != "" && item.SourceSeq > 0:
 		source = fmt.Sprintf("来自 会话 %s 第 %d 轮 %s", item.SourceSession, item.SourceSeq, item.SourceTurn)
 	case item.SourceTurn != "":

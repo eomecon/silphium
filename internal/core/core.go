@@ -97,7 +97,10 @@ type Item struct {
 	SourceTurn    string
 	SourceSession string
 	SourceSeq     int
-	Pinned        bool
+	// SourceTask names the exec_task run this memory was concluded from. Empty
+	// for memories extracted from a conversation turn.
+	SourceTask string
+	Pinned     bool
 	Importance    float64
 	ValidFrom     *time.Time
 	ValidUntil    *time.Time
@@ -114,6 +117,9 @@ type Candidate struct {
 	Type       string
 	Content    string
 	SourceTurn string
+	// SourceTask points at the task_run a conclusion came from; empty for
+	// candidates extracted from a conversation turn.
+	SourceTask string
 	Dedupe     string
 }
 

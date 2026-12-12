@@ -61,6 +61,30 @@ func TestSimilar(t *testing.T) {
 	}
 }
 
+// TestRestatedCatchesQualifiersButNotDifferentFacts is the duplicate gate: the
+// same sentence with a qualifier added is one memory; two different facts that
+// happen to share a word are two.
+func TestRestatedCatchesQualifiersButNotDifferentFacts(t *testing.T) {
+	cases := []struct {
+		name string
+		a, b string
+		want bool
+	}{
+		{"qualifier added", "发版前必须运行一遍 make test", "CI 会跑 make test，但本地发版前仍需手动跑一次", true},
+		{"restated", "发版前必须运行一遍 make test", "发版前要跑一遍 make test", true},
+		{"different rules", "提交信息用中文写清楚原因", "提交信息必须写清楚修改原因", false},
+		{"different subjects", "所有中文文档统一使用中文标点", "发布只在周四下午进行", false},
+		{"same text", "中文文档用中文标点", "中文文档用中文标点", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Restated(tc.a, tc.b); got != tc.want {
+				t.Fatalf("Restated(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+			}
+		})
+	}
+}
+
 // ---- reciprocal rank fusion (offline) -------------------------------------
 
 // TestFuseLetsImportanceBeatFullText is the "importance 高的排在前面" claim on
@@ -695,5 +719,150 @@ func TestRecallChineseAndAdoptedOnly(t *testing.T) {
 		if hit.ID == candidateID {
 			t.Fatalf("candidate returned: %+v", hit)
 		}
+	}
+}
+
+// ---- integration: /mem tidy ----------------------------------------------
+
+// createRow writes one memory row directly. Tidy's job is cleaning up rows that
+// are already there, so the fixture must be able to produce rows the current
+// Propose gates would collapse.
+func createRow(t *testing.T, s *store.Store, scope, typ, status, content string, turn string) string {
+	t.Helper()
+	type idRow struct {
+		ID *recordID `json:"id"`
+	}
+	vars := map[string]any{"scope": scope, "type": typ, "status": status, "content": content,
+		"dedupe": Dedupe(scope, typ, content+time.Now().Format("150405.000000000"))}
+	surql := `CREATE memory SET scope = $scope, type = $type, status = $status,
+		content = $content, dedupe = $dedupe, importance = 0.5, created_at = time::now()`
+	if turn != "" {
+		surql += `, source_turn = type::record($turn)`
+		vars["turn"] = turn
+	}
+	rows, err := store.QueryMany[idRow](context.Background(), s, surql+` RETURN id;`, vars)
+	if err != nil || len(rows) == 0 {
+		t.Fatalf("建行失败: %v", err)
+	}
+	id := idString(rows[0].ID)
+	t.Cleanup(func() { dropMemories(t, s, id) })
+	return id
+}
+
+// TestTidyMergesAndRetires: the merged form is a candidate (never adopted), the
+// members are stale with a link to it, and the provenance survives.
+func TestTidyMergesAndRetires(t *testing.T) {
+	s := openTestStore(t)
+	m := New(s)
+	ctx := context.Background()
+	turn, _ := sourceTurn(t, s)
+
+	base := unique("发版前要跑一遍 make test")
+	first := createRow(t, s, "person", "preference", "candidate",
+		base+"，本地手动跑一次，流水线绿了也不能省略本地验证", turn)
+	second := createRow(t, s, "person", "preference", "candidate",
+		base+"，本地手动跑一次，流水线绿了也不能省略本地验证，评审前同样要跑", turn)
+	third := createRow(t, s, "person", "preference", "candidate",
+		base+"，本地手动跑一次，不能省略本地验证，发版流程默认保留", turn)
+
+	merged := "发版前要在本地手动跑一遍 make test，流水线通过也不能省略"
+	newID, err := m.Tidy(ctx, []string{first, second, third}, "person", "preference", merged)
+	if err != nil {
+		t.Fatalf("Tidy: %v", err)
+	}
+	t.Cleanup(func() { dropMemories(t, s, newID) })
+
+	got, err := m.Get(ctx, newID)
+	if err != nil {
+		t.Fatalf("Get merged: %v", err)
+	}
+	if got.Status != "candidate" {
+		t.Fatalf("merged status = %q, want candidate: tidy must never adopt", got.Status)
+	}
+	if got.Content != merged {
+		t.Fatalf("merged content = %q", got.Content)
+	}
+	sources := MergeSources(got.Tags)
+	if len(sources) != 3 {
+		t.Fatalf("merge sources = %v, want the three member ids", sources)
+	}
+	if got.SourceTurn != turn {
+		t.Fatalf("merged source turn = %q, want the oldest member's %q", got.SourceTurn, turn)
+	}
+	if got.Importance < 0.5 {
+		t.Fatalf("merged importance = %v, dropped below its members", got.Importance)
+	}
+
+	// Members are retired, not deleted, and point at the new row.
+	for _, id := range []string{first, second, third} {
+		member, err := m.Get(ctx, id)
+		if err != nil {
+			t.Fatalf("Get %s: %v", id, err)
+		}
+		if member.Status != "stale" {
+			t.Fatalf("member %s status = %q, want stale", id, member.Status)
+		}
+		rows, err := store.QueryMany[struct {
+			SupersededBy string `json:"superseded_by"`
+		}](ctx, s, `SELECT type::string(superseded_by) AS superseded_by FROM type::record($id);`,
+			map[string]any{"id": id})
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("读取 %s 的 superseded_by 失败: %v", id, err)
+		}
+		if rows[0].SupersededBy != newID {
+			t.Fatalf("%s.superseded_by = %q, want %q", id, rows[0].SupersededBy, newID)
+		}
+	}
+}
+
+// TestTidyRefusesRulesAndCrossStatus: the two guards that keep consolidation
+// from changing meaning.
+func TestTidyRefusesRulesAndCrossStatus(t *testing.T) {
+	s := openTestStore(t)
+	m := New(s)
+	ctx := context.Background()
+	turn, _ := sourceTurn(t, s)
+
+	ruleA := createRow(t, s, "person", "rule", "adopted", unique("规则一：中文文档用全角标点"), turn)
+	ruleB := createRow(t, s, "person", "rule", "adopted", unique("规则二：提交信息用中文"), turn)
+	if _, err := m.Tidy(ctx, []string{ruleA, ruleB}, "person", "rule", "合并后的规则"); err == nil {
+		t.Fatal("规则类记忆被合并了")
+	}
+
+	cand := createRow(t, s, "person", "fact", "candidate", unique("候选：发布在周四"), turn)
+	adopted := createRow(t, s, "person", "fact", "adopted", unique("已入册：发布在周四下午"), turn)
+	if _, err := m.Tidy(ctx, []string{cand, adopted}, "person", "fact", "跨状态合并"); err == nil {
+		t.Fatal("候选与已入册被合并了")
+	}
+}
+
+// TestProposeRecordsSourceTask: a conclusion distilled from an exec_task points
+// at the task run, and keeps the turn that dispatched it.
+func TestProposeRecordsSourceTask(t *testing.T) {
+	s := openTestStore(t)
+	m := New(s)
+	ctx := context.Background()
+	turn, _ := sourceTurn(t, s)
+	task := "task_run:conclusiontest"
+
+	id, err := m.Propose(ctx, core.Candidate{
+		Scope: "project", Type: "decision",
+		Content:    unique("README 的安装步骤使用 curl 一行安装"),
+		SourceTurn: turn, SourceTask: task,
+	})
+	if err != nil {
+		t.Fatalf("Propose: %v", err)
+	}
+	t.Cleanup(func() { dropMemories(t, s, id) })
+
+	item, err := m.Get(ctx, id)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if item.SourceTask != task {
+		t.Fatalf("source_task = %q, want %q", item.SourceTask, task)
+	}
+	if item.SourceTurn != turn {
+		t.Fatalf("source_turn = %q, want %q", item.SourceTurn, turn)
 	}
 }

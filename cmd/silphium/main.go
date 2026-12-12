@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
+	"time"
 
 	"github.com/eomecon/silphium/internal/core"
 	"github.com/eomecon/silphium/internal/extract"
@@ -90,6 +92,13 @@ chat 内的斜杠命令:
   /drop <n>          作废第 n 条候选
   /mem               列出已入册的记忆
   /mem --search <词> 全文检索已入册的记忆
+  /mem show <id>     看一条记忆的详情（出处、使用次数、时间区间）
+  /mem edit <id> <正文>  改写一条已入册的记忆
+  /mem merge <id> ... <正文>  手工合并若干条
+  /mem forget <id>   软删（可 /mem restore 恢复）
+  /mem pin <id>      设为常驻，每轮注入
+  /mem stale-suggest 列出长期没被召回过的记忆（只列不删）
+  /mem tidy [--apply] 合并近义条目；默认 dry-run，--apply 才写库
 
 数据库参数（doctor 与 chat 都接受）:
   --endpoint  SurrealDB 地址，默认 ws://127.0.0.1:8000
@@ -228,14 +237,60 @@ func runChat(args []string) error {
 		chatCore.Tools = registry
 
 		app.Core = chatCore
-		app.Extractor = extract.New(client, envOr(extractEnvModel, extract.DefaultModel))
+		// One small model instance serves all three memory jobs: per-turn
+		// extraction, /mem tidy rewrites, and exec_task conclusions.
+		extractor := extract.New(client, envOr(extractEnvModel, extract.DefaultModel))
+		app.Extractor = extractor
+		app.Merger = extractor
 		// Only for the banner and for the hint printed when the gateway is down.
 		app.Model, app.Endpoint = cfg.Model, cfg.BaseURL
 		// Store the dbRunner so we can update sessionID/turnID per turn.
 		app.DBRunner = dbRunner
+
+		// A finished exec_task is distilled into one memory candidate, off the
+		// tool's critical path: the conclusion costs a model call, and the tool
+		// result must not wait for it.
+		dbRunner.OnTaskDone = conclusionSink(extractor, memories)
 	}
 
 	return app.Chat(ctx, cli.ChatOptions{Resume: *resume, New: *fresh})
+}
+
+// conclusionTimeout bounds one background distillation. Same scale as turn
+// extraction: a small model, one short answer.
+const conclusionTimeout = 90 * time.Second
+
+// conclusionSink turns a finished exec_task into at most one memory candidate.
+//
+// It runs on the runner's goroutine, after the task_run row is final, so the
+// tool result the model sees is not delayed by it. Provenance is the task run
+// itself plus the turn that dispatched it: "which run did this" is the question
+// a reader has about a conclusion, not "which conversation".
+//
+// Nothing is printed in either direction. A failed write costs nothing the user
+// asked for, and a line appearing mid-answer would look like part of the reply.
+func conclusionSink(ext *extract.Extractor, memories *memory.Memory) func(context.Context, store.TaskRun, tools.Result) {
+	return func(ctx context.Context, run store.TaskRun, result tools.Result) {
+		if ext == nil || memories == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), conclusionTimeout)
+		defer cancel()
+
+		// The end of the run is where its conclusion is: the runner's own
+		// summary first, then the last command's output.
+		output := strings.TrimSpace(strings.Join([]string{result.Message, result.LastOutput}, "\n"))
+		if output == "" {
+			output = result.Output
+		}
+		for _, candidate := range ext.Conclusion(ctx, run.Instruction, run.Status, output) {
+			candidate.SourceTurn = run.TurnID
+			candidate.SourceTask = run.ID
+			if _, err := memories.Propose(ctx, candidate); err != nil {
+				continue // one bad candidate must not stop the rest
+			}
+		}
+	}
 }
 
 // extractEnvModel overrides the small model used for memory extraction.
