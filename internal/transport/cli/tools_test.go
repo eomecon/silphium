@@ -180,8 +180,27 @@ func TestDispatchPromptStopsOnCancel(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("Chat did not return after cancellation at the dispatch prompt")
 	}
-	if got := chatCore.got(); len(got) != 1 || !strings.Contains(got[0], "error: context canceled") {
-		t.Fatalf("answers = %q, want the cancellation passed through", chatCore.got())
+	if got := waitAnswers(t, chatCore, 1); !strings.Contains(got[0], "error: context canceled") {
+		t.Fatalf("answers = %q, want the cancellation passed through", got)
+	}
+}
+
+// waitAnswers blocks until the core's goroutine has recorded n answers. Chat
+// returning means the session ended, not that the dispatch goroutine finished
+// its bookkeeping: on a slow scheduler it can record the answer after Chat
+// returns, so a bare read right after is a race the test would lose.
+func waitAnswers(t *testing.T, c *dispatchCore, n int) []string {
+	t.Helper()
+	deadline := time.After(3 * time.Second)
+	for {
+		if got := c.got(); len(got) >= n {
+			return got
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("core recorded %d answers, want %d: %q", len(c.got()), n, c.got())
+		case <-time.After(5 * time.Millisecond):
+		}
 	}
 }
 
