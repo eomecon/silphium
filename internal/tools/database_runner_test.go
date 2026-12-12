@@ -223,14 +223,13 @@ func TestDatabaseRunnerWritesTypedEvents(t *testing.T) {
 }
 
 func TestDatabaseRunnerTerminalStates(t *testing.T) {
-	rejected := &ConfirmRejected{Action: Action{Kind: "shell", Target: "rm -rf /"}, Reason: "太危险"}
 	tests := []struct {
 		name   string
 		runner *eventRunner
 		want   string
 	}{
 		{"failure", &eventRunner{kinds: trajectory, err: errors.New("heron: run ended with exit status \"LimitsExceeded\" after 10 model call(s)")}, "failed"},
-		{"rejected", &eventRunner{kinds: trajectory[:3], err: rejected}, "aborted"},
+		{"cancel", &eventRunner{kinds: trajectory[:3], err: context.Canceled}, "failed"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -243,6 +242,49 @@ func TestDatabaseRunnerTerminalStates(t *testing.T) {
 				t.Fatalf("status = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestDatabaseRunnerReject: a refused dispatch leaves an aborted task_run and
+// one error row that says the dispatch itself was refused. Nothing ran, so
+// steps stay 0 and the inner runner is never called.
+func TestDatabaseRunnerReject(t *testing.T) {
+	s := newFakeTaskStore()
+	inner := &fakeRunner{}
+	d := NewDatabaseRunner(inner, s, "session:s1", "turn:t1", nil)
+
+	if err := d.Reject(context.Background(),
+		Task{Instruction: "改 README", Workdir: "/tmp/repo"}, 10, "先别动"); err != nil {
+		t.Fatalf("Reject: %v", err)
+	}
+
+	if len(inner.calls) != 0 {
+		t.Fatalf("inner runner was called %d times, want 0", len(inner.calls))
+	}
+	if len(s.created) != 1 {
+		t.Fatalf("created %d task_runs, want 1", len(s.created))
+	}
+	run := s.created[0]
+	if run.Instruction != "改 README" || run.Workdir != "/tmp/repo" {
+		t.Fatalf("task_run = %+v", run)
+	}
+	if got := s.finished[run.ID]; got != "aborted" {
+		t.Fatalf("status = %q, want aborted", got)
+	}
+	events := s.events[run.ID]
+	if len(events) != 1 || events[0].Type != "error" || events[0].Seq != 1 {
+		t.Fatalf("events = %+v, want one error row with seq 1", events)
+	}
+	var payload struct {
+		Kind   string `json:"kind"`
+		Reason string `json:"reason"`
+		Steps  int    `json:"max_steps"`
+	}
+	if err := json.Unmarshal(events[0].Payload, &payload); err != nil {
+		t.Fatalf("payload is not JSON: %v (%s)", err, events[0].Payload)
+	}
+	if payload.Kind != "dispatch" || payload.Reason != "先别动" || payload.Steps != 10 {
+		t.Fatalf("payload = %+v", payload)
 	}
 }
 

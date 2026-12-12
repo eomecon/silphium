@@ -2,9 +2,7 @@ package tools
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/eomecon/heron"
@@ -48,17 +46,13 @@ func (h *HeronRunner) heronOptions(ctx context.Context, opts Options) heron.Opti
 		Model:    h.Model,
 		MaxSteps: opts.MaxSteps,
 		OnEvent:  nil,
-		Mode:     heron.Mode(opts.Mode),
-		Confirm:  nil,
+		// The dispatch was approved once at the tool boundary, so heron runs
+		// the whole task without asking per command.
+		Mode: heron.ModeYolo,
 	}
 	if opts.OnEvent != nil {
 		heronOpts.OnEvent = func(e heron.Event) {
 			opts.OnEvent(Event{Kind: e.Kind, Detail: e.Detail})
-		}
-	}
-	if opts.Confirm != nil {
-		heronOpts.Confirm = func(ctx context.Context, a heron.Action) (bool, error) {
-			return opts.Confirm(ctx, Action{Kind: a.Kind, Target: a.Target})
 		}
 	}
 	return heronOpts
@@ -76,15 +70,6 @@ func (h *HeronRunner) Run(ctx context.Context, task Task, opts Options) (Result,
 		Workdir:     task.Workdir,
 	}, h.heronOptions(ctx, opts))
 	if err != nil {
-		// heron returns an error wrapping "action rejected" when Confirm returns
-		// false. We translate it to ConfirmRejected so the tool layer can turn
-		// it into a tool result instead of failing the whole conversation.
-		if isHeronReject(err) {
-			return Result{}, &ConfirmRejected{
-				Action: Action{Kind: "shell", Target: extractRejectedAction(err)},
-				Reason: extractRejectReason(err),
-			}
-		}
 		return Result{}, err
 	}
 	return Result{
@@ -100,10 +85,16 @@ func (h *HeronRunner) Run(ctx context.Context, task Task, opts Options) (Result,
 // runTracker remembers the exit status, the last report and the last command
 // output of a run while forwarding every event.
 type runTracker struct {
-	next       func(Event)
-	status     string
-	message    string
+	next   func(Event)
+	status string
+	// message is the model's last report in its own words.
+	message string
+	// lastOutput is the output of the last command that printed something.
 	lastOutput string
+	// prevOutput is one command further back. A submitted run ends with a
+	// command that only echoes heron's marker; the evidence the task asked
+	// for is then the output before it.
+	prevOutput string
 }
 
 func (t *runTracker) observe(e Event) {
@@ -111,12 +102,21 @@ func (t *runTracker) observe(e Event) {
 	case kindAssistant:
 		t.message, _ = splitAssistantDetail(e.Detail)
 	case kindTool:
+		t.prevOutput = t.lastOutput
 		t.lastOutput = e.Detail
 	case kindExit:
 		t.status = e.Detail
-		// The last command of a submitted run only echoed heron's marker;
-		// what follows it is the submission, already in Result.Output.
-		t.lastOutput = strings.TrimPrefix(strings.TrimLeft(t.lastOutput, "\n"), submitMarker+"\n")
+		// The last command of a submitted run usually only echoed heron's
+		// marker; what follows it is the submission, already in
+		// Result.Output. When nothing follows, keep the previous command's
+		// output: an empty "last output" made the model re-dispatch
+		// verification tasks instead of trusting the finished run.
+		rest := strings.TrimPrefix(strings.TrimLeft(t.lastOutput, "\n"), submitMarker)
+		rest = strings.TrimLeft(rest, "\n")
+		if strings.TrimSpace(rest) == "" && strings.Contains(t.lastOutput, submitMarker) {
+			rest = t.prevOutput
+		}
+		t.lastOutput = rest
 	}
 	if t.next != nil {
 		t.next(e)
@@ -126,52 +126,6 @@ func (t *runTracker) observe(e Event) {
 // submitMarker is the command output that ends a heron run (env.CheckFinished
 // in heron). Heron's Event does not expose it, so it is spelled out here.
 const submitMarker = "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
-
-// isHeronReject reports whether err is a confirm rejection from heron.
-func isHeronReject(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "action rejected") || strings.Contains(msg, "ConfirmRejected")
-}
-
-// extractRejectedAction pulls the command text from a heron rejection error.
-func extractRejectedAction(err error) string {
-	if err == nil {
-		return ""
-	}
-	msg := err.Error()
-	// heron formats it as: "heron: action rejected: shell \"<command>\""
-	idx := strings.Index(msg, `shell "`)
-	if idx < 0 {
-		return ""
-	}
-	// The command is formatted with %q, so quotes and newlines inside it are
-	// escaped. Unquote restores the text the user actually refused; when the
-	// message does not end with the closing quote, keep the escaped form.
-	quoted := msg[idx+len("shell "):]
-	if cmd, err := strconv.Unquote(quoted); err == nil {
-		return cmd
-	}
-	return strings.TrimSuffix(strings.TrimPrefix(quoted, `"`), `"`)
-}
-
-// extractRejectReason pulls the reason from a heron rejection error.
-func extractRejectReason(err error) string {
-	if err == nil {
-		return ""
-	}
-	// If the error wraps another, use that.
-	var wrapped error
-	if errors.Unwrap(err) != nil {
-		wrapped = errors.Unwrap(err)
-	}
-	if wrapped != nil {
-		return wrapped.Error()
-	}
-	return err.Error()
-}
 
 // NewHeronRunner builds a HeronRunner from the gateway config.
 func NewHeronRunner(gateway, token, model string) *HeronRunner {

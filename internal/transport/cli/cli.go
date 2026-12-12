@@ -89,7 +89,7 @@ type App struct {
 		SetContext(sessionID, turnID string)
 	}
 
-	// lines is the session's line source while Chat is running. The confirm
+	// lines is the session's line source while Chat is running. The dispatch
 	// prompt draws from it too, so that piped input reaches both in order.
 	lines <-chan string
 
