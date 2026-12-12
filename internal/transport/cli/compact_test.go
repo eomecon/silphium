@@ -208,3 +208,59 @@ func TestNoCompactorKeepsTheOldWindow(t *testing.T) {
 		t.Fatalf("no compactor, so no summary: %q", input.Summary)
 	}
 }
+
+// TestHistoryCommandListsTurnsAndMarksSummaries: /history shows the last n turns
+// and marks which ones are covered by a summary.
+func TestHistoryCommandListsTurnsAndMarksSummaries(t *testing.T) {
+	sum := &stubSummarizer{body: "## 当前任务\n旧事已压"}
+	app, st, out := newCompactApp(t, 300, sum)
+	seedTurns(t, st, app.sessionID, 12, 300)
+
+	// Trigger a compaction so there's a summary to mark against.
+	app.command(context.Background(), "/compact")
+
+	out.Reset()
+	app.command(context.Background(), "/history 5")
+
+	output := out.String()
+	if !strings.Contains(output, "最近 5 轮") {
+		t.Fatalf("did not list 5 turns: %q", output)
+	}
+	if !strings.Contains(output, "[已摘要]") {
+		t.Fatalf("did not mark summarized turns: %q", output)
+	}
+	if !strings.Contains(output, "原文仍可用 search_turns 检索") {
+		t.Fatalf("did not mention search_turns: %q", output)
+	}
+}
+
+// TestHistoryCommandDefaultsToTen: /history without a number shows 10 turns.
+func TestHistoryCommandDefaultsToTen(t *testing.T) {
+	app, st, out, session := newTestApp(t)
+	seedTurns(t, st, session.ID, 15, 30)
+	app.sessionID = session.ID
+
+	app.command(context.Background(), "/history")
+
+	output := out.String()
+	if !strings.Contains(output, "最近 10 轮") {
+		t.Fatalf("did not default to 10 turns: %q", output)
+	}
+}
+
+// TestHistoryCommandRejectsBadInput: /history with a non-positive number errors.
+func TestHistoryCommandRejectsBadInput(t *testing.T) {
+	app, _, out, session := newTestApp(t)
+	app.sessionID = session.ID
+
+	app.command(context.Background(), "/history -5")
+	if !strings.Contains(out.String(), "必须是正整数") {
+		t.Fatalf("did not reject negative number: %q", out.String())
+	}
+
+	out.Reset()
+	app.command(context.Background(), "/history abc")
+	if !strings.Contains(out.String(), "必须是正整数") {
+		t.Fatalf("did not reject non-number: %q", out.String())
+	}
+}

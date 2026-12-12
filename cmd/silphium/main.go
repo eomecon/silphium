@@ -102,6 +102,7 @@ chat 内的斜杠命令:
   /mem stale-suggest 列出长期没被召回过的记忆（只列不删）
   /mem tidy [--apply] 合并近义条目；默认 dry-run，--apply 才写库
   /compact [指令]    立刻压缩一次上下文；指令作为摘要焦点，写入摘要条目
+  /history [n]       列出当前会话最近 n 轮原文（默认 10），标注哪些区间已被摘要覆盖
 
 数据库参数（doctor 与 chat 都接受）:
   --endpoint  SurrealDB 地址，默认 ws://127.0.0.1:8000
