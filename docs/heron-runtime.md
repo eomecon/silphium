@@ -58,7 +58,7 @@ runtime（外壳）：task intake → lease → 事件日志 → workspace 生�
 2. `internal/core` 的对话循环加工具轮：模型返回 tool_calls → 执行 → 结果作为 tool 消息回灌 → 继续，最多 6 轮。
 3. `internal/tools`：
    - `exec_task` 工具，参数 `{instruction, workdir?, max_steps?}`，内部调 `heron.Run`。workdir 必须在 `SILPHIUM_EXEC_ROOT` 内，默认当前目录。
-   - `OnEvent` 写进 `run_event`（字段见 plan.md 第四节）。`type` 只用 `tool.call` / `tool.result`，heron 的 `Event.Kind` 放进 `payload.kind`：assistant → `tool.call`（带命令文本），tool → `tool.result`（带输出），exit → `tool.result`（带 heron 的退出状态），system / user / done 不落。
+   - `OnEvent` 写进 `run_event`（字段见 plan.md 第四节）。heron 事件映射到 `run_event.type` 只用 `tool.call` / `tool.result`，heron 的 `Event.Kind` 放进 `payload.kind`：assistant → `tool.call`（带命令文本），tool → `tool.result`（带输出），exit → `tool.result`（带 heron 的退出状态），system / user / done 不落。派发被拒另写一条 `type=error`（见第 4 条），不属于这个映射。
    - 工具结果只回灌一段有界摘要（退出状态、执行器的说明、最后一条命令的输出，各截断 2000 字符），不把整段轨迹塞进上下文。
 4. 审批：派发时在工具边界确认一次。终端显示 instruction、workdir、max_steps，问 `执行这次任务？[y/N/理由]`。批准后 heron 用 `yolo` 跑完整个任务，中间不再询问任何命令；拒绝则不调用 heron，把"用户拒绝这次执行：<理由>。可以修改 instruction 或改用别的办法。"作为工具结果回灌，整轮对话不失败。拒绝也留痕：写一条 `aborted` 的 `task_run` 和一条 `type=error` 的 run_event（payload 里 `kind=dispatch` 带理由）。`--yes` 跳过派发确认。
 5. 依赖：`go.mod` 加 `github.com/eomecon/heron v0.0.1`，本地 `replace` 到 `../heron`，等 heron 发新 tag 再换版本。
