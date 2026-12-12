@@ -38,6 +38,33 @@
 
 ## 三、silphium 的做法
 
+### 3.0 框架
+
+**用 bubbletea v2，跟 Crush 是同一套框架**（`charm.land/bubbletea/v2` v2.2.0 + `charm.land/lipgloss/v2` + `charm.land/bubbles/v2`，本机 module cache 里都有）。表里 Crush 那行的「alt-screen 全屏」不是 bubbletea 的属性，是它自己选了全屏：
+
+```go
+// crush internal/ui/model/ui.go:4686
+func (m *UI) View() tea.View {
+	var v tea.View
+	v.AltScreen = true        // ← 全屏是这么来的，不是框架强加
+```
+
+v2 里 alt-screen 是 `View` 的字段，**不设它就是 inline**——同一份 bubbletea、同一个 `Init/Update/View`，区别只在收尾时那一行字段和「历史用 `tea.Println` 还是自己画」。
+
+已实测（`/tmp/bt-inline-cnfT`，pty 跑 3 轮，90×24）：不设 `AltScreen` + 每轮结束 `tea.Println("[历史] …")`，输出是
+
+```
+── 活区（每帧重绘）──
+你>
+[历史] 第 1 轮完整回答已结算
+[历史] 第 2 轮完整回答已结算
+[历史] 第 3 轮完整回答已结算
+── 活区（每帧重绘）──
+你>
+```
+
+三行历史各出现一次、留在终端里；活区在下方重绘。`bytes=434`，没有整屏重画。这就是 M7 想要的形态。
+
 ### 3.1 渲染
 
 - 主界面 **inline**：`tea` 程序不设 `AltScreen`。一轮结束时把整轮（用户行 + 助手全文 + 工具行）用 `tea.Println` 一次性写进 scrollback；滚动、复制、搜索、窗口缩放全部交给终端。
