@@ -12,10 +12,11 @@ A single-user personal agent running on your machine: chat in the terminal, ever
 
 ## Capabilities
 
-- **Chat**: streaming output, multiple sessions, survives restarts
-- **Memory**: each turn extracts candidates, human confirms before adoption, full-text recall injected into the next turn, each entry traceable to the original turn
-- **Tools**: the model calls `exec_task` in conversation, an external executor (heron) runs a subtask; confirm once at dispatch, refusal flows back as a tool result
-- **Observable**: `task_run` records execution terminal state, `run_event` records events by sequence
+- **Chat**: streaming output, multiple sessions, survives restarts; the context is compacted against a token budget, and the original words stay in the database
+- **Memory**: each turn extracts candidates, a human confirms before adoption; pinned entries go into every prompt, the rest are recalled by full-text search; every entry traces back to its original turn
+- **Tidy**: `/mem tidy` folds near-duplicate candidates into one (read-only by default); `stale-suggest` lists entries nobody uses
+- **Tools**: the model calls `exec_task` in conversation, an external executor (heron) runs a subtask, confirmed once at dispatch
+- **Observable**: `task_run` records the terminal state, `run_event` records events by sequence, `conversation_summary` records each compaction's range and focus
 
 ## Installing
 
@@ -80,9 +81,10 @@ SILPHIUM_BASE_URL=http://127.0.0.1:10178/v1   # default
 SILPHIUM_MODEL=xylem-auto-1.1                 # default
 SILPHIUM_API_KEY=                             # optional, sends Bearer if set
 SILPHIUM_TIMEOUT=120s
-SILPHIUM_MAX_TURNS=20                         # recent turns replayed into context
-SILPHIUM_EXTRACT_MODEL=deepseek-v4.1-flash    # small model for memory extraction (default)
-SILPHIUM_EXEC_ROOT=/path/to/project          # directory scope for exec_task, defaults to cwd (optional)
+SILPHIUM_MAX_TURNS=20                         # turn-count cap used when compaction degrades
+SILPHIUM_CONTEXT_BUDGET=8000                  # history token budget; compaction above it
+SILPHIUM_EXTRACT_MODEL=deepseek-v4.1-flash    # small model for extraction and summaries
+SILPHIUM_EXEC_ROOT=/path/to/project          # directory scope for exec_task, defaults to cwd
 ```
 
 Use `./bin/silphium chat --echo` to echo input back without calling the model, for debugging.
@@ -92,14 +94,42 @@ Use `./bin/silphium chat --echo` to echo input back without calling the model, f
 After each complete turn, a small model extracts memory candidates in the background without blocking the next input. Confirmation via slash commands:
 
 ```sh
-/memo                 # list candidates (number, scope, type, source)
-/adopt 2              # adopt candidate #2; similar old entries become stale
-/drop 2               # discard candidate #2
-/mem                  # list adopted memories
-/mem --search punctuation  # full-text search adopted memories with source
+/memo                       # list candidates (number, scope, type, source)
+/adopt 2                    # adopt candidate #2; similar old entries become stale
+/drop 2                     # discard candidate #2
+/mem                        # list adopted memories
+/mem --search punctuation   # full-text search adopted memories with source
+/mem show <id>              # details and use count
+/mem edit <id> <new text>   # rewrite; old row goes stale, pin carries over
+/mem merge <id> <id> <text> # merge several into one by hand
+/mem forget <id>            # soft delete, restorable
+/mem restore <id>           # undo a soft delete
+/mem pin <id>               # always-on: every prompt, no search needed
+/mem unpin <id>             # drop the always-on flag
+/mem stale-suggest          # entries unused for 30 days
+/mem tidy                   # near-duplicate clusters (report only)
+/mem tidy --apply           # actually merge; one candidate per cluster, old rows go stale
 ```
 
-Only `adopted` memories are injected as background into the next turn, annotated with source session and turn; candidates never enter context.
+Only `adopted` memories are injected as background into the next turn, annotated with source session and turn; candidates never enter context. `pinned` entries are in every prompt, and when they overflow the budget the skipped ones are listed one by one, never silently dropped.
+
+## Context Compaction
+
+When the history exceeds `SILPHIUM_CONTEXT_BUDGET` (8000 tokens by default, estimated at 3
+characters per token) it is compacted: old tool output is first replaced with a one-line stub
+(no model call), which is often enough; otherwise the middle segment goes to the small model,
+which writes an eight-section summary (current task / done / current state / open items / key
+decisions / errors and fixes / user corrections / unverified assumptions) and rolls it forward
+with the previous version.
+
+- The cut point only ever lands on user or assistant messages, never inside a tool result
+- The original words stay in the `turn` table; compaction only changes what is sent
+- Failures degrade: retry on the main model, then a fallback summary, then turn-count
+  truncation. No rung interrupts the conversation
+- Manual compaction: `/compact`, optionally with a focus (`/compact focus on the auth refactor`);
+  the focus is stored with the summary
+
+`SILPHIUM_COMPACT_DEBUG=1` prints each compaction's range, cut point and token estimate.
 
 ## Tools
 
@@ -107,15 +137,17 @@ The model can call `exec_task` in conversation, heron runs a subtask. At dispatc
 
 `--yes` skips dispatch confirmation.
 
-## Current Status
+## Status
 
-M3 wrapping up: approval changed to task-level authorization. M0–M3 complete (skeleton, model integration, memory, tool calling and task dispatch).
+M0–M6a are done: skeleton, model integration, memory extraction and CRUD, the always-on
+channel, tidy/merge, and context compaction. M6b is in progress: a `search_turns` tool so the
+model can fetch back compacted originals, and extraction of candidates right before a compaction.
 
 When the model errors or Ctrl-C interrupts, the half-finished reply already on screen is stored as interrupted (`turn.interrupted`):
 kept in the database for inspection but does not enter the next turn's context, not treated as a complete answer.
 Ctrl-C exits with 130 and suggests `--resume` to continue the session.
 
-Design and future milestones in `docs/plan.md`.
+Design and future milestones in `docs/plan.md`; memory and compaction trade-offs in `docs/memory-redesign.md`.
 
 ## License
 

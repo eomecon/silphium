@@ -12,10 +12,11 @@
 
 ## 能力
 
-- **对话**：流式输出，多会话，重启不丢
-- **记忆**：每轮抽候选，人工确认后入册，全文召回注入下一轮，每条可回溯到原始 turn
-- **工具**：模型在对话里调用 `exec_task`，由外部执行器跑一个子任务（heron），派发时确认一次，拒绝作为工具结果回灌
-- **可观测**：`task_run` 记执行终态，`run_event` 按 seq 记事件流
+- **对话**：流式输出，多会话，重启不丢；上下文按 token 预算自动压缩，摘要之外的原话仍留在库里
+- **记忆**：每轮抽候选，人工确认后入册；常驻条目每轮注入，其余按全文检索召回；每条可回溯到原始 turn
+- **整理**：`/mem tidy` 把近义候选合并成一条（默认只看不改），`stale-suggest` 列出长期没用过的
+- **工具**：模型在对话里调用 `exec_task`，由外部执行器（heron）跑一个子任务，派发时确认一次
+- **可观测**：`task_run` 记执行终态，`run_event` 按 seq 记事件流，`conversation_summary` 记每次压缩的区间与焦点
 
 ## 安装
 
@@ -79,9 +80,10 @@ SILPHIUM_BASE_URL=http://127.0.0.1:10178/v1   # 默认值
 SILPHIUM_MODEL=xylem-auto-1.1                 # 默认值
 SILPHIUM_API_KEY=                             # 可选，有就发 Bearer
 SILPHIUM_TIMEOUT=120s
-SILPHIUM_MAX_TURNS=20                         # 回放到上下文里的最近轮数
-SILPHIUM_EXTRACT_MODEL=deepseek-v4.1-flash    # 抽取记忆用的小模型（默认值）
-SILPHIUM_EXEC_ROOT=/path/to/project          # exec_task 能操作的目录范围，默认当前目录（可选）
+SILPHIUM_MAX_TURNS=20                         # 按轮数截断的上限（压缩兜底时用）
+SILPHIUM_CONTEXT_BUDGET=8000                  # 历史 token 预算，超了自动压缩
+SILPHIUM_EXTRACT_MODEL=deepseek-v4.1-flash    # 抽取记忆与写摘要用的小模型
+SILPHIUM_EXEC_ROOT=/path/to/project          # exec_task 能操作的目录范围，默认当前目录
 ```
 
 不接模型、只排查输入输出时用 `./bin/silphium chat --echo`，它把输入原样回显。
@@ -91,14 +93,39 @@ SILPHIUM_EXEC_ROOT=/path/to/project          # exec_task 能操作的目录范�
 每轮完整对话结束后，后台用小模型抽记忆候选，不会挡住下一轮输入。确认工作靠斜杠命令：
 
 ```sh
-/memo                 # 列出候选（编号、scope、类型、出处）
-/adopt 2              # 把第 2 条候选入册；相近的旧条目转为 stale
-/drop 2               # 作废第 2 条候选
-/mem                  # 列出已入册的记忆
-/mem --search 中文标点 # 全文检索已入册的记忆，带出处
+/memo                      # 列出候选（编号、scope、类型、出处）
+/adopt 2                   # 把第 2 条候选入册；相近的旧条目转为 stale
+/drop 2                    # 作废第 2 条候选
+/mem                       # 列出已入册的记忆
+/mem --search 中文标点      # 全文检索已入册的记忆，带出处
+/mem show <id>             # 看一条的详情与使用次数
+/mem edit <id> <新正文>     # 改写；旧行转 stale，新行继承 pin
+/mem merge <id> <id> <正文> # 手写合并多条
+/mem forget <id>           # 软删，可 restore 找回
+/mem restore <id>          # 撤销软删
+/mem pin <id>              # 设为常驻：每轮注入，不靠检索
+/mem unpin <id>            # 取消常驻
+/mem stale-suggest         # 列出 30 天没被用过的
+/mem tidy                  # 列出可合并的近义簇（只看不改）
+/mem tidy --apply          # 真合并：每簇改写一条候选，旧条目置 stale
 ```
 
 只有 `adopted` 的记忆会作为背景注入下一轮对话，并标注来源会话与轮次；候选永远不进上下文。
+`pinned` 的条目每轮都在，超出预算时逐条列出被跳过的，不静默丢。
+
+## 上下文压缩
+
+历史超过 `SILPHIUM_CONTEXT_BUDGET`（默认 8000 tokens，按 3 字符/token 估算）时自动压缩，
+顺序是：先把旧的工具输出换成一行占位（不花模型），够用就到此为止；不够再把中间段交给小模型
+写一份八节摘要（当前任务 / 已完成的事 / 当前状态 / 未完成 / 关键决定 / 错误与修复 / 用户纠正 /
+未验证假设），与上一版摘要滚动合并。
+
+- 切点只落在 user / assistant 消息上，不会切进工具结果
+- 原文永远留在 `turn` 表，压缩只改变「发给模型什么」
+- 摘要失败有降级阶梯：换主模型重试 → 写兜底摘要 → 退回按轮数截断，任何一档都不中断对话
+- 手动压缩：`/compact`，可带焦点（`/compact 聚焦认证重构`），焦点随摘要落库
+
+`SILPHIUM_COMPACT_DEBUG=1` 会把每次压缩的区间、切点、token 估算打到终端。
 
 ## 工具
 
@@ -108,13 +135,13 @@ SILPHIUM_EXEC_ROOT=/path/to/project          # exec_task 能操作的目录范�
 
 ## 当前状态
 
-M3 收尾：审批改为按任务授权一次。M0–M3 已完成（骨架、模型接入、记忆、工具调用与任务派发）。
+M0–M6a 已完成：骨架、模型接入、记忆抽取与增删改查、常驻通道、整理合并、上下文压缩。
+M6b 在做：让模型自己用 `search_turns` 取回被压缩掉的原文，以及压缩前先沉淀一轮记忆候选。
 
-模型报错、Ctrl-C 中断时，屏幕上已经出现的半截回复会存成中断态（`turn.interrupted`）：
-留在库里可查，但不进入下一轮上下文，不会被当成完整回答。
-Ctrl-C 会以 130 退出，并提示用 `--resume` 续会话。
+中断（模型报错、Ctrl-C）时屏幕上已经出现的半截回复会存成中断态（`turn.interrupted`）：
+留在库里可查，但不进入下一轮上下文，不会被当成完整回答。Ctrl-C 会以 130 退出，并提示用 `--resume` 续会话。
 
-设计与后续里程碑见 `docs/plan.md`。
+设计与后续里程碑见 `docs/plan.md`，记忆与压缩的设计取舍见 `docs/memory-redesign.md`。
 
 ## 协议
 
