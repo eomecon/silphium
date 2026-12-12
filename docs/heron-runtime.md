@@ -94,4 +94,4 @@ runtime（外壳）：task intake → lease → 事件日志 → workspace 生�
 
 ## 七、待定
 
-- 一次 `exec_task` 算不算一条记忆来源？按 plan.md 第六节，只有对话轮次进记忆；执行记录要不要也抽取，等真用过一段再定。
+- 一次 `exec_task` 算不算一条记忆来源？**已定**：算，但只抽"结论"（改了什么、最终状态），不抽过程；出处指向 `task_run`。规则与实现见 [memory-redesign.md 3.3](memory-redesign.md)。
