@@ -4,6 +4,13 @@ SHELL := /bin/sh
 # toolchain that matches the installed binary.
 GO := env -u GOROOT go
 
+# Minimum toolchain. Below it the build fails with confusing "package X is not
+# in GOROOT" errors, because this machine also has a 2022-era go1.17.8 that
+# /etc/paths.d/go puts on PATH for non-interactive shells (background jobs,
+# hooks, CI runners). Fail with one readable line instead: see check-go.
+GO_MIN := 1.21
+GO_MAJOR_MIN := 1
+
 DB_PATH ?= var/data/silphium.db
 BIND ?= 127.0.0.1:8000
 ENDPOINT ?= ws://$(BIND)
@@ -12,7 +19,22 @@ DB_PASS ?= root
 NS ?= silphium
 DB ?= main
 
-.PHONY: db schema build run test release-build release-notes release-upload
+.PHONY: check-go db schema build run test release-build release-notes release-upload eval-memory
+
+# Refuse a toolchain this module cannot compile on. `go` below may be 1.17 from
+# /usr/local/go when this runs without the interactive shell's PATH.
+check-go:
+	@v=$$($(GO) env GOVERSION 2>/dev/null | sed 's/^go//'); \
+	major=$$(echo "$$v" | cut -d. -f1); minor=$$(echo "$$v" | cut -d. -f2); \
+	if [ -z "$$v" ]; then \
+		echo "找不到 go：$(GO) 失败" >&2; exit 1; \
+	fi; \
+	if [ "$$major" -lt $(GO_MAJOR_MIN) ] 2>/dev/null || { [ "$$major" -eq 1 ] && [ "$$minor" -lt 21 ]; } 2>/dev/null; then \
+		echo "需要 go $(GO_MIN)+，PATH 命中的是 go$${v}（$$(command -v go)）" >&2; \
+		echo "这台机器 /etc/paths.d/go 把 go1.17.8 放进了非交互 shell 的 PATH；" >&2; \
+		echo "根治：sudo rm /etc/paths.d/go" >&2; \
+		exit 1; \
+	fi
 
 # Start a local SurrealDB on files (surrealkv) under var/. Foreground: Ctrl-C
 # stops it. Installs the binary first when it is missing.
@@ -33,13 +55,13 @@ schema:
 		(cd var/tmp && "$$bin" sql -e "$(ENDPOINT)" -u "$(DB_USER)" -p "$(DB_PASS)" --ns "$(NS)" --db "$(DB)" < "$$f") || exit 1; \
 	done
 
-build:
+build: check-go
 	$(GO) build -o bin/silphium ./cmd/silphium
 
 run: build
 	./bin/silphium chat
 
-test:
+test: check-go
 	$(GO) vet ./...
 	$(GO) test ./...
 
@@ -48,14 +70,14 @@ test:
 # score table plus the doc line. Needs a live SurrealDB and a reachable model
 # gateway; the same env vars the chat command reads (SILPHIUM_TEST_ENDPOINT,
 # SILPHIUM_BASE_URL, SILPHIUM_EXTRACT_MODEL, …) apply.
-eval-memory:
+eval-memory: check-go
 	$(GO) run ./cmd/evalmem -cases testdata/memory-eval/cases.json
 
 # Cross-compile the release archives into dist/ and write checksums.txt.
 # Version comes from the first argument, else the VERSION file.
 #   make release-build            # use VERSION
 #   make release-build V=0.1.1    # one-off
-release-build:
+release-build: check-go
 	@scripts/build-release.sh $(V)
 
 # Print the release body for a version: CHANGELOG section + artifact table.
