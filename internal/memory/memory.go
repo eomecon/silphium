@@ -55,6 +55,10 @@ type row struct {
 	SourceSession *recordID `json:"source_session"`
 	SourceSeq     int       `json:"source_seq"`
 	SupersededBy  *recordID `json:"superseded_by"`
+	Pinned        bool      `json:"pinned"`
+	Importance    float64   `json:"importance"`
+	ValidUntil    *time.Time `json:"valid_until"`
+	DeletedAt     *time.Time `json:"deleted_at"`
 	CreatedAt     time.Time `json:"created_at"`
 	Score         float64   `json:"score"`
 }
@@ -69,13 +73,18 @@ func (r row) item() core.Item {
 		SourceTurn:    idString(r.SourceTurn),
 		SourceSession: idString(r.SourceSession),
 		SourceSeq:     r.SourceSeq,
+		Pinned:        r.Pinned,
+		Importance:    r.Importance,
+		ValidUntil:    r.ValidUntil,
+		DeletedAt:     r.DeletedAt,
 		CreatedAt:     r.CreatedAt,
 	}
 }
 
 // selectFields is shared by every read so a row decodes the same way.
 const selectFields = `id, scope, type, content, status, created_at, superseded_by,
-	source_turn, source_turn.session AS source_session, source_turn.seq AS source_seq`
+	source_turn, source_turn.session AS source_session, source_turn.seq AS source_seq,
+	pinned, importance, valid_until, deleted_at`
 
 // Propose writes a candidate and returns its id. The dedupe hash makes this
 // idempotent: proposing the same content twice returns the existing row instead
@@ -275,7 +284,7 @@ func (m *Memory) Recall(ctx context.Context, q core.Query) ([]core.Item, error) 
 	}
 	// The scope filter is appended rather than tested in SQL: a nil slice
 	// reaches the server as NULL, and array::len(NULL) is an error.
-	where := `status = 'adopted' AND (` + strings.Join(predicates, " OR ") + `)`
+	where := `status = 'adopted' AND deleted_at IS NONE AND (` + strings.Join(predicates, " OR ") + `)`
 	if len(scopes) > 0 {
 		where += ` AND scope IN $scopes`
 		vars["scopes"] = scopes
@@ -357,6 +366,214 @@ func (m *Memory) listByStatus(ctx context.Context, status string, limit int) ([]
 		items = append(items, r.item())
 	}
 	return items, nil
+}
+
+// Edit replaces the content of an adopted memory. The old row is marked stale
+// with valid_until=now, and a new row is created with the new content. The new
+// row's superseded_by points to the old row, so the chain is preserved.
+func (m *Memory) Edit(ctx context.Context, id, newContent string) (string, error) {
+	target, err := m.Get(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if target.Status != "adopted" {
+		return "", errors.New("只能编辑已入册的记忆")
+	}
+	newContent = strings.TrimSpace(newContent)
+	if newContent == "" {
+		return "", errors.New("新正文为空")
+	}
+
+	// Mark the old row stale with valid_until=now.
+	if _, err := store.QueryMany[row](ctx, m.store,
+		`UPDATE type::record($id) SET status = 'stale', valid_until = time::now();`,
+		map[string]any{"id": id}); err != nil {
+		return "", fmt.Errorf("作废旧记忆失败: %w", err)
+	}
+
+	// Create a new row with the new content, inheriting scope/type/pinned/importance.
+	vars := map[string]any{
+		"scope":      target.Scope,
+		"type":       target.Type,
+		"content":    newContent,
+		"dedupe":     Dedupe(target.Scope, target.Type, newContent),
+		"pinned":     target.Pinned,
+		"importance": target.Importance,
+	}
+	create := `CREATE memory SET scope = $scope, type = $type, content = $content,
+		status = 'adopted', dedupe = $dedupe, pinned = $pinned, importance = $importance,
+		created_at = time::now()`
+	if target.SourceTurn != "" {
+		create = `CREATE memory SET scope = $scope, type = $type, content = $content,
+			status = 'adopted', dedupe = $dedupe, pinned = $pinned, importance = $importance,
+			source_turn = type::record($turn), created_at = time::now()`
+		vars["turn"] = target.SourceTurn
+	}
+
+	rows, err := store.QueryMany[row](ctx, m.store, create+` RETURN `+selectFields+`;`, vars)
+	if err != nil {
+		return "", fmt.Errorf("创建新记忆失败: %w", err)
+	}
+	if len(rows) == 0 {
+		return "", errors.New("创建新记忆没有返回记录")
+	}
+	newID := idString(rows[0].ID)
+
+	// Point the old row's superseded_by to the new row.
+	if _, err := store.QueryMany[row](ctx, m.store,
+		`UPDATE type::record($old) SET superseded_by = type::record($new);`,
+		map[string]any{"old": id, "new": newID}); err != nil {
+		return "", fmt.Errorf("链接新旧记忆失败: %w", err)
+	}
+
+	return newID, nil
+}
+
+// Merge combines multiple adopted memories into one. The old rows are marked
+// stale with valid_until=now, and a new row is created with the merged content.
+// The caller is responsible for generating the merged content (typically via a
+// small model rewrite).
+func (m *Memory) Merge(ctx context.Context, ids []string, mergedContent string) (string, error) {
+	if len(ids) < 2 {
+		return "", errors.New("至少需要两条记忆才能合并")
+	}
+	mergedContent = strings.TrimSpace(mergedContent)
+	if mergedContent == "" {
+		return "", errors.New("合并后的正文为空")
+	}
+
+	// Load all the rows to merge.
+	targets := make([]core.Item, 0, len(ids))
+	for _, id := range ids {
+		target, err := m.Get(ctx, id)
+		if err != nil {
+			return "", err
+		}
+		if target.Status != "adopted" {
+			return "", fmt.Errorf("记忆 %s 未入册，不能合并", id)
+		}
+		targets = append(targets, target)
+	}
+
+	// Use the first row's scope/type/pinned/importance as the template.
+	template := targets[0]
+
+	// Mark all old rows stale with valid_until=now.
+	for _, target := range targets {
+		if _, err := store.QueryMany[row](ctx, m.store,
+			`UPDATE type::record($id) SET status = 'stale', valid_until = time::now();`,
+			map[string]any{"id": target.ID}); err != nil {
+			return "", fmt.Errorf("作废旧记忆 %s 失败: %w", target.ID, err)
+		}
+	}
+
+	// Create the new merged row.
+	vars := map[string]any{
+		"scope":      template.Scope,
+		"type":       template.Type,
+		"content":    mergedContent,
+		"dedupe":     Dedupe(template.Scope, template.Type, mergedContent),
+		"pinned":     template.Pinned,
+		"importance": template.Importance,
+	}
+	create := `CREATE memory SET scope = $scope, type = $type, content = $content,
+		status = 'adopted', dedupe = $dedupe, pinned = $pinned, importance = $importance,
+		created_at = time::now()`
+	if template.SourceTurn != "" {
+		create = `CREATE memory SET scope = $scope, type = $type, content = $content,
+			status = 'adopted', dedupe = $dedupe, pinned = $pinned, importance = $importance,
+			source_turn = type::record($turn), created_at = time::now()`
+		vars["turn"] = template.SourceTurn
+	}
+
+	rows, err := store.QueryMany[row](ctx, m.store, create+` RETURN `+selectFields+`;`, vars)
+	if err != nil {
+		return "", fmt.Errorf("创建合并记忆失败: %w", err)
+	}
+	if len(rows) == 0 {
+		return "", errors.New("创建合并记忆没有返回记录")
+	}
+	newID := idString(rows[0].ID)
+
+	// Point all old rows' superseded_by to the new row.
+	for _, target := range targets {
+		if _, err := store.QueryMany[row](ctx, m.store,
+			`UPDATE type::record($old) SET superseded_by = type::record($new);`,
+			map[string]any{"old": target.ID, "new": newID}); err != nil {
+			return "", fmt.Errorf("链接旧记忆 %s 失败: %w", target.ID, err)
+		}
+	}
+
+	return newID, nil
+}
+
+// Forget soft-deletes a memory: deleted_at=now, status=deleted, valid_until=now.
+// The row stays in the database for audit, but is excluded from recall.
+func (m *Memory) Forget(ctx context.Context, id string) error {
+	target, err := m.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if target.Status == "deleted" {
+		return nil // already forgotten
+	}
+	if _, err := store.QueryMany[row](ctx, m.store,
+		`UPDATE type::record($id) SET status = 'deleted', deleted_at = time::now(), valid_until = time::now();`,
+		map[string]any{"id": id}); err != nil {
+		return fmt.Errorf("软删失败: %w", err)
+	}
+	return nil
+}
+
+// Restore undoes a soft-delete: deleted_at=null, status=adopted, valid_until=null.
+func (m *Memory) Restore(ctx context.Context, id string) error {
+	target, err := m.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if target.Status != "deleted" {
+		return errors.New("只能恢复已软删的记忆")
+	}
+	if _, err := store.QueryMany[row](ctx, m.store,
+		`UPDATE type::record($id) SET status = 'adopted', deleted_at = NONE, valid_until = NONE;`,
+		map[string]any{"id": id}); err != nil {
+		return fmt.Errorf("恢复失败: %w", err)
+	}
+	return nil
+}
+
+// Pin marks a memory as pinned (always injected, regardless of recall).
+func (m *Memory) Pin(ctx context.Context, id string) error {
+	target, err := m.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if target.Status != "adopted" {
+		return errors.New("只能 pin 已入册的记忆")
+	}
+	if _, err := store.QueryMany[row](ctx, m.store,
+		`UPDATE type::record($id) SET pinned = true;`,
+		map[string]any{"id": id}); err != nil {
+		return fmt.Errorf("pin 失败: %w", err)
+	}
+	return nil
+}
+
+// Unpin removes the pinned flag.
+func (m *Memory) Unpin(ctx context.Context, id string) error {
+	target, err := m.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if target.Status != "adopted" {
+		return errors.New("只能 unpin 已入册的记忆")
+	}
+	if _, err := store.QueryMany[row](ctx, m.store,
+		`UPDATE type::record($id) SET pinned = false;`,
+		map[string]any{"id": id}); err != nil {
+		return fmt.Errorf("unpin 失败: %w", err)
+	}
+	return nil
 }
 
 // Normalize is the canonical form used for hashing and similarity: whitespace

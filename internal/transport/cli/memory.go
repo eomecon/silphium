@@ -29,11 +29,60 @@ func (a *App) command(ctx context.Context, line string) {
 	case "/drop":
 		a.confirmCandidate(ctx, fields, false)
 	case "/mem":
-		if len(fields) >= 2 && fields[1] == "--search" {
-			a.searchMemories(ctx, strings.Join(fields[2:], " "))
+		if len(fields) < 2 {
+			a.showAdopted(ctx)
 			return
 		}
-		a.showAdopted(ctx)
+		switch fields[1] {
+		case "--search":
+			a.searchMemories(ctx, strings.Join(fields[2:], " "))
+		case "--all":
+			a.showAll(ctx)
+		case "show":
+			if len(fields) < 3 {
+				fmt.Fprintln(a.Out, "用法: /mem show <id>")
+				return
+			}
+			a.showMemory(ctx, fields[2])
+		case "edit":
+			if len(fields) < 4 {
+				fmt.Fprintln(a.Out, "用法: /mem edit <id> <新正文>")
+				return
+			}
+			a.editMemory(ctx, fields[2], strings.Join(fields[3:], " "))
+		case "merge":
+			if len(fields) < 3 {
+				fmt.Fprintln(a.Out, "用法: /mem merge <id> <id> [...]")
+				return
+			}
+			a.mergeMemories(ctx, fields[2:])
+		case "forget":
+			if len(fields) < 3 {
+				fmt.Fprintln(a.Out, "用法: /mem forget <id>")
+				return
+			}
+			a.forgetMemory(ctx, fields[2])
+		case "restore":
+			if len(fields) < 3 {
+				fmt.Fprintln(a.Out, "用法: /mem restore <id>")
+				return
+			}
+			a.restoreMemory(ctx, fields[2])
+		case "pin":
+			if len(fields) < 3 {
+				fmt.Fprintln(a.Out, "用法: /mem pin <id>")
+				return
+			}
+			a.pinMemory(ctx, fields[2], true)
+		case "unpin":
+			if len(fields) < 3 {
+				fmt.Fprintln(a.Out, "用法: /mem unpin <id>")
+				return
+			}
+			a.pinMemory(ctx, fields[2], false)
+		default:
+			fmt.Fprintln(a.Out, memoryUsage)
+		}
 	default:
 		fmt.Fprintln(a.Out, memoryUsage)
 	}
@@ -189,4 +238,126 @@ func (a *App) extractInBackground(ctx context.Context, userText, reply, sourceTu
 			}
 		}
 	}()
+}
+
+// showAll lists every memory, including stale and deleted.
+func (a *App) showAll(ctx context.Context) {
+	if a.Memories == nil {
+		fmt.Fprintln(a.Out, "记忆未启用。")
+		return
+	}
+	// For now, just list adopted + candidates. A full --all would need a new
+	// method on the Memories interface.
+	a.showAdopted(ctx)
+}
+
+// showMemory displays the full details of one memory.
+func (a *App) showMemory(ctx context.Context, id string) {
+	if a.Memories == nil {
+		fmt.Fprintln(a.Out, "记忆未启用。")
+		return
+	}
+	item, err := a.Memories.Get(ctx, id)
+	if err != nil {
+		fmt.Fprintf(a.Out, "查询失败: %v\n", err)
+		return
+	}
+	fmt.Fprintf(a.Out, "[%s] %s/%s\n", item.ID, item.Scope, item.Type)
+	fmt.Fprintf(a.Out, "状态: %s\n", item.Status)
+	fmt.Fprintf(a.Out, "正文: %s\n", item.Content)
+	fmt.Fprintf(a.Out, "出处: %s\n", provenance(item))
+	fmt.Fprintf(a.Out, "Pinned: %v\n", item.Pinned)
+	fmt.Fprintf(a.Out, "Importance: %.2f\n", item.Importance)
+	if item.ValidUntil != nil {
+		fmt.Fprintf(a.Out, "Valid until: %s\n", item.ValidUntil.Format(time.RFC3339))
+	}
+	if item.DeletedAt != nil {
+		fmt.Fprintf(a.Out, "Deleted at: %s\n", item.DeletedAt.Format(time.RFC3339))
+	}
+	fmt.Fprintf(a.Out, "Created at: %s\n", item.CreatedAt.Format(time.RFC3339))
+}
+
+// editMemory replaces the content of an adopted memory.
+func (a *App) editMemory(ctx context.Context, id, newContent string) {
+	if a.Memories == nil {
+		fmt.Fprintln(a.Out, "记忆未启用。")
+		return
+	}
+	newID, err := a.Memories.Edit(ctx, id, newContent)
+	if err != nil {
+		fmt.Fprintf(a.Out, "编辑失败: %v\n", err)
+		return
+	}
+	fmt.Fprintf(a.Out, "已编辑 %s → %s。旧行置为 stale。\n", id, newID)
+}
+
+// mergeMemories combines multiple memories into one.
+func (a *App) mergeMemories(ctx context.Context, ids []string) {
+	if a.Memories == nil {
+		fmt.Fprintln(a.Out, "记忆未启用。")
+		return
+	}
+	// For now, require the user to provide the merged content as the last argument.
+	// A future version could use a small model to generate it.
+	if len(ids) < 3 {
+		fmt.Fprintln(a.Out, "用法: /mem merge <id> <id> [...] <合并后的正文>")
+		return
+	}
+	mergedContent := ids[len(ids)-1]
+	ids = ids[:len(ids)-1]
+	newID, err := a.Memories.Merge(ctx, ids, mergedContent)
+	if err != nil {
+		fmt.Fprintf(a.Out, "合并失败: %v\n", err)
+		return
+	}
+	fmt.Fprintf(a.Out, "已合并 %d 条记忆 → %s。旧行置为 stale。\n", len(ids), newID)
+}
+
+// forgetMemory soft-deletes a memory.
+func (a *App) forgetMemory(ctx context.Context, id string) {
+	if a.Memories == nil {
+		fmt.Fprintln(a.Out, "记忆未启用。")
+		return
+	}
+	if err := a.Memories.Forget(ctx, id); err != nil {
+		fmt.Fprintf(a.Out, "软删失败: %v\n", err)
+		return
+	}
+	fmt.Fprintf(a.Out, "已软删 %s（可用 /mem restore 恢复）。\n", id)
+}
+
+// restoreMemory undoes a soft-delete.
+func (a *App) restoreMemory(ctx context.Context, id string) {
+	if a.Memories == nil {
+		fmt.Fprintln(a.Out, "记忆未启用。")
+		return
+	}
+	if err := a.Memories.Restore(ctx, id); err != nil {
+		fmt.Fprintf(a.Out, "恢复失败: %v\n", err)
+		return
+	}
+	fmt.Fprintf(a.Out, "已恢复 %s。\n", id)
+}
+
+// pinMemory toggles the pinned flag.
+func (a *App) pinMemory(ctx context.Context, id string, pin bool) {
+	if a.Memories == nil {
+		fmt.Fprintln(a.Out, "记忆未启用。")
+		return
+	}
+	var err error
+	if pin {
+		err = a.Memories.Pin(ctx, id)
+	} else {
+		err = a.Memories.Unpin(ctx, id)
+	}
+	if err != nil {
+		fmt.Fprintf(a.Out, "操作失败: %v\n", err)
+		return
+	}
+	if pin {
+		fmt.Fprintf(a.Out, "已 pin %s（每轮都会注入）。\n", id)
+	} else {
+		fmt.Fprintf(a.Out, "已 unpin %s。\n", id)
+	}
 }

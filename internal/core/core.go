@@ -91,6 +91,10 @@ type Item struct {
 	SourceTurn    string
 	SourceSession string
 	SourceSeq     int
+	Pinned        bool
+	Importance    float64
+	ValidUntil    *time.Time
+	DeletedAt     *time.Time
 	CreatedAt     time.Time
 }
 
