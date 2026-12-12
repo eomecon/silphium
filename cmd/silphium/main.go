@@ -20,6 +20,12 @@ import (
 	"github.com/eomecon/silphium/internal/transport/cli"
 )
 
+// version is stamped at release time with
+// -ldflags "-X main.version=<tag without v>". A release workflow refuses to
+// publish when the tag and this value disagree, so the binary and the download
+// URL never drift apart.
+var version = "dev"
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		// Ctrl-C is not a failure of the program: the terminal already explained
@@ -43,6 +49,9 @@ func run(args []string) error {
 		return runDoctor(args[1:])
 	case "chat":
 		return runChat(args[1:])
+	case "version", "-v", "--version":
+		fmt.Println(version)
+		return nil
 	case "help", "-h", "--help":
 		usage()
 		return nil
@@ -57,6 +66,7 @@ func usage() {
 
   silphium doctor   检查数据库连通性与 schema 是否已应用
   silphium chat     交互式对话
+  silphium version  打印版本
 
 chat 参数:
   --resume   续最近一个会话

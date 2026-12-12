@@ -1,0 +1,24 @@
+# Changelog
+
+## 0.1.0 - 2026-12-12
+
+首个版本：本机单用户的个人 agent，命令行里对话，内容落进 SurrealDB，可检索、可回溯。
+
+- **对话**：流式输出；多会话；重启不丢，`--resume` 续最近一个会话。模型走 OpenAI 兼容
+  接口（默认指向本机 xylem-gateway），`--echo` 可在不调模型的情况下排查输入输出。
+  中断（模型报错、Ctrl-C）时屏幕上的半截回复按 `turn.interrupted` 落库，可查但不进下一轮
+  上下文；Ctrl-C 以 130 退出。
+- **记忆**：每轮结束后台用小模型抽候选，不挡下一轮输入；`/memo` 查看、`/adopt` 入册、
+  `/drop` 作废、`/mem` 查看已入册、`/mem --search` 全文检索。只有已入册的记忆作为背景
+  注入下一轮，并标注来源会话与轮次；相近的旧条目入册时转 stale 并记 `superseded_by`。
+  中文检索先 `search::analyze('zh', …)` 分词再逐词 OR（`content @@ "整句"` 是 AND 语义，
+  整句提问几乎必然零命中）。
+- **工具**：模型在对话里调用 `exec_task`，由 heron 跑一个子任务。派发时确认一次
+  instruction / workdir / max_steps，批准后整个任务 yolo 执行；拒绝不调用执行器，把理由
+  作为工具结果回灌，整轮对话不失败。`--yes` 跳过派发确认。执行终态写 `task_run`，事件按
+  seq 写 `run_event`。
+- **schema**：编号迁移 `schema/0001`–`0004`，`make schema` 幂等；`doctor` 检查连通性与
+  已应用字段。
+- **发布**：`scripts/build-release.sh` 交叉编译 linux/darwin × amd64/arm64 并生成
+  `checksums.txt`；`scripts/install.sh` 按 `uname` 选平台、校验 SHA-256 后装到
+  `/usr/local/bin`（不可写时退回 `~/.local/bin`），支持 `--repo github|gitee|gitcode`。

@@ -12,7 +12,7 @@ DB_PASS ?= root
 NS ?= silphium
 DB ?= main
 
-.PHONY: db schema build run test
+.PHONY: db schema build run test release-build release-notes release-upload
 
 # Start a local SurrealDB on files (surrealkv) under var/. Foreground: Ctrl-C
 # stops it. Installs the binary first when it is missing.
@@ -42,3 +42,20 @@ run: build
 test:
 	$(GO) vet ./...
 	$(GO) test ./...
+
+# Cross-compile the release archives into dist/ and write checksums.txt.
+# Version comes from the first argument, else the VERSION file.
+#   make release-build            # use VERSION
+#   make release-build V=0.1.1    # one-off
+release-build:
+	@scripts/build-release.sh $(V)
+
+# Print the release body for a version: CHANGELOG section + artifact table.
+#   make release-notes V=0.1.0
+release-notes:
+	@scripts/release-notes.sh $(V) dist
+
+# Upload dist/ to GitHub, Gitee and GitCode. Needs gh, gitee, gc logged in.
+#   make release-upload V=0.1.0
+release-upload:
+	@scripts/upload-release.sh $(V)
