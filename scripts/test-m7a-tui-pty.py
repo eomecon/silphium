@@ -277,6 +277,11 @@ def main():
         apply_schema(args.db, endpoint,
                      os.environ.get("SILPHIUM_USER", "root"),
                      os.environ.get("SILPHIUM_PASS", "root"))
+    else:
+        # --skip-schema 模式必须验证目标库存在且 schema 已应用，否则对话会中途失败留下空日志
+        if not verify_schema(args.db, endpoint):
+            print(f"错误：数据库 {args.db} 不存在或 schema 未应用，请先不加 --skip-schema 运行一次")
+            sys.exit(1)
 
     start(args.binary, args.db, {"SILPHIUM_EXEC_ROOT": os.path.join(ROOT, "var/tmp/m7a-exec")})
     print("会话已启动")
@@ -486,7 +491,9 @@ def main():
     if header_rows != len(turns_sent):
         problems.append(f"历史块 {header_rows} 个，期望 {len(turns_sent)} 个（真正的轮次）")
     if not raw:
-        problems.append("没有抓到原始字节流")
+        # 原始字节为 0 是致命错误：零字节时「0 次清屏 0 次 alt-screen」是空集统计，什么也没证明
+        print("问题: raw log 为空，证明不了没有清屏")
+        sys.exit(1)
     if clears or altscreen:
         problems.append("出现整屏清空或 alt-screen，inline 模式被破坏")
     if not args.skip_approval:
@@ -532,6 +539,27 @@ def wait_for(timeout, predicate, interval=0.3):
             return True
         time.sleep(interval)
     return predicate()
+
+
+def verify_schema(db, endpoint):
+    """Check that the target database exists and has the required tables.
+
+    Returns True if the database has at least the `turn` table (a minimal
+    schema check); False otherwise. Used by --skip-schema to fail fast instead
+    of leaving an empty raw log.
+    """
+    surreal = sh([os.path.join(ROOT, "scripts/install-surreal.sh")]).stdout.strip()
+    if not surreal:
+        return False
+    sql = "INFO FOR DB;"
+    out = subprocess.run(
+        [surreal, "sql", "-e", endpoint,
+         "-u", os.environ.get("SILPHIUM_USER", "root"),
+         "-p", os.environ.get("SILPHIUM_PASS", "root"),
+         "--ns", "silphium", "--db", db],
+        input=sql, capture_output=True, text=True)
+    # INFO FOR DB lists tables; if "turn" is not in the output, schema is missing
+    return "turn" in (out.stdout or "")
 
 
 def query_task_runs(db, endpoint):
