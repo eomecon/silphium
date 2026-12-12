@@ -55,6 +55,7 @@ type row struct {
 	SourceSession *recordID  `json:"source_session"`
 	SourceSeq     int        `json:"source_seq"`
 	SupersededBy  *recordID  `json:"superseded_by"`
+	SourceTask    *recordID  `json:"source_task"`
 	Pinned        bool       `json:"pinned"`
 	Importance    float64    `json:"importance"`
 	ValidFrom     *time.Time `json:"valid_from"`
@@ -77,6 +78,7 @@ func (r row) item() core.Item {
 		SourceTurn:    idString(r.SourceTurn),
 		SourceSession: idString(r.SourceSession),
 		SourceSeq:     r.SourceSeq,
+		SourceTask:    idString(r.SourceTask),
 		Pinned:        r.Pinned,
 		Importance:    r.Importance,
 		ValidFrom:     r.ValidFrom,
@@ -92,7 +94,7 @@ func (r row) item() core.Item {
 // selectFields is shared by every read so a row decodes the same way.
 const selectFields = `id, scope, type, content, status, created_at, superseded_by,
 	source_turn, source_turn.session AS source_session, source_turn.seq AS source_seq,
-	pinned, importance, valid_from, valid_until, deleted_at,
+	source_task, pinned, importance, valid_from, valid_until, deleted_at,
 	use_count, last_used_at, tags`
 
 // Propose writes a candidate and returns its id. The dedupe hash makes this
@@ -124,6 +126,19 @@ func (m *Memory) Propose(ctx context.Context, c core.Candidate) (string, error) 
 		return id, nil
 	}
 
+	// The extractor does not always agree with itself about scope and type: the
+	// same sentence said twice can come back once as person/preference and once
+	// as project/decision. That is one fact, not two, so the paraphrase check
+	// falls back to content alone, with the containment-tolerant measure that
+	// catches a qualifier added to the same sentence. It is deliberately a
+	// fallback and not the first gate: same-scope matching stays the precise
+	// one.
+	if id, err := m.similarCandidateAnywhere(ctx, content); err != nil {
+		return "", err
+	} else if id != "" {
+		return id, nil
+	}
+
 	vars := map[string]any{
 		"scope":   c.Scope,
 		"type":    c.Type,
@@ -132,11 +147,19 @@ func (m *Memory) Propose(ctx context.Context, c core.Candidate) (string, error) 
 	}
 	create := `CREATE memory SET scope = $scope, type = $type, content = $content,
 		status = 'candidate', dedupe = $dedupe, created_at = time::now()`
+	var sets []string
 	if c.SourceTurn != "" {
-		create = `CREATE memory SET scope = $scope, type = $type, content = $content,
-			status = 'candidate', dedupe = $dedupe, created_at = time::now(),
-			source_turn = type::record($turn)`
+		sets = append(sets, `source_turn = type::record($turn)`)
 		vars["turn"] = c.SourceTurn
+	}
+	if c.SourceTask != "" {
+		sets = append(sets, `source_task = type::record($task)`)
+		vars["task"] = c.SourceTask
+	}
+	if len(sets) > 0 {
+		create = `CREATE memory SET scope = $scope, type = $type, content = $content,
+			status = 'candidate', dedupe = $dedupe, created_at = time::now(), ` +
+			strings.Join(sets, ", ")
 	}
 
 	rows, err := store.QueryMany[row](ctx, m.store, create+` RETURN `+selectFields+`;`, vars)
@@ -168,6 +191,64 @@ func (m *Memory) byDedupe(ctx context.Context, dedupe string) (string, error) {
 		return "", nil
 	}
 	return idString(rows[0].ID), nil
+}
+
+// similarCandidateAnywhere returns the id of a pending candidate that says the
+// same thing, ignoring scope and type. It exists because the extractor's labels
+// drift between turns while the sentence does not.
+//
+// Only candidates are scanned, never adopted rows, and only the oldest 200: this
+// is the last cheap gate before a duplicate enters the queue, not a search, and
+// picking the oldest match keeps the returned id stable across turns.
+func (m *Memory) similarCandidateAnywhere(ctx context.Context, content string) (string, error) {
+	rows, err := store.QueryMany[row](ctx, m.store, `SELECT `+selectFields+` FROM memory
+		WHERE status = 'candidate' ORDER BY created_at ASC LIMIT 200;`, nil)
+	if err != nil {
+		return "", fmt.Errorf("查询候选失败: %w", err)
+	}
+	for _, r := range rows {
+		if Restated(r.Content, content) {
+			return idString(r.ID), nil
+		}
+	}
+	return "", nil
+}
+
+// restatedThreshold is the share of the shorter text's bigrams that must appear
+// in the longer one before the two count as one fact at different lengths.
+// Higher than similarThreshold on purpose: the measure it guards is more
+// permissive (it divides by the shorter text, not the union), so it needs a
+// tighter bar to stay out of the way of genuinely different short notes.
+const restatedThreshold = 0.6
+
+// Restated reports whether two contents are the same fact stated at different
+// lengths: "发版前要跑一遍 make test" and "CI 会跑 make test，但本地发版前仍需手动
+// 跑一次" are one memory, the second only adding a qualifier.
+//
+// Similar() misses that pair because Jaccard divides by the union: the longer
+// text's extra vocabulary dilutes the overlap even though every bigram of the
+// shorter one is present. The overlap coefficient (intersection over the
+// shorter set) is the measure that answers "does this shorter statement live
+// inside that longer one".
+//
+// It is used only where a duplicate would otherwise enter the candidate queue;
+// Adopt keeps using Similar(), because superseding a row in force is a different
+// and more dangerous decision than refusing to queue a paraphrase.
+func Restated(a, b string) bool {
+	x, y := bigrams(Normalize(a)), bigrams(Normalize(b))
+	switch {
+	case len(x) == 0 || len(y) == 0:
+		return len(x) == len(y)
+	case len(x) > len(y):
+		x, y = y, x
+	}
+	shared := 0
+	for gram := range x {
+		if _, ok := y[gram]; ok {
+			shared++
+		}
+	}
+	return float64(shared)/float64(len(x)) >= restatedThreshold
 }
 
 // similarCandidate returns the id of a pending candidate that says the same

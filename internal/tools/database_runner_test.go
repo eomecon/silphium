@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/eomecon/silphium/internal/store"
 )
@@ -334,5 +335,57 @@ func TestDatabaseRunnerCreateFails(t *testing.T) {
 	}
 	if runner.seen != 0 {
 		t.Fatalf("runner emitted %d events, want 0", runner.seen)
+	}
+}
+
+// TestDatabaseRunnerConcludesOnlyDoneRuns: the conclusion sink sees finished
+// work only. A failed or refused run would distil the wrong lesson, and the
+// sink must not run before the task_run row is final.
+func TestDatabaseRunnerConcludesOnlyDoneRuns(t *testing.T) {
+	type seen struct {
+		run    store.TaskRun
+		result Result
+	}
+
+	// done: the sink fires, with the final status and the runner's own summary.
+	s := newFakeTaskStore()
+	inner := &eventRunner{result: Result{Output: "README.md 已更新", Steps: 3, Cost: 0.2,
+		Status: "Submitted", Message: "改完了", LastOutput: "README.md 已更新"}}
+	d := NewDatabaseRunner(inner, s, "session:s1", "turn:t1", nil)
+	got := make(chan seen, 1)
+	d.OnTaskDone = func(_ context.Context, run store.TaskRun, result Result) {
+		got <- seen{run: run, result: result}
+	}
+	if _, err := d.Run(context.Background(), Task{Instruction: "改 README", Workdir: "/tmp/repo"}, Options{}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	select {
+	case s := <-got:
+		if s.run.Status != "done" || s.run.Instruction != "改 README" {
+			t.Fatalf("sink saw %+v", s.run)
+		}
+		if s.run.TurnID != "turn:t1" || s.run.ID == "" {
+			t.Fatalf("sink has no provenance: %+v", s.run)
+		}
+		if !strings.Contains(s.result.LastOutput, "README.md") {
+			t.Fatalf("sink lost the run's output: %+v", s.result)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("sink was never called for a done run")
+	}
+
+	// failed: no call.
+	s2 := newFakeTaskStore()
+	failing := &eventRunner{err: errors.New("heron: limits exceeded")}
+	d2 := NewDatabaseRunner(failing, s2, "session:s1", "turn:t1", nil)
+	called := make(chan struct{}, 1)
+	d2.OnTaskDone = func(context.Context, store.TaskRun, Result) { called <- struct{}{} }
+	if _, err := d2.Run(context.Background(), Task{Instruction: "x"}, Options{}); err == nil {
+		t.Fatal("expected the runner's error")
+	}
+	select {
+	case <-called:
+		t.Fatal("sink ran for a failed run")
+	case <-time.After(200 * time.Millisecond):
 	}
 }

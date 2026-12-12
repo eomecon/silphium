@@ -177,6 +177,8 @@ M4 起记忆层展开：增删改查、常驻核心、按需检索、自动沉�
 | M4-0 基准 | 8 组记忆问答（4 正 4 负）+ 跑分脚本 | 在现有实现上跑出基线数字 |
 | M4 记忆管理 | 改/合并/软删/恢复/pin、`/mem show`、规则类与事实类分开、`recall_memory` 工具、常驻核心 | 改一条记忆后召回新正文且旧行可查；`forget` 后不再命中、`restore` 可恢复；模型主动调用 `recall_memory` 并答对；命中率不低于基线 |
 | M5 沉淀与整理 | 执行结论沉淀、`/mem tidy`、`stale-suggest`、importance 与最近使用进排序 | 10 条近义候选整理成 2–3 条且出处保留 |
+| M5a 取用补齐 | 常驻通道（pinned 每轮注入、1200 字符预算、超预算逐条列出）、`schema/0006`、RRF 三路排序、使用回写、`stale-suggest` | `/mem pin` 后新会话问一句无关的话，transcript 里该约定仍在；命中率不低于基线（已完成 3745fbc） |
+| M5b 沉淀与整理 | 执行结论沉淀（`source_task` 出处）、`/mem tidy`（默认 dry-run，`--apply` 才合并）、跨 scope/type 的近义兜底 | `同一句说两遍只留一条` 转通过；dry-run 列出簇、`--apply` 并排显示旧 3 条 → 新 1 条；exec_task 完成后出现结论候选（已完成） |
 | M6 会话压缩 | `conversation_summary`、token 预算触发、先剪工具输出、滚动摘要、`search_turns`、`/compact` | 40 轮压到预算内且能答出第 3 轮的约定；摘要不够时模型用 `search_turns` 取回原文；压缩失败退回截断不中断 |
 | M7 TUI | 终端界面（bubbletea），复用同一 core | 换界面时 core 一行不改 |
 

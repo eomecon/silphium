@@ -69,6 +69,13 @@ type Memories interface {
 	Pin(ctx context.Context, id string) error
 	Unpin(ctx context.Context, id string) error
 	StaleSuggest(ctx context.Context, age time.Duration) ([]core.Item, error)
+	Tidy(ctx context.Context, ids []string, scope, typ, content string) (string, error)
+}
+
+// Merger rewrites a cluster of near-duplicate memories into one statement.
+// /mem tidy uses it; nil means no model is configured and merging is skipped.
+type Merger interface {
+	Merge(ctx context.Context, contents []string, scope, typ string) (string, bool)
 }
 
 // Extractor proposes memory candidates for one finished exchange.
@@ -86,6 +93,9 @@ type App struct {
 	Memories Memories
 	// Extractor is nil when nothing should be proposed in the background.
 	Extractor Extractor
+	// Merger rewrites a near-duplicate cluster for /mem tidy. nil (echo mode)
+	// leaves tidy as a report only.
+	Merger Merger
 	// MaxTurns bounds how many past turns are replayed. Zero means DefaultMaxTurns.
 	MaxTurns int
 	// Model and Endpoint are shown in the banner and in failure hints. Both are

@@ -25,6 +25,10 @@ type DatabaseRunner struct {
 	turnID    string
 	// onEvent is called for every event, in addition to writing run_event.
 	onEvent func(Event)
+	// OnTaskDone observes a finished run after its task_run row reaches a
+	// terminal state. It runs in its own goroutine, so a slow observer (a model
+	// call that distils a conclusion) cannot delay the tool result.
+	OnTaskDone func(ctx context.Context, run store.TaskRun, result Result)
 }
 
 // SetContext updates the session and turn IDs for the next run.
@@ -94,6 +98,18 @@ func (d *DatabaseRunner) Run(ctx context.Context, task Task, opts Options) (Resu
 		cost = result.Cost
 	}
 	_, _ = d.store.FinishTaskRun(writeCtx, taskRunID, status, steps, cost)
+
+	// The conclusion sink is fed after the row is final, on its own goroutine:
+	// distilling a memory costs a model call, and the tool result must not wait
+	// for it. Only a successful run has a conclusion worth keeping; a failed or
+	// refused one would teach the wrong lesson.
+	if d.OnTaskDone != nil && status == "done" {
+		finished := taskRun
+		finished.Status = status
+		finished.Steps = steps
+		finished.Cost = cost
+		go d.OnTaskDone(writeCtx, finished, result)
+	}
 
 	return result, err
 }

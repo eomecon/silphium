@@ -23,6 +23,15 @@ type fakeMemories struct {
 	proposals   []core.Candidate
 	proposeSeen chan core.Candidate
 	staleAge    time.Duration
+	tidied      []tidyCall
+}
+
+// tidyCall is one /mem tidy --apply write, recorded for the assertions.
+type tidyCall struct {
+	ids     []string
+	scope   string
+	typ     string
+	content string
 }
 
 func (m *fakeMemories) Candidates(context.Context, int) ([]core.Item, error) {
@@ -92,6 +101,11 @@ func (m *fakeMemories) Unpin(_ context.Context, id string) error {
 func (m *fakeMemories) StaleSuggest(_ context.Context, age time.Duration) ([]core.Item, error) {
 	m.staleAge = age
 	return m.stale, nil
+}
+
+func (m *fakeMemories) Tidy(_ context.Context, ids []string, scope, typ, content string) (string, error) {
+	m.tidied = append(m.tidied, tidyCall{ids: ids, scope: scope, typ: typ, content: content})
+	return "memory:tidied", nil
 }
 
 func item(id, scope, typ, status, content string, seq int) core.Item {
@@ -302,5 +316,151 @@ func TestInterruptedTurnIsNotMined(t *testing.T) {
 	}
 	if ext.calls != 0 {
 		t.Fatalf("extractor ran %d times on an interrupted turn", ext.calls)
+	}
+}
+
+// tidyItems builds a mergeable cluster (three members, over the rune threshold).
+func tidyItems(status string) []core.Item {
+	base := "发版前要跑一遍 make test，本地手动跑，CI 上的结果不能代替这一步的手工确认和本地验证结论，" +
+		"发布流程里默认保留这一步，不要因为流水线绿了就省略本地跑测试"
+	return []core.Item{
+		item("memory:t1", "person", "preference", status, base+"，别省略", 1),
+		item("memory:t2", "person", "preference", status, base+"，不要省略", 2),
+		item("memory:t3", "person", "preference", status, base+"，别跳过", 3),
+	}
+}
+
+// fakeMerger records the clusters it was asked to rewrite.
+type fakeMerger struct {
+	calls [][]string
+	reply string
+	ok    bool
+}
+
+func (f *fakeMerger) Merge(_ context.Context, contents []string, scope, typ string) (string, bool) {
+	f.calls = append(f.calls, contents)
+	return f.reply, f.ok
+}
+
+// TestMemTidyDefaultsToDryRun: the destructive form has to be asked for. A
+// dry-run lists the clusters, calls no model, and writes nothing.
+func TestMemTidyDefaultsToDryRun(t *testing.T) {
+	mem := &fakeMemories{candidates: tidyItems("candidate")}
+	app, out := newMemoApp(t, mem)
+	merger := &fakeMerger{ok: true, reply: "合并后的一条"}
+	app.Merger = merger
+
+	app.command(context.Background(), "/mem tidy")
+
+	got := out.String()
+	for _, want := range []string{"发现 1 个近义簇", "dry-run", "memory:t1", "memory:t2", "memory:t3",
+		"合计", "再跑 /mem tidy --apply"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("/mem tidy output missing %q:\n%s", want, got)
+		}
+	}
+	if len(merger.calls) != 0 {
+		t.Fatalf("dry-run called the model %d times", len(merger.calls))
+	}
+	if len(mem.tidied) != 0 {
+		t.Fatalf("dry-run wrote %d merged rows", len(mem.tidied))
+	}
+}
+
+// TestMemTidyApplyShowsOldAndNew: --apply merges the cluster and prints the
+// side-by-side the design requires.
+func TestMemTidyApplyShowsOldAndNew(t *testing.T) {
+	mem := &fakeMemories{candidates: tidyItems("candidate")}
+	app, out := newMemoApp(t, mem)
+	merger := &fakeMerger{ok: true, reply: "发版前要在本地手动跑一遍 make test"}
+	app.Merger = merger
+
+	app.command(context.Background(), "/mem tidy --apply")
+
+	if len(merger.calls) != 1 {
+		t.Fatalf("model calls = %d, want 1", len(merger.calls))
+	}
+	if len(merger.calls[0]) != 3 {
+		t.Fatalf("cluster passed to the model = %v", merger.calls[0])
+	}
+	if len(mem.tidied) != 1 {
+		t.Fatalf("tidy writes = %d, want 1", len(mem.tidied))
+	}
+	call := mem.tidied[0]
+	if len(call.ids) != 3 || call.scope != "person" || call.typ != "preference" {
+		t.Fatalf("tidy call = %+v", call)
+	}
+	if call.content != "发版前要在本地手动跑一遍 make test" {
+		t.Fatalf("merged content = %q", call.content)
+	}
+
+	got := out.String()
+	for _, want := range []string{"旧 3 条 → 新 1 条", "旧 [memory:t1]", "旧 [memory:t2]",
+		"新 [memory:tidied]", "发版前要在本地手动跑一遍 make test", "候选", "/adopt <n> 入册后才生效"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("--apply output missing %q:\n%s", want, got)
+		}
+	}
+}
+
+// TestMemTidySkipsWhenTheRewriteFails: a model that cannot rewrite leaves the
+// cluster untouched instead of writing a worse row.
+func TestMemTidySkipsWhenTheRewriteFails(t *testing.T) {
+	mem := &fakeMemories{candidates: tidyItems("candidate")}
+	app, out := newMemoApp(t, mem)
+	app.Merger = &fakeMerger{ok: false}
+
+	app.command(context.Background(), "/mem tidy --apply")
+
+	if len(mem.tidied) != 0 {
+		t.Fatalf("a failed rewrite still wrote %d rows", len(mem.tidied))
+	}
+	if !strings.Contains(out.String(), "改写失败") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+}
+
+// TestMemTidySeparatesCandidatesFromAdopted: the two statuses never merge in one
+// pass, so an adopted cluster stays out of the candidate merge.
+func TestMemTidySeparatesCandidatesFromAdopted(t *testing.T) {
+	mem := &fakeMemories{
+		candidates: tidyItems("candidate"),
+		adopted: []core.Item{
+			item("memory:a1", "person", "rule", "adopted", "规则一：中文文档用全角标点", 4),
+			item("memory:a2", "person", "rule", "adopted", "规则二：提交信息用中文写清楚原因", 5),
+			item("memory:a3", "person", "rule", "adopted", "规则三：不要主动 git push", 6),
+		},
+	}
+	app, out := newMemoApp(t, mem)
+	app.Merger = &fakeMerger{ok: true, reply: "不该发生"}
+
+	app.command(context.Background(), "/mem tidy --apply")
+
+	got := out.String()
+	if !strings.Contains(got, "[candidate] person/preference") {
+		t.Fatalf("candidate cluster missing:\n%s", got)
+	}
+	if strings.Contains(got, "[adopted]") {
+		t.Fatalf("rules were clustered:\n%s", got)
+	}
+	if len(mem.tidied) != 1 {
+		t.Fatalf("tidy writes = %d, want 1", len(mem.tidied))
+	}
+}
+
+// TestProvenanceNamesTheTaskRun: a conclusion's provenance is the run, not the
+// conversation; a reader looking it up needs the task_run id.
+func TestProvenanceNamesTheTaskRun(t *testing.T) {
+	withTask := item("memory:t", "project", "decision", "candidate", "README 改成一行的安装", 7)
+	withTask.SourceTask = "task_run:abc"
+	got := provenance(withTask)
+	if !strings.Contains(got, "task_run:abc") || !strings.Contains(got, "第 7 轮") {
+		t.Fatalf("provenance = %q", got)
+	}
+
+	taskOnly := item("memory:u", "project", "decision", "candidate", "x", 0)
+	taskOnly.SourceTask = "task_run:def"
+	if got := provenance(taskOnly); got != "来自 task_run:def" {
+		t.Fatalf("provenance = %q", got)
 	}
 }
