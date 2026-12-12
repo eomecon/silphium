@@ -109,7 +109,7 @@ The model can call `exec_task` in conversation, heron runs a subtask. At dispatc
 
 ## Current Status
 
-M4 step 1: approval changed to task-level authorization. M0–M3 complete (skeleton, model integration, memory, tool calling and task dispatch).
+M3 wrapping up: approval changed to task-level authorization. M0–M3 complete (skeleton, model integration, memory, tool calling and task dispatch).
 
 When the model errors or Ctrl-C interrupts, the half-finished reply already on screen is stored as interrupted (`turn.interrupted`):
 kept in the database for inspection but does not enter the next turn's context, not treated as a complete answer.

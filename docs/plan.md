@@ -92,7 +92,8 @@ core 的循环分两段演进：v1 是"组装上下文（最近 N 轮 + 召回�
 | `attach` | turn, name, mime, size, path, sha256 | 只追加 |
 | `run_event` | run, seq, type, payload | 只追加 |
 | `task_run` | session, turn, instruction, workdir, status, steps, cost, env, started_at, finished_at | 终态后不再改 |
-| `memory` | scope, type, content, status, source_turn, dedupe, superseded_by | 可 supersede，不物理删除 |
+| `memory` | scope, type, content, status, source_turn, dedupe, superseded_by, pinned, importance, valid_until, deleted_at | 可 supersede、可软删，不物理删除 |
+| `conversation_summary` | session, from_seq, to_seq, content, turns, focus, model, supersedes | 只追加，滚动链接 |
 | `doc` | title, body, scope, version | 版本化 |
 | `project` | name, path, description | 可改名 |
 
@@ -123,7 +124,7 @@ schema 采用编号迁移：`schema/0001_init.surql` 起，只追加不改历史
 三条不可变规则：
 
 1. `turn` 只追加，改错靠追加新的一轮说明，不改历史。
-2. `memory` 不删除，只 supersede（新条目生效，旧条目 `status=stale` 并指向新条目）。
+2. `memory` 不物理删除：相近条目走 supersede（旧条目 `status=stale` 并 `superseded_by` 指向新条目）；用户主动"删"是软删（`status=deleted` + `deleted_at`），可 `restore`。
 3. 每条 `memory` 必须能回到它的 `source_turn`，否则不入册。
 
 `run_event` 现在看着多余，但它是以后接远端 runtime 时唯一要搬出去的东西：事件流已经是可远传的形状，现在写等于免费。`run` 指向 `task_run`，对话 run 与执行 run 共用这张表，用 `run` 区分。
@@ -173,9 +174,10 @@ M4 起记忆层展开：增删改查、常驻核心、按需检索、自动沉�
 | M1 对话 | 模型接入（OpenAI 兼容 base_url）、流式输出、会话恢复、最近 N 轮 + 附件组装 | 50 轮后仍能答出"第一句话是什么" |
 | M2 记忆 | 抽取、确认、召回注入、回溯出处 | 新开会话，它引用一条几天前的记忆并能给出出处 |
 | M3 执行 | `internal/llm` 支持 tool_calls、core 加工具轮、`exec_task` 接 heron、事件写 `run_event`、派发时确认一次 | 对话里让它改一个文件：命令逐条可见、拒绝一次后它换方案、`run_event` 有完整记录 |
-| M4 记忆管理 | 改/合并/软删/恢复/pin、`/mem show`、`recall_memory` 工具、常驻核心 + 检索排序 | 改一条记忆后召回新正文且旧行可查；`forget` 后不再命中、`restore` 可恢复；模型主动调用 `recall_memory` 并答对 |
-| M5 沉淀与整理 | 执行结论沉淀、`/mem tidy`、`stale-suggest` | 10 条近义候选整理成 2–3 条且出处保留 |
-| M6 会话压缩 | `conversation_summary`、token 预算触发、滑动窗口 + 滚动摘要、`/compact` | 40 轮压到预算内且能答出第 3 轮的约定；压缩失败退回截断不中断 |
+| M4-0 基准 | 8 组记忆问答（4 正 4 负）+ 跑分脚本 | 在现有实现上跑出基线数字 |
+| M4 记忆管理 | 改/合并/软删/恢复/pin、`/mem show`、规则类与事实类分开、`recall_memory` 工具、常驻核心 | 改一条记忆后召回新正文且旧行可查；`forget` 后不再命中、`restore` 可恢复；模型主动调用 `recall_memory` 并答对；命中率不低于基线 |
+| M5 沉淀与整理 | 执行结论沉淀、`/mem tidy`、`stale-suggest`、importance 与最近使用进排序 | 10 条近义候选整理成 2–3 条且出处保留 |
+| M6 会话压缩 | `conversation_summary`、token 预算触发、先剪工具输出、滚动摘要、`search_turns`、`/compact` | 40 轮压到预算内且能答出第 3 轮的约定；摘要不够时模型用 `search_turns` 取回原文；压缩失败退回截断不中断 |
 | M7 TUI | 终端界面（bubbletea），复用同一 core | 换界面时 core 一行不改 |
 
 编排与远端 runtime 在 M7 之后另立计划。执行层的现状、缺口与接入细节在 [heron-runtime.md](heron-runtime.md)，记忆与上下文的展开（调研、数据模型变更、预算、基准）在 [memory-redesign.md](memory-redesign.md)，本文只定顺序与验收。
@@ -200,7 +202,7 @@ M3 收尾已完成（审批粒度，原记作 M4 第一步）：审批前移到�
 2. Go 没有嵌入式引擎，必须跑 `surreal start` 进程。对策：Makefile 或 compose 管起来，`silphium doctor` 检查连通性。不要用 CGO 嵌 Rust。
 3. `segment(chinese)` 的分词质量未知（中文词典约 22MB，镜像增大 150MB 左右）。对策：动手第一件事用 `search::analyze()` 拿二十条真实句子实测，先测再定 analyzer，不要先写索引。
 4. 上下文膨胀。不要把全部 turn 拼进 prompt，三十轮就爆。一开始就定"最近 N 轮 + 检索注入"。
-5. 抽取质量没有评估集。已知现象：详略两种措辞不合并、助手自己推断出的内容也会被抽成候选、每轮都抽一次没有预筛。缓解手段目前只有 `/drop`；要做的是攒一批真实对话当基准，否则"记忆变好"无法证明，只能感觉。
+5. 抽取质量没有评估集。已知现象：详略两种措辞不合并、助手自己推断出的内容也会被抽成候选、每轮都抽一次没有预筛。缓解手段目前只有 `/drop`。**M4-0 先建 8 组基准并跑出基线**（见 [memory-redesign.md 第六节](memory-redesign.md)），没有基线不动记忆层代码。
 6. SurrealDB 的 `content @@ "整句"` 是 AND 语义，整句问题几乎必然零命中。检索必须先 `search::analyze('zh', …)` 分词再逐词 OR，这条已经踩过一次。
 7. `exec_task` 没有沙箱：heron 的 `Local` 环境直接跑在宿主机，`SILPHIUM_EXEC_ROOT` 只约束 `workdir` 参数。在接 docker 环境之前，只能自己用它、只派发信得过的任务。细节见 [heron-runtime.md](heron-runtime.md#接入后暴露的问题)。
 
@@ -241,4 +243,4 @@ schema/              # 0001 起编号迁移，只追加
 - 2026-12-12 常驻核心照 Hermes 的形式：一行一条、硬字符预算、详情另存；召回两段式（本轮后台预取，下轮读缓存），寒暄与斜杠命令不检索。
 - 2026-12-12 压缩的前提是"原文可取回"（Prime Agent）：摘要里指明原文可用 `search_turns` 取回；切点绝不落在 tool 结果上；重复压缩从上一次保留的第一条 turn 起压，不留空洞。
 - 2026-12-12 规则类记忆（`type=rule`，常驻）与事实类分开；规则不参与相似合并；任何记忆修改都在下一轮生效，不改正在进行的对话。
-- 2026-12-12 里程碑重排：M4 记忆管理、M5 沉淀与整理、M6 会话压缩、M7 TUI。审批粒度归 M3 收尾。
+- 2026-12-12 里程碑重排：M4-0 基准、M4 记忆管理、M5 沉淀与整理、M6 会话压缩、M7 TUI。审批粒度归 M3 收尾。没有基线不动记忆层代码。
