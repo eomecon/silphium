@@ -65,11 +65,11 @@ func (c *Chat) Run(ctx context.Context, in Input) (<-chan Event, error) {
 }
 
 // run drives the conversation until the model answers without asking for a
-// tool. History and recalled memory are assembled once; each round appends the
+// tool. History and memory are assembled once; each round appends the
 // assistant's call and the tool result to the same message list, so the model
 // sees its own trajectory.
 func (c *Chat) run(ctx context.Context, s *runStream, in Input) {
-	msgs := wireMessages(in, c.recall(ctx, in))
+	msgs := wireMessages(in, c.background(ctx, s, in))
 	tools := c.toolSpecs()
 
 	rounds := 0
@@ -281,6 +281,9 @@ type toolResultPayload struct {
 const (
 	argumentSummaryLimit = 300
 	outputSummaryLimit   = 500
+	// pinnedSkippedSummaryLimit keeps one skipped-rule line readable in the
+	// terminal; the full text is still in the database.
+	pinnedSkippedSummaryLimit = 80
 )
 
 var defaultToolSchema = json.RawMessage(`{"type":"object","properties":{}}`)
@@ -305,6 +308,87 @@ func marshal(v any) json.RawMessage {
 	return b
 }
 
+// background is what the memory layer contributes to one prompt: the always-on
+// pinned rows and the full-text hits for this input.
+type background struct {
+	// pinned goes in every turn, untouched by relevance.
+	pinned []Item
+	// recall is the full-text channel, with anything already in pinned removed.
+	recall []Item
+}
+
+// background collects both memory channels for this turn.
+//
+// Order matters: pinned first, because it is the channel that must survive
+// whatever the input says ("今天几号" still has to see the conventions), and it
+// owns the dedupe — a row that is both pinned and matched belongs in the
+// always-on block and nowhere else.
+//
+// Neither channel failing is a run failure: losing background is better than
+// refusing to answer.
+func (c *Chat) background(ctx context.Context, s *runStream, in Input) background {
+	if c.Memory == nil {
+		return background{recall: in.Memories}
+	}
+
+	var bg background
+	kept, skipped, err := c.Memory.Pinned(ctx, pinnedBudget)
+	if err == nil {
+		bg.pinned = kept
+	}
+	if len(skipped) > 0 {
+		c.reportSkippedPinned(ctx, s, skipped)
+	}
+
+	bg.recall = c.recall(ctx, in)
+	return bg.withoutPinned()
+}
+
+// withoutPinned drops recalled rows that the always-on channel already shows.
+func (bg background) withoutPinned() background {
+	if len(bg.pinned) == 0 || len(bg.recall) == 0 {
+		return bg
+	}
+	seen := make(map[string]struct{}, len(bg.pinned))
+	for _, item := range bg.pinned {
+		seen[item.ID] = struct{}{}
+	}
+	kept := bg.recall[:0]
+	for _, item := range bg.recall {
+		if _, dup := seen[item.ID]; dup {
+			continue
+		}
+		kept = append(kept, item)
+	}
+	bg.recall = kept
+	return bg
+}
+
+// pinnedSkippedPayload is the JSON carried by a memory.pinned_skipped event.
+// Content is shortened: the row is still in the database and /mem show has it.
+type pinnedSkippedPayload struct {
+	Items []pinnedSkippedItem `json:"items"`
+}
+
+type pinnedSkippedItem struct {
+	ID      string `json:"id"`
+	Content string `json:"content"`
+}
+
+// reportSkippedPinned puts the rows the budget could not fit on the stream.
+// Dropping a pinned rule quietly is the one thing the budget rule forbids: the
+// human has to learn that the convention they pinned is not in force this turn.
+func (c *Chat) reportSkippedPinned(ctx context.Context, s *runStream, skipped []Item) {
+	payload := pinnedSkippedPayload{Items: make([]pinnedSkippedItem, 0, len(skipped))}
+	for _, item := range skipped {
+		payload.Items = append(payload.Items, pinnedSkippedItem{
+			ID:      item.ID,
+			Content: summarize(item.Content, pinnedSkippedSummaryLimit),
+		})
+	}
+	s.emit(ctx, Event{Type: EventPinnedSkipped, Payload: marshal(payload)})
+}
+
 // recall collects the memories that belong in this prompt. Input.Memories wins
 // when the caller already recalled (a test or a replay); otherwise the query
 // goes to the Memory implementation. A recall failure is not a run failure:
@@ -323,12 +407,16 @@ func (c *Chat) recall(ctx context.Context, in Input) []Item {
 	return items
 }
 
-// wireMessages is the conversation sent to the model: recalled memory first,
-// then the replayed history, then the user line of this run. History arrives
-// without the current turn, so the text is appended last.
-func wireMessages(in Input, memories []Item) []llm.Message {
-	out := make([]llm.Message, 0, len(in.History)+2)
-	if message, ok := memoryMessage(memories); ok {
+// wireMessages is the conversation sent to the model: the always-on conventions,
+// then the recalled background, then the replayed history, then the user line of
+// this run. History arrives without the current turn, so the text is appended
+// last.
+func wireMessages(in Input, bg background) []llm.Message {
+	out := make([]llm.Message, 0, len(in.History)+3)
+	if message, ok := pinnedMessage(bg.pinned); ok {
+		out = append(out, llm.Message{Role: message.Role, Content: message.Content})
+	}
+	if message, ok := memoryMessage(bg.recall); ok {
 		out = append(out, llm.Message{Role: message.Role, Content: message.Content})
 	}
 	for _, message := range in.History {

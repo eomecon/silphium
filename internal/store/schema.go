@@ -34,8 +34,9 @@ var requiredIndexes = map[string][]string{
 // later migration belong here too: a SCHEMAFULL table rejects writes to an
 // undefined field, so a missing one breaks the app, not just a query.
 var requiredFields = map[string][]string{
-	"turn":   {"interrupted"},
-	"memory": {"pinned", "importance", "valid_until", "deleted_at"},
+	"turn": {"interrupted"},
+	"memory": {"pinned", "importance", "valid_until", "deleted_at",
+		"use_count", "last_used_at", "tags", "valid_from"},
 }
 
 // SchemaStatus reports what the database is missing.

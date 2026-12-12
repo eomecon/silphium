@@ -46,21 +46,25 @@ func New(s *store.Store) *Memory {
 // row mirrors the memory table as it is selected. Record ids decode through the
 // SDK's type, the same way store does it, so formatting stays identical.
 type row struct {
-	ID            *recordID `json:"id"`
-	Scope         string    `json:"scope"`
-	Type          string    `json:"type"`
-	Content       string    `json:"content"`
-	Status        string    `json:"status"`
-	SourceTurn    *recordID `json:"source_turn"`
-	SourceSession *recordID `json:"source_session"`
-	SourceSeq     int       `json:"source_seq"`
-	SupersededBy  *recordID `json:"superseded_by"`
-	Pinned        bool      `json:"pinned"`
-	Importance    float64   `json:"importance"`
+	ID            *recordID  `json:"id"`
+	Scope         string     `json:"scope"`
+	Type          string     `json:"type"`
+	Content       string     `json:"content"`
+	Status        string     `json:"status"`
+	SourceTurn    *recordID  `json:"source_turn"`
+	SourceSession *recordID  `json:"source_session"`
+	SourceSeq     int        `json:"source_seq"`
+	SupersededBy  *recordID  `json:"superseded_by"`
+	Pinned        bool       `json:"pinned"`
+	Importance    float64    `json:"importance"`
+	ValidFrom     *time.Time `json:"valid_from"`
 	ValidUntil    *time.Time `json:"valid_until"`
 	DeletedAt     *time.Time `json:"deleted_at"`
-	CreatedAt     time.Time `json:"created_at"`
-	Score         float64   `json:"score"`
+	UseCount      int        `json:"use_count"`
+	LastUsedAt    *time.Time `json:"last_used_at"`
+	Tags          []string   `json:"tags"`
+	CreatedAt     time.Time  `json:"created_at"`
+	Score         float64    `json:"score"`
 }
 
 func (r row) item() core.Item {
@@ -75,8 +79,12 @@ func (r row) item() core.Item {
 		SourceSeq:     r.SourceSeq,
 		Pinned:        r.Pinned,
 		Importance:    r.Importance,
+		ValidFrom:     r.ValidFrom,
 		ValidUntil:    r.ValidUntil,
 		DeletedAt:     r.DeletedAt,
+		UseCount:      r.UseCount,
+		LastUsedAt:    r.LastUsedAt,
+		Tags:          r.Tags,
 		CreatedAt:     r.CreatedAt,
 	}
 }
@@ -84,7 +92,8 @@ func (r row) item() core.Item {
 // selectFields is shared by every read so a row decodes the same way.
 const selectFields = `id, scope, type, content, status, created_at, superseded_by,
 	source_turn, source_turn.session AS source_session, source_turn.seq AS source_seq,
-	pinned, importance, valid_until, deleted_at`
+	pinned, importance, valid_from, valid_until, deleted_at,
+	use_count, last_used_at, tags`
 
 // Propose writes a candidate and returns its id. The dedupe hash makes this
 // idempotent: proposing the same content twice returns the existing row instead
@@ -251,7 +260,13 @@ func (m *Memory) Get(ctx context.Context, id string) (core.Item, error) {
 }
 
 // Recall implements core.Memory: full-text search over adopted rows, scoped,
-// newest and best matching first, each item carrying its source turn.
+// then ranked by reciprocal rank fusion over three signals (memory-redesign
+// 3.4).
+//
+// The candidate set is the full-text hits, limit*4 of them; the three rankings
+// are computed inside that set in Go, because RRF only consumes ranks and BM25
+// scores do not share a unit with importance or recency. A route whose values
+// are all equal is dropped rather than voting for the tie order.
 func (m *Memory) Recall(ctx context.Context, q core.Query) ([]core.Item, error) {
 	limit := q.Limit
 	if limit <= 0 {
@@ -275,16 +290,21 @@ func (m *Memory) Recall(ctx context.Context, q core.Query) ([]core.Item, error) 
 	if err != nil {
 		return nil, fmt.Errorf("分词失败: %w", err)
 	}
-	vars := map[string]any{"limit": limit}
+	vars := map[string]any{"limit": limit * recallCandidateFactor}
 	predicates := make([]string, 0, len(terms))
 	for i, term := range terms {
 		key := fmt.Sprintf("t%d", i)
 		predicates = append(predicates, "content @@ $"+key)
 		vars[key] = term
 	}
+	// Pinned rows are the always-on channel's business: they are already in the
+	// prompt every turn, so letting them take recall slots would push relevant
+	// rows out. The core dedupes as well, for callers that recall elsewhere.
+	//
 	// The scope filter is appended rather than tested in SQL: a nil slice
 	// reaches the server as NULL, and array::len(NULL) is an error.
-	where := `status = 'adopted' AND deleted_at IS NONE AND (` + strings.Join(predicates, " OR ") + `)`
+	where := `status = 'adopted' AND deleted_at IS NONE AND pinned = false AND (` +
+		strings.Join(predicates, " OR ") + `)`
 	if len(scopes) > 0 {
 		where += ` AND scope IN $scopes`
 		vars["scopes"] = scopes
@@ -297,12 +317,119 @@ func (m *Memory) Recall(ctx context.Context, q core.Query) ([]core.Item, error) 
 		return nil, fmt.Errorf("召回失败: %w", err)
 	}
 
+	candidates := make([]core.Item, 0, len(rows))
+	for _, r := range rows {
+		candidates = append(candidates, r.item())
+	}
+	items := fuse(candidates, limit)
+	m.markUsedInBackground(ctx, items)
+	return items, nil
+}
+
+// recallCandidateFactor widens the full-text hit list before fusion. RRF needs
+// some depth to reorder: with exactly limit rows there is nothing to sort.
+const recallCandidateFactor = 4
+
+// markUsedInBackground writes back the usage counters of the rows this recall
+// injected. It is detached from the turn on purpose: this is bookkeeping for
+// /mem stale-suggest and the recency ranking, and a failed write must not cost
+// the answer, so it neither blocks nor reports.
+func (m *Memory) markUsedInBackground(ctx context.Context, items []core.Item) {
+	if len(items) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(items))
+	for _, item := range items {
+		ids = append(ids, item.ID)
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markUsedTimeout)
+		defer cancel()
+		_ = m.MarkUsed(ctx, ids)
+	}()
+}
+
+// markUsedTimeout bounds one usage writeback. Local database, a handful of
+// single-row updates: anything slower than this is stuck.
+const markUsedTimeout = 5 * time.Second
+
+// MarkUsed bumps use_count and last_used_at for the given ids. Recall calls it
+// in the background; tests and future maintenance commands call it directly.
+func (m *Memory) MarkUsed(ctx context.Context, ids []string) error {
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, err := store.QueryMany[row](ctx, m.store,
+			`UPDATE type::record($id) SET use_count = use_count + 1, last_used_at = time::now();`,
+			map[string]any{"id": id}); err != nil {
+			return fmt.Errorf("回写使用次数失败: %w", err)
+		}
+	}
+	return nil
+}
+
+// Pinned returns the always-on channel: adopted, pinned, not deleted rows,
+// most important first, packed into limitChars.
+//
+// The rows that do not fit are returned as overflow instead of being dropped,
+// because a pinned rule that leaves the prompt without a word is exactly the
+// failure this channel is meant to fix. limitChars <= 0 means no budget.
+//
+// Budget is charged in content runes: the id and the one-line prefix are part
+// of the rendered prompt but not of the rule, and a long id must not eat a
+// quota that was sized for prose.
+func (m *Memory) Pinned(ctx context.Context, limitChars int) (kept, overflow []core.Item, err error) {
+	rows, err := store.QueryMany[row](ctx, m.store,
+		`SELECT `+selectFields+` FROM memory
+		 WHERE status = 'adopted' AND pinned = true AND deleted_at IS NONE
+		 ORDER BY importance DESC, created_at DESC;`, nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("查询常驻记忆失败: %w", err)
+	}
+
+	used := 0
+	for _, r := range rows {
+		item := r.item()
+		cost := len([]rune(item.Content))
+		if limitChars > 0 && used+cost > limitChars {
+			overflow = append(overflow, item)
+			continue
+		}
+		used += cost
+		kept = append(kept, item)
+	}
+	return kept, overflow, nil
+}
+
+// StaleSuggest lists adopted memories that were never recalled since they were
+// adopted and are older than age. It only lists: forgetting is the human's call
+// (memory-redesign 3.4), and a memory that never matched a query may still be
+// the one that settles an argument.
+func (m *Memory) StaleSuggest(ctx context.Context, age time.Duration) ([]core.Item, error) {
+	if age <= 0 {
+		age = staleSuggestAge
+	}
+	cutoff := time.Now().Add(-age)
+	rows, err := store.QueryMany[row](ctx, m.store,
+		`SELECT `+selectFields+` FROM memory
+		 WHERE status = 'adopted' AND deleted_at IS NONE AND use_count = 0
+		   AND created_at < $cutoff
+		 ORDER BY created_at ASC LIMIT 50;`,
+		map[string]any{"cutoff": cutoff})
+	if err != nil {
+		return nil, fmt.Errorf("查询未使用的记忆失败: %w", err)
+	}
 	items := make([]core.Item, 0, len(rows))
 	for _, r := range rows {
 		items = append(items, r.item())
 	}
 	return items, nil
 }
+
+// staleSuggestAge is the plan's 30 days: long enough that a fresh convention is
+// not nagged about, short enough that a misspelled rule is noticed.
+const staleSuggestAge = 30 * 24 * time.Hour
 
 // analyze splits a question with the analyzer the FULLTEXT index uses, so the
 // terms handed back to the search are the terms that were indexed. Single-rune
