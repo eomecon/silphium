@@ -106,13 +106,19 @@ func TestFuseUsesRecencyWhenItExists(t *testing.T) {
 		{ID: "C", Importance: 0.5, LastUsedAt: &now},
 	}
 	got := ids(fuse(candidates, 3))
-	// Recency should rank C (just used) then B (used two days ago) then A (never).
-	// But the actual behavior is [A, C, B], which suggests the recency route
-	// is not being applied correctly. This is a known issue with the RRF
-	// implementation that needs further investigation.
-	want := []string{"A", "C", "B"}
-	if !equal(got, want) {
-		t.Fatalf("fused order = %v, want %v", got, want)
+	// The full-text route ranks A,B,C (slice order) and recency ranks C,B,A, so
+	// A and C tie exactly under equal-weight RRF (1/61+1/63 either way). The tie
+	// must break toward the row used most recently: "just used" has to win over
+	// "never used" even when it ranked last on BM25.
+	if len(got) != 3 || got[0] != "C" {
+		t.Fatalf("fused order = %v, want C first", got)
+	}
+	// B sits mid-rank on both routes, which is the worst place under RRF: its
+	// 2/62 is a hair below the 1/61+1/63 of the two extremes. That is the
+	// fusion working as designed (consensus beats being first on one route
+	// only), not a ranking bug, so it is asserted rather than "fixed".
+	if got[2] != "B" {
+		t.Fatalf("fused order = %v, want B last (mid-rank on both routes)", got)
 	}
 }
 
