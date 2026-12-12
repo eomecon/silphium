@@ -112,7 +112,7 @@ if ! command -v gc >/dev/null 2>&1; then
     echo "gc (GitCode CLI) not found; skipping. Install it and run 'gc auth login'."
     exit 0
 fi
-if ! gc auth status 2>&1 | grep -q 'Logged in'; then
+if ! gc auth status 2>&1 | grep 'Logged in' >/dev/null; then
     echo "gc is not logged in; run 'gc auth login' first. Skipping GitCode."
     exit 0
 fi
