@@ -69,6 +69,15 @@ make build
 ./bin/silphium chat --resume
 ```
 
+`silphium tui` 是同一个会话、同一套记忆与压缩的终端界面版本：inline 模式，完成的一轮写进
+终端 scrollback（可滚动、可复制、可搜索），只有状态行、流式尾巴和输入框重绘。Enter 发送，
+Ctrl+J 换行，Ctrl+C 中断当前一轮（连按两次退出）。
+
+```sh
+./bin/silphium tui            # 开新会话
+./bin/silphium tui --resume   # 续最近一个会话
+```
+
 连接参数用 flag 或环境变量给（`--endpoint`、`--user`、`--pass`、`--ns`、`--db`，
 对应 `SILPHIUM_ENDPOINT`、`SILPHIUM_USER`、`SILPHIUM_PASS`、`SILPHIUM_NAMESPACE`、
 `SILPHIUM_DATABASE`）。默认连本机 `ws://127.0.0.1:8000`，ns `silphium`，db `main`。

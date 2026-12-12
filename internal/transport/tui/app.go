@@ -104,6 +104,9 @@ func New(opts Options) *Model {
 	in.Placeholder = "输入内容，Enter 发送，Ctrl+J 换行"
 	in.ShowLineNumbers = false
 	in.CharLimit = 0
+	// textarea.New() is six rows tall; the live area only pays for what the
+	// user actually typed.
+	in.SetHeight(1)
 	// Enter sends, so the textarea may not also use it for newlines.
 	in.KeyMap.InsertNewline = key.NewBinding(key.WithKeys(newlineKeys...), key.WithHelp("ctrl+j", "换行"))
 	m := &Model{
@@ -167,7 +170,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case keyInterrupt:
 			return m, m.interrupt()
 		case keyQuit:
-			return m, m.quit()
+			// Ctrl+D is also "delete character forward" in the textarea, so it
+			// only quits from an empty input box.
+			if strings.TrimSpace(m.input.Value()) == "" {
+				return m, m.quit()
+			}
 		case keySend:
 			return m, m.submit()
 		}
@@ -175,8 +182,25 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
+	m.syncInputHeight()
 	return m, cmd
 }
+
+// syncInputHeight grows the box with the message being typed, up to
+// maxInputRows, and shrinks it back. A fixed height would leave empty "你> "
+// lines in the live area on every frame.
+func (m *Model) syncInputHeight() {
+	rows := strings.Count(m.input.Value(), "\n") + 1
+	if rows > maxInputRows {
+		rows = maxInputRows
+	}
+	if rows != m.input.Height() {
+		m.input.SetHeight(rows)
+	}
+}
+
+// maxInputRows bounds the input box: past this the text scrolls inside it.
+const maxInputRows = 6
 
 // View is the live area only: the terminal keeps what was already printed, so a
 // frame never clears the screen. AltScreen is never set.
@@ -232,11 +256,12 @@ func (m *Model) submit() tea.Cmd {
 	}
 	if m.commandRunning || m.running {
 		// One thing at a time: the writer has a single destination, and a
-		// second run would interleave two answers in one live area.
-		return nil
+		// second run would interleave two answers in one live area. The text
+		// stays in the box and the user is told, so nothing is lost silently.
+		return m.print(dimStyle.Render("这一轮还没结束，这条没有发出；等它结束后再回车。"))
 	}
 	m.input.Reset()
-
+	m.syncInputHeight()
 	switch {
 	case text == "/exit" || text == "/quit":
 		return m.quit()
@@ -284,9 +309,6 @@ func (m *Model) settle(msg runFinishedMsg) tea.Cmd {
 		block.err = msg.err.Error()
 	}
 	m.runText.Reset()
-	if m.w != nil {
-		m.w.Flush()
-	}
 	if !block.visible() {
 		return nil
 	}
