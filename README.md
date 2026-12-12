@@ -17,6 +17,36 @@
 - **工具**：模型在对话里调用 `exec_task`，由外部执行器跑一个子任务（heron），派发时确认一次，拒绝作为工具结果回灌
 - **可观测**：`task_run` 记执行终态，`run_event` 按 seq 记事件流
 
+## 安装
+
+### 预编译二进制（Linux / macOS）
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/eomecon/silphium/main/scripts/install.sh | sh
+```
+
+脚本按 `uname` 选平台，下载同目录的 `checksums.txt` 校验 SHA-256，装到 `/usr/local/bin`
+（不可写时退回 `~/.local/bin`）。交互式运行时会提示选择下载源（GitHub 或 Gitee）；
+管道输入时默认 GitHub。GitHub 与 Gitee 仓库同源，GitCode 上的是同一份代码的镜像。
+
+指定下载源或版本：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/eomecon/silphium/main/scripts/install.sh | sh -s -- --repo gitee
+curl -fsSL https://raw.githubusercontent.com/eomecon/silphium/main/scripts/install.sh | sh -s -- --repo gitcode
+curl -fsSL https://raw.githubusercontent.com/eomecon/silphium/main/scripts/install.sh | sh -s -- v0.1.0
+```
+
+环境变量：`SILPHIUM_INSTALL_DIR`、`SILPHIUM_VERSION`、`SILPHIUM_REPO`。`SILPHIUM_BASE_URL`
+可指向镜像（需同时给 `SILPHIUM_VERSION`），脚本只认
+`silphium_<version>_<os>_<arch>.tar.gz` 和 `checksums.txt` 两个文件名。
+
+### 从源码
+
+```sh
+make build     # 产出 bin/silphium，版本打印为 dev
+```
+
 ## 依赖
 
 - Go 1.27

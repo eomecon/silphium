@@ -15,3 +15,6 @@ history.txt
 
 # scratch dir the e2e script creates when OUT is set to a relative path
 /tmp/
+
+# release archives
+/dist/

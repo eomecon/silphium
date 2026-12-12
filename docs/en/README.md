@@ -17,6 +17,37 @@ A single-user personal agent running on your machine: chat in the terminal, ever
 - **Tools**: the model calls `exec_task` in conversation, an external executor (heron) runs a subtask; confirm once at dispatch, refusal flows back as a tool result
 - **Observable**: `task_run` records execution terminal state, `run_event` records events by sequence
 
+## Installing
+
+### Prebuilt binaries (Linux / macOS)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/eomecon/silphium/main/scripts/install.sh | sh
+```
+
+The script picks the platform from `uname`, verifies SHA-256 against the release's
+`checksums.txt`, and installs to `/usr/local/bin` (falling back to `~/.local/bin`).
+Interactive runs offer a download source (GitHub or Gitee); piped input uses GitHub.
+GitHub and Gitee hold the same code; the GitCode repository is a mirror.
+
+Choose a source or a version:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/eomecon/silphium/main/scripts/install.sh | sh -s -- --repo gitee
+curl -fsSL https://raw.githubusercontent.com/eomecon/silphium/main/scripts/install.sh | sh -s -- --repo gitcode
+curl -fsSL https://raw.githubusercontent.com/eomecon/silphium/main/scripts/install.sh | sh -s -- v0.1.0
+```
+
+Environment variables: `SILPHIUM_INSTALL_DIR`, `SILPHIUM_VERSION`, `SILPHIUM_REPO`.
+`SILPHIUM_BASE_URL` points at a mirror (requires `SILPHIUM_VERSION`); the script only
+knows `silphium_<version>_<os>_<arch>.tar.gz` and `checksums.txt`.
+
+### From source
+
+```sh
+make build     # produces bin/silphium, which reports its version as dev
+```
+
 ## Dependencies
 
 - Go 1.27
