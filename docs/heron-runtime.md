@@ -2,6 +2,8 @@
 
 记录日期 2026-12-12。状态：**只记录，不改造**。heron 仓库 `github.com/eomecon/heron`。
 
+本文只写执行层：heron 的现状与缺口、聊天派发的接入细节、heron 自身要改什么。表结构、接口签名、里程碑与验收在 [plan.md](plan.md)，不在这里重复。
+
 ## 一、heron 是什么
 
 mini-swe-agent v2 的 Go 实现：一个 bash 工具、一个循环。M1–M4 已完成，单任务、三种动作协议、两种传输、docker 沙箱、SWE-bench 批量跑分可用。
@@ -56,12 +58,12 @@ runtime（外壳）：task intake → lease → 事件日志 → workspace 生�
 2. `internal/core` 的对话循环加工具轮：模型返回 tool_calls → 执行 → 结果作为 tool 消息回灌 → 继续，直到模型不再调用工具。设最大工具轮数，防止打转。
 3. 新增 `internal/tools`（新包）：
    - `exec_task` 工具，参数 `{instruction, workdir?, max_steps?}`，内部调 `heron.Run`。
-   - `OnEvent` 逐条转成 `run_event`（`run, seq, kind, detail`），并在对话里以执行块展示：命令、输出、退出码。
-   - 工具结果只回灌 `Result.Output` 与是否失败，不把整段轨迹塞进上下文。
+   - `OnEvent` 逐条写进 `run_event`（字段见 plan.md 第四节，`type` 取 heron 的 `Event.Kind`），并在对话里以执行块展示：命令、输出、退出码。
+   - 工具结果只回灌 `Result.Output` 与是否失败，不把整段轨迹塞进上下文。执行本身归属于 `task_run`（plan.md 第四节），工具调用结束写终态。
 4. 审批：`Mode` 用 `confirm`，`Confirm` 回调接到 CLI 的 y/n 提示；拒绝时**不 abort 任务**，而是把"用户拒绝 + 理由"作为工具结果回灌，让模型自己改方案。这条和 heron 现有的 abort 语义不同，需要工具层处理。
 5. 依赖：`go.mod` 加 `github.com/eomecon/heron`，本地 `replace` 到 `../heron`，等 heron 发 tag 再换版本。
 
-验收：在 chat 里说"把这个仓库的 README 补一句构建说明"，模型调工具、逐条命令可见、确认两次、拒绝一次后改方案、最终 README 被改且 `run_event` 有完整记录。
+接入层的验收（里程碑验收在 plan.md M3，不在此重复）：拒绝一次后模型换方案而不是整轮作废；`run_event` 里能看到每一步的 kind 与输出；`exec_task` 失败时工具结果是可读的失败原因而不是栈。
 
 
 ## 六、以后才做的 heron 改造（不着急）
