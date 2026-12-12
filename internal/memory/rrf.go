@@ -38,8 +38,23 @@ func fuse(candidates []core.Item, limit int) []core.Item {
 	for i := range order {
 		order[i] = i
 	}
+	// Two routes that disagree exactly cancel under RRF (1/(k+i) + 1/(k+j) is
+	// the same for both orders), leaving the tie to the sort's stability — the
+	// full-text order, which is not always what recency should decide. Break
+	// ties with the auxiliary signals first, most specific to least: something
+	// used a minute ago beats something never used; failing that, importance.
 	sort.SliceStable(order, func(a, b int) bool {
-		return scores[order[a]] > scores[order[b]]
+		left, right := candidates[order[a]], candidates[order[b]]
+		if scores[order[a]] != scores[order[b]] {
+			return scores[order[a]] > scores[order[b]]
+		}
+		if cmp := compareUsed(left.LastUsedAt, right.LastUsedAt); cmp != 0 {
+			return cmp < 0
+		}
+		if cmp := compareFloat(left.Importance, right.Importance); cmp != 0 {
+			return cmp < 0
+		}
+		return false
 	})
 
 	if limit > 0 && limit < len(order) {
@@ -71,6 +86,9 @@ func rrfScores(items []core.Item) []float64 {
 // last_used_at is NONE everywhere) cannot rank anything, and letting it vote
 // anyway would mean voting for the tie order, which is just the newest row.
 func rankings(items []core.Item) [][]int {
+	// The incoming order is the full-text route: Recall's SQL orders by
+	// search::score DESC, so position in the slice *is* the BM25 rank. Dropping
+	// it would throw away the only signal that knows about the query.
 	routes := [][]int{sequence(len(items))}
 
 	if rank, ok := rankBy(items, func(a, b core.Item) int {
