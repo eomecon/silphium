@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/eomecon/silphium/internal/core"
 )
 
 // ---- fakes ----------------------------------------------------------------
@@ -599,4 +601,73 @@ func (l *lazySummarizer) Summarize(ctx context.Context, req Request) (string, er
 		return truncateRunes(req.Previous, req.Shrink), nil
 	}
 	return l.reply(req), nil
+}
+
+// ---- on_pre_compress ------------------------------------------------------
+
+// fakeExtractor records the transcripts it was handed and returns a fixed set
+// of candidates, so the test can assert the hook fired and the sink got them.
+type fakeExtractor struct {
+	texts [][]string
+	out   []core.Candidate
+}
+
+func (f *fakeExtractor) FromTexts(_ context.Context, texts []string) []core.Candidate {
+	f.texts = append(f.texts, texts)
+	return f.out
+}
+
+// TestPreCompressExtractionFeedsCandidates is the on_pre_compress contract: a
+// segment that is being folded is extracted first, each candidate is stamped
+// with a source turn, and the sink receives them so memory.Propose can run.
+func TestPreCompressExtractionFeedsCandidates(t *testing.T) {
+	store := &fakeStore{}
+	c := newCompactor(store, &fakeSummarizer{}, 500)
+	ext := &fakeExtractor{out: []core.Candidate{
+		{Scope: "person", Type: "preference", Content: "中文文档统一用全角标点"},
+	}}
+	c.Extractor = ext
+
+	var got []core.Candidate
+	c.OnPreCompress = func(_ context.Context, candidates []core.Candidate) {
+		got = append(got, candidates...)
+	}
+
+	res, err := c.Prepare(context.Background(), "session:t", chat(10, 300), false, "")
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if res.Turns == 0 {
+		t.Fatal("the compaction did not fold a segment; the test needs a real fold")
+	}
+	if len(ext.texts) != 1 {
+		t.Fatalf("extractor called %d times, want 1", len(ext.texts))
+	}
+	if len(ext.texts[0]) == 0 || !strings.Contains(ext.texts[0][0], "用户") {
+		t.Fatalf("extractor did not receive the formatted transcript: %v", ext.texts)
+	}
+	if len(got) != 1 || got[0].Content != "中文文档统一用全角标点" {
+		t.Fatalf("sink received %+v, want one candidate", got)
+	}
+	if got[0].SourceTurn == "" {
+		t.Fatal("candidate has no source turn; provenance was not stamped")
+	}
+}
+
+// TestPreCompressNotCalledUnderBudget: extraction is a model call, so it must
+// not fire on turns that do not compact.
+func TestPreCompressNotCalledUnderBudget(t *testing.T) {
+	store := &fakeStore{}
+	c := newCompactor(store, &fakeSummarizer{}, 8000)
+	ext := &fakeExtractor{out: []core.Candidate{{Scope: "person", Type: "fact", Content: "不该被抽"}}}
+	c.Extractor = ext
+	called := false
+	c.OnPreCompress = func(context.Context, []core.Candidate) { called = true }
+
+	if _, err := c.Prepare(context.Background(), "session:t", chat(4, 20), false, ""); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if len(ext.texts) != 0 || called {
+		t.Fatalf("extraction ran on an under-budget turn: %d calls", len(ext.texts))
+	}
 }

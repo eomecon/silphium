@@ -74,20 +74,55 @@ func (e *Extractor) Candidates(ctx context.Context, userText, reply string) []co
 	if e.Client == nil || strings.TrimSpace(reply) == "" {
 		return nil
 	}
-
 	messages := []llm.Message{
 		{Role: "system", Content: systemPrompt},
 		{Role: "user", Content: "用户：" + userText + "\n\n助手：" + reply},
 	}
+	return e.candidatesFrom(ctx, messages)
+}
+
+// preCompressPrompt asks for the facts of a segment that is about to leave the
+// context. It is the same JSON shape as a per-turn extraction, but the input is
+// a whole transcript rather than one exchange, and the bar is "what would a
+// later turn still need", not "what was just said".
+const preCompressPrompt = `下面是一段较早的对话，它马上会被压缩成摘要并从上下文里移除。请在移除前，从中抽取值得长期记住的事实。只输出 JSON 数组，不要解释，不要代码块标记。
+
+每个元素：{"scope": "person" 或 "project", "type": "preference" 或 "fact" 或 "decision", "content": "一句陈述，中文，不超过 60 字"}
+只抽取用户明确说过的约定、偏好、决定，以及以后还用得上的项目事实；助手的推断、寒暄、过程叙述都不要。
+没有值得记的就输出 []。`
+
+// FromTexts extracts candidates from text that is about to be folded into a
+// summary (the on_pre_compress hook). texts are joined with newlines; the
+// compactor passes one formatted transcript. Same discipline as Candidates:
+// strict JSON, one retry, silence on failure.
+func (e *Extractor) FromTexts(ctx context.Context, texts []string) []core.Candidate {
+	if e.Client == nil {
+		return nil
+	}
+	body := strings.TrimSpace(strings.Join(texts, "\n"))
+	if body == "" {
+		return nil
+	}
+	messages := []llm.Message{
+		{Role: "system", Content: preCompressPrompt},
+		{Role: "user", Content: body},
+	}
+	return e.candidatesFrom(ctx, messages)
+}
+
+// candidatesFrom runs one extraction request and its single JSON retry. Both
+// entry points share it so the retry and the strict-parse rules stay in one
+// place.
+func (e *Extractor) candidatesFrom(ctx context.Context, messages []llm.Message) []core.Candidate {
 	first, ok := e.ask(ctx, messages)
 	if !ok {
 		return nil
 	}
-	candidates, err := parse(first)
-	if err == nil {
+	if candidates, err := parse(first); err == nil {
 		return candidates
+	} else {
+		e.logf("抽取结果不是合法 JSON，重试一次: %v", err)
 	}
-	e.logf("抽取结果不是合法 JSON，重试一次: %v", err)
 
 	// One retry: show the bad answer back and ask for the array only.
 	retry := append(append([]llm.Message{}, messages...),
@@ -97,7 +132,7 @@ func (e *Extractor) Candidates(ctx context.Context, userText, reply string) []co
 	if !ok {
 		return nil
 	}
-	candidates, err = parse(second)
+	candidates, err := parse(second)
 	if err != nil {
 		e.logf("第二次抽取仍然不是合法 JSON，丢弃这一轮: %v", err)
 		return nil

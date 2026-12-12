@@ -236,6 +236,10 @@ func runChat(args []string) error {
 			Approve:  approve,
 			OnReject: dbRunner.Reject,
 			Memory:   memories,
+			// search_turns reads the raw turns; the store is the history and
+			// the current session is resolved lazily as the loop advances.
+			Turns:   s,
+			Session: app.SessionID,
 		})
 		chatCore.Tools = registry
 
@@ -260,6 +264,8 @@ func runChat(args []string) error {
 			MainModel:     cfg.Model,
 			Budget:        budget,
 			FallbackTurns: *maxTurns,
+			Extractor:     extractor,
+			OnPreCompress: preCompressSink(memories),
 		}
 		if os.Getenv("SILPHIUM_COMPACT_DEBUG") != "" {
 			compactor.Logf = func(format string, args ...any) {
@@ -320,6 +326,26 @@ func conclusionSink(ext *extract.Extractor, memories *memory.Memory) func(contex
 
 // extractEnvModel overrides the small model used for memory extraction.
 const extractEnvModel = "SILPHIUM_EXTRACT_MODEL"
+
+// preCompressSink proposes the candidates extracted just before a segment is
+// folded into the summary. Each one enters the candidate pool exactly like a
+// per-turn extraction — a human still has to /adopt it — but it is captured
+// while the raw turns are still the source of truth, not after they are gone.
+//
+// Silent in every direction: a proposal failure costs nothing the user asked for
+// and must not interrupt compaction.
+func preCompressSink(memories *memory.Memory) func(context.Context, []core.Candidate) {
+	return func(ctx context.Context, candidates []core.Candidate) {
+		if memories == nil || len(candidates) == 0 {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), conclusionTimeout)
+		defer cancel()
+		for _, candidate := range candidates {
+			_, _ = memories.Propose(ctx, candidate)
+		}
+	}
+}
 
 // maxTurnsFromEnv reads the replay-window default. A typo here would silently
 // shrink the context, so it is an error instead of a fallback.

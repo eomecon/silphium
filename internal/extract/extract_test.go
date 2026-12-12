@@ -165,3 +165,28 @@ func TestParseRules(t *testing.T) {
 		})
 	}
 }
+
+// TestFromTextsExtractsPreCompress: the on_pre_compress hook uses the same
+// strict-JSON discipline as Candidates, but feeds a whole transcript.
+func TestFromTexts(t *testing.T) {
+	client := &fakeCompleter{replies: []llm.Reply{{Text: `[
+		{"scope":"person","type":"preference","content":"中文文档统一使用全角标点"}
+	]`}}}
+	got := New(client, "").FromTexts(context.Background(),
+		[]string{"用户 (seq 3): 约定：中文文档用全角标点\n助手 (seq 4): 好的"})
+	if len(got) != 1 || !strings.Contains(got[0].Content, "全角标点") {
+		t.Fatalf("candidates = %+v", got)
+	}
+	if client.calls != 1 {
+		t.Fatalf("calls = %d, want 1", client.calls)
+	}
+
+	// Empty input never reaches the model.
+	client.calls = 0
+	if c := New(client, "").FromTexts(context.Background(), []string{"   "}); c != nil {
+		t.Fatalf("empty texts produced candidates = %+v", c)
+	}
+	if client.calls != 0 {
+		t.Fatalf("an empty transcript still hit the model: %d calls", client.calls)
+	}
+}
