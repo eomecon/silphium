@@ -8,6 +8,7 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
 	"time"
 )
@@ -25,12 +26,41 @@ type Request struct {
 	Messages    []Message
 	Model       string   // empty means the client's configured model
 	Temperature *float64 // nil leaves the server default alone
+	// Tools advertises callable functions. Empty sends no tools field at all.
+	Tools []Tool
+	// ToolChoice is passed through as-is; empty means "auto" whenever Tools is
+	// set, which lets the model decide by itself.
+	ToolChoice string
 }
 
 // Message is one entry of the conversation sent to the model.
 type Message struct {
-	Role    string // system | user | assistant
+	Role    string // system | user | assistant | tool
 	Content string
+	// ToolCalls is what the assistant asked for. Only assistant messages carry
+	// it; it is replayed so the model can see its own earlier calls.
+	ToolCalls []ToolCall
+	// ToolCallID links a role=tool result back to the call it answers.
+	ToolCallID string
+}
+
+// ToolCall is one function call requested by the model.
+//
+// Arguments is the raw JSON the model produced, already re-assembled from its
+// stream fragments. It is deliberately left as a string: parsing belongs to the
+// caller, happens exactly once, and an invalid value must be reportable instead
+// of turning into a dead call.
+type ToolCall struct {
+	ID        string
+	Name      string
+	Arguments string
+}
+
+// Tool describes one function offered to the model.
+type Tool struct {
+	Name        string
+	Description string
+	Parameters  json.RawMessage // JSON Schema object
 }
 
 // Chunk is one item of the reply stream. The last chunk of a clean run has
@@ -38,11 +68,17 @@ type Message struct {
 //
 // Only delta.content ever lands in Text. Provider reasoning/thinking fields are
 // dropped at parse time: they are neither shown to the user nor stored.
+//
+// A reply that asks for tools arrives as one chunk carrying ToolCalls, right
+// before Done, because the fragments cannot be interpreted until the stream
+// ends. A chunk that carries tool calls may have an empty Text: that is a
+// complete reply, not a failure.
 type Chunk struct {
-	Text    string
-	Done    bool
-	Code    string
-	Message string
+	Text      string
+	ToolCalls []ToolCall
+	Done      bool
+	Code      string
+	Message   string
 }
 
 // Error codes reported through Chunk.Code. HTTP status codes take the form

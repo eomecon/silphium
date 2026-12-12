@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 )
@@ -43,6 +44,8 @@ type chatPayload struct {
 	Stream        bool          `json:"stream"`
 	StreamOptions streamOptions `json:"stream_options"`
 	Temperature   *float64      `json:"temperature,omitempty"`
+	Tools         []wireTool    `json:"tools,omitempty"`
+	ToolChoice    string        `json:"tool_choice,omitempty"`
 }
 
 // streamOptions asks for a final usage frame. The local gateway accepts it (and
@@ -52,20 +55,62 @@ type streamOptions struct {
 }
 
 type wireMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role       string         `json:"role"`
+	Content    string         `json:"content"`
+	ToolCalls  []wireToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string         `json:"tool_call_id,omitempty"`
 }
 
-// streamFrame is one data: line of the reply. Only delta.content is decoded.
-// reasoning_content is left out on purpose: it must never reach Text, a log or
-// the database, and a field that is never decoded cannot leak.
+// wireToolCall is the tool_calls form of an assistant message being replayed.
+type wireToolCall struct {
+	ID       string       `json:"id"`
+	Type     string       `json:"type"` // always "function"
+	Function wireFunction `json:"function"`
+}
+
+type wireFunction struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"` // a JSON string, not an object
+}
+
+// wireTool advertises one function in the request.
+type wireTool struct {
+	Type     string       `json:"type"` // always "function"
+	Function wireToolSpec `json:"function"`
+}
+
+type wireToolSpec struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Parameters  json.RawMessage `json:"parameters"`
+}
+
+// streamFrame is one data: line of the reply. Only delta.content and
+// delta.tool_calls are decoded. reasoning_content is left out on purpose: it
+// must never reach Text, a log or the database, and a field that is never
+// decoded cannot leak.
 type streamFrame struct {
 	Choices []struct {
 		Delta struct {
-			Content string `json:"content"`
+			Content   string             `json:"content"`
+			ToolCalls []toolCallFragment `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
 	Error *streamError `json:"error"`
+}
+
+// toolCallFragment is one piece of a tool call. Providers split a single call
+// across frames: the id usually arrives once, the name may be split too, and
+// arguments is a JSON string that only makes sense once every piece is joined.
+// Index says which call a fragment belongs to; parallel calls interleave.
+type toolCallFragment struct {
+	Index    int    `json:"index"`
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
 }
 
 type streamError struct {
@@ -169,15 +214,46 @@ type streamState struct {
 func (c *OpenAI) payload(model string, req Request) chatPayload {
 	msgs := make([]wireMessage, 0, len(req.Messages))
 	for _, m := range req.Messages {
-		msgs = append(msgs, wireMessage{Role: m.Role, Content: m.Content})
+		msg := wireMessage{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID}
+		for _, call := range m.ToolCalls {
+			msg.ToolCalls = append(msg.ToolCalls, wireToolCall{
+				ID:   call.ID,
+				Type: "function",
+				Function: wireFunction{
+					Name:      call.Name,
+					Arguments: call.Arguments,
+				},
+			})
+		}
+		msgs = append(msgs, msg)
 	}
-	return chatPayload{
+	payload := chatPayload{
 		Model:         model,
 		Messages:      msgs,
 		Stream:        true,
 		StreamOptions: streamOptions{IncludeUsage: true},
 		Temperature:   req.Temperature,
 	}
+	if len(req.Tools) > 0 {
+		payload.Tools = make([]wireTool, 0, len(req.Tools))
+		for _, tool := range req.Tools {
+			payload.Tools = append(payload.Tools, wireTool{
+				Type: "function",
+				Function: wireToolSpec{
+					Name:        tool.Name,
+					Description: tool.Description,
+					Parameters:  tool.Parameters,
+				},
+			})
+		}
+		// Auto is the only sane default: the whole point is letting the model
+		// decide when a tool is needed.
+		payload.ToolChoice = req.ToolChoice
+		if payload.ToolChoice == "" {
+			payload.ToolChoice = "auto"
+		}
+	}
+	return payload
 }
 
 // readStream turns the SSE body into chunks. It returns when the stream ends in
@@ -185,6 +261,10 @@ func (c *OpenAI) payload(model string, req Request) chatPayload {
 func (c *OpenAI) readStream(s streamState) {
 	scanner := bufio.NewScanner(s.body)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxLine)
+
+	// Tool call fragments are buffered until [DONE]: only the joined arguments
+	// string is a JSON document, so nothing useful can be emitted earlier.
+	var pending toolCallBuffer
 
 	for scanner.Scan() {
 		line := strings.TrimRight(scanner.Text(), "\r")
@@ -198,6 +278,11 @@ func (c *OpenAI) readStream(s streamState) {
 			continue
 		}
 		if data == "[DONE]" {
+			if calls := pending.calls(); len(calls) > 0 {
+				if !s.send(Chunk{ToolCalls: calls}) {
+					return
+				}
+			}
 			s.send(Chunk{Done: true})
 			return
 		}
@@ -215,8 +300,12 @@ func (c *OpenAI) readStream(s streamState) {
 		if len(frame.Choices) == 0 {
 			continue
 		}
-		if text := frame.Choices[0].Delta.Content; text != "" {
-			if !s.send(Chunk{Text: text}) {
+		delta := frame.Choices[0].Delta
+		for _, fragment := range delta.ToolCalls {
+			pending.add(fragment)
+		}
+		if delta.Content != "" {
+			if !s.send(Chunk{Text: delta.Content}) {
 				return
 			}
 		}
@@ -255,6 +344,49 @@ func (s streamState) send(ch Chunk) bool {
 			return false
 		}
 	}
+}
+
+// toolCallBuffer joins tool call fragments by index. Fragments of several calls
+// can interleave, so the map is keyed by index and the order is kept separately
+// for a stable result.
+type toolCallBuffer struct {
+	order []int
+	byIdx map[int]*ToolCall
+}
+
+func (b *toolCallBuffer) add(f toolCallFragment) {
+	if b.byIdx == nil {
+		b.byIdx = make(map[int]*ToolCall)
+	}
+	call, ok := b.byIdx[f.Index]
+	if !ok {
+		call = &ToolCall{}
+		b.byIdx[f.Index] = call
+		b.order = append(b.order, f.Index)
+	}
+	// id and name normally arrive whole, but a provider is free to repeat or
+	// split them; appending only the non-empty pieces handles both.
+	if f.ID != "" {
+		call.ID = f.ID
+	}
+	call.Name += f.Function.Name
+	call.Arguments += f.Function.Arguments
+}
+
+// calls returns the assembled calls in index order. Arguments stay unparsed:
+// one invalid call must not cost the others, and the caller decides what to do
+// with a broken JSON string.
+func (b *toolCallBuffer) calls() []ToolCall {
+	if len(b.order) == 0 {
+		return nil
+	}
+	order := append([]int(nil), b.order...)
+	sort.Ints(order)
+	out := make([]ToolCall, 0, len(order))
+	for _, idx := range order {
+		out = append(out, *b.byIdx[idx])
+	}
+	return out
 }
 
 // sseData returns the payload of a "data:" line.
