@@ -16,7 +16,7 @@ TAG="v$VERSION"
 DIST_DIR="dist"
 GITHUB_REPO="eomecon/silphium"
 GITEE_REPO="eomecon/silphium"
-GITCODE_REPO="hooforyo/silphium"
+GITCODE_REPO="eomecon/silphium"
 
 if [ ! -d "$DIST_DIR" ]; then
     echo "Error: dist/ directory not found. Run build-release.sh first."

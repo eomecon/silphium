@@ -90,7 +90,7 @@ case "$repo_name" in
         owner_repo="eomecon/silphium"
         ;;
     gitcode)
-        owner_repo="hooforyo/silphium"
+        owner_repo="eomecon/silphium"
         ;;
     *)
         die "unknown repo: $repo_name (expected: github, gitee, or gitcode)"
