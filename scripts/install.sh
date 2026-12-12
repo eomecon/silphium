@@ -1,9 +1,15 @@
 #!/bin/sh
 # Install the silphium CLI from GitHub, Gitee, or GitCode releases.
 #
+#   curl -fsSL https://eomecon.com/silphium/install.sh | sh
+#   curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- v0.1.0
+#   curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- --repo gitee
+#   curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- --repo gitcode
+#
+# This file is also served at eomecon.com/silphium/install.sh from the website
+# repo (public/silphium/install.sh); keep the two copies byte-identical. Raw
+# GitHub works too:
 #   curl -fsSL https://raw.githubusercontent.com/eomecon/silphium/main/scripts/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/eomecon/silphium/main/scripts/install.sh | sh -s -- v0.1.0
-#   curl -fsSL https://raw.githubusercontent.com/eomecon/silphium/main/scripts/install.sh | sh -s -- --repo gitee
 #
 # Arguments:
 #   --repo <name>     download source: github (default), gitee, or gitcode
