@@ -77,15 +77,20 @@ v2 里 alt-screen 是 `View` 的字段，**不设它就是 inline**——同一�
 ```
 internal/transport/tui/
   app.go        单一 tea.Model：状态、布局、消息路由（照 Crush 的做法，不嵌套）
-  stream.go     把 core 事件流翻译成 tea.Msg，并按 commit tick 节流
-  view_chat.go  已完成轮的渲染（只渲染一次，渲染结果缓存）
-  view_live.go  流式尾巴 + 输入框 + 状态行
-  overlay.go    alt-screen 覆盖层的栈（history / mem / compact）
-  approval.go   派发确认：tea.Msg 往返，不阻塞 Update
-  keys.go       快捷键表（一处定义，帮助面板与测试共读）
+  writer.go     io.Writer → tea.Msg：把 core 的 delta 按 50 ms 合并成一条流式消息
+  live.go       活区：状态行 + 流式尾巴（最多 12 行）+ 输入框
+  history.go    已完成轮的排版：一轮只渲染一次，整块 Println 进 scrollback
+  approval.go   派发确认：ApprovalRequest 往返，Update 只入栈不等待
+  keys.go       快捷键表（一处定义）
+  status.go     状态词：空闲 / 思考中 / 执行任务 / 等确认 / 压缩中
+  style.go      lipgloss 样式（只上色，不铺背景）
 ```
 
 `cli` 包保留，`chat` 仍走它；TUI 是 `silphium tui`，两个入口共用一个 `core`。M7 的验收本来就是"换界面时 core 一行不改"，`core.Chat` 现在只吐 `<-chan core.Event`，这一点已经成立。
+
+M7a 已按这个结构落地：`cli.App` 多了三个薄包装 `Turn` / `Command` / `OpenSession`
+（第三个是因为 `/compact` 与 `search_turns` 都读 `App.SessionID`，TUI 自己开会话时得写回），
+`cmd/silphium` 里模型接线抽成 `wireModel`，`chat` 与 `tui` 共用，避免两端口径漂移。
 
 ### 3.3 事件接线
 
@@ -128,7 +133,11 @@ func (a *App) approve(ctx context.Context, ap tools.Approval) (tools.Decision, e
 
 ## 四、里程碑
 
-- **M7a**（可用）：inline 主界面、流式 + 工具行、审批往返、状态行、`/exit`。验收：`go test` 用假 core 喂事件序列断言 render 输出；pty 探针跑一轮真实对话，检查最终 scrollback 里每一轮只出现一次、流式没有撕裂。
+- **M7a**（已完成）：inline 主界面、流式 + 工具行、审批往返、状态行、`/exit`。完成的一轮整块
+  Println 进 scrollback；流式 delta 按 50 ms 合并（2000 字回答 ≤40 帧）；审批 `ApprovalRequest`
+  往返，拒绝带理由；Ctrl+C 运行中只取消本次 run。验收见 `internal/transport/tui/*_test.go`
+  与 `scripts/test-m7a-tui-pty.py`（tmux 真跑，检查 scrollback 每轮只出现一次、原始字节里没有
+  整屏清空、两条审批路径）。
 - **M7b**（顺手）：`/history`、`/mem`、`/compact` 三个覆盖层；斜杠命令补全；快捷键帮助。
 - **M7c**（可选）：主题、token 用量条、`/mem tidy` 的并排对比视图。
 
