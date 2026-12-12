@@ -34,11 +34,14 @@ type Tools interface {
 	Execute(ctx context.Context, name string, args json.RawMessage) (string, error)
 }
 
-// Tool describes one callable tool.
+// Tool describes one callable tool. Description is what the model reads to
+// decide when the tool applies, so it should say when to use it, not just what
+// it does.
 type Tool struct {
-	Name       string
-	Schema     string // JSON Schema
-	Capability string // read | write | exec | net
+	Name        string
+	Description string
+	Schema      string // JSON Schema
+	Capability  string // read | write | exec | net
 }
 
 // Input is one user turn plus the context assembled for it.
@@ -106,6 +109,8 @@ type EventType string
 const (
 	EventRunStart       EventType = "run.start"
 	EventTextDelta      EventType = "text.delta"
+	EventToolCall       EventType = "tool.call"
+	EventToolResult     EventType = "tool.result"
 	EventMemoryProposed EventType = "memory.proposed"
 	EventRunEnd         EventType = "run.end"
 	EventError          EventType = "error"
@@ -132,6 +137,10 @@ const (
 	// (unreachable, bad url). Errors inside a stream keep the model client's own
 	// code, such as HTTP_500 or stream_truncated.
 	CodeUpstream = "upstream"
+	// CodeToolRounds means the model kept asking for tools past the limit. The
+	// answer is cut off on purpose: a run that loops forever spends money and
+	// never finishes.
+	CodeToolRounds = "tool_rounds_exceeded"
 )
 
 // Event is one item in the run stream.

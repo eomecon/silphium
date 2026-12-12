@@ -116,8 +116,9 @@ func TestChatStreamsContentAndEndsDone(t *testing.T) {
 		t.Fatalf("request messages = %+v, want %d", client.req.Messages, len(want))
 	}
 	for i := range want {
-		if client.req.Messages[i] != want[i] {
-			t.Fatalf("message %d = %+v, want %+v", i, client.req.Messages[i], want[i])
+		got := client.req.Messages[i]
+		if got.Role != want[i].Role || got.Content != want[i].Content {
+			t.Fatalf("message %d = %+v, want %+v", i, got, want[i])
 		}
 	}
 }

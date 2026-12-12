@@ -2,13 +2,21 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/eomecon/silphium/internal/llm"
 )
 
-// Chat is the default core: it turns the assembled context into one streaming
-// model call and translates the reply into run events.
+// DefaultMaxToolRounds bounds how many model/tool exchanges one run may have.
+// Six is enough for a task that looks something up, acts, and checks the
+// result; more than that is the model spinning.
+const DefaultMaxToolRounds = 6
+
+// Chat is the default core: it turns the assembled context into streaming
+// model calls and translates the reply, including tool calls, into run events.
 //
 // It depends on the llm.Client interface, not on HTTP: the transport decides
 // which endpoint the client points at, and tests drive a fake client.
@@ -17,6 +25,12 @@ type Chat struct {
 	// Memory supplies background for each turn. Nil means no recall: the run
 	// still works, it just has no long-term memory.
 	Memory Memory
+	// Tools is the registry the model can call. Nil means the request carries
+	// no tools at all, which is the v1 behaviour.
+	Tools Tools
+	// MaxToolRounds bounds the tool rounds of one run. Zero means
+	// DefaultMaxToolRounds.
+	MaxToolRounds int
 }
 
 // NewChat returns a core backed by a model client.
@@ -44,62 +58,251 @@ func (c *Chat) Run(ctx context.Context, in Input) (<-chan Event, error) {
 			s.abortEnd(ctx)
 			return
 		}
-
-		chunks, err := c.Client.Stream(ctx, llm.Request{Messages: wireMessages(in, c.recall(ctx, in))})
-		if err != nil {
-			// The request never got as far as a stream. Report it like any other
-			// upstream failure so the code and message can be stored.
-			if ctx.Err() != nil {
-				s.abortEnd(ctx)
-				return
-			}
-			code, message := CodeUpstream, err.Error()
-			s.emit(ctx, Event{Type: EventError, Code: code, Message: message})
-			s.emit(ctx, Event{Type: EventRunEnd, State: RunFailed, Code: code, Message: message})
-			return
-		}
-
-		for {
-			select {
-			case <-ctx.Done():
-				s.abortEnd(ctx)
-				return
-			case chunk, ok := <-chunks:
-				if !ok {
-					// No Done chunk: the client stopped early. Never report done.
-					// Cancellation and a closed stream can become ready at the
-					// same instant, so the caller's intent wins over the guess.
-					if ctx.Err() != nil {
-						s.abortEnd(ctx)
-						return
-					}
-					s.emit(ctx, Event{
-						Type:    EventRunEnd,
-						State:   RunAborted,
-						Code:    CodeInternal,
-						Message: "模型流在 done 之前关闭",
-					})
-					return
-				}
-				switch {
-				case chunk.Code != "":
-					s.emit(ctx, Event{Type: EventError, Code: chunk.Code, Message: chunk.Message})
-					s.emit(ctx, Event{Type: EventRunEnd, State: RunFailed, Code: chunk.Code, Message: chunk.Message})
-					return
-				case chunk.Done:
-					s.emit(ctx, Event{Type: EventRunEnd, State: RunDone})
-					return
-				case chunk.Text != "":
-					if !s.emit(ctx, Event{Type: EventTextDelta, Text: chunk.Text}) {
-						s.abortEnd(ctx)
-						return
-					}
-				}
-			}
-		}
+		c.run(ctx, s, in)
 	}()
 
 	return out, nil
+}
+
+// run drives the conversation until the model answers without asking for a
+// tool. History and recalled memory are assembled once; each round appends the
+// assistant's call and the tool result to the same message list, so the model
+// sees its own trajectory.
+func (c *Chat) run(ctx context.Context, s *runStream, in Input) {
+	msgs := wireMessages(in, c.recall(ctx, in))
+	tools := c.toolSpecs()
+
+	rounds := 0
+	for {
+		text, calls, stop := c.stream(ctx, s, msgs, tools)
+		if stop {
+			return
+		}
+		if len(calls) == 0 {
+			s.emit(ctx, Event{Type: EventRunEnd, State: RunDone})
+			return
+		}
+		if rounds >= c.maxToolRounds() {
+			message := fmt.Sprintf("模型连续 %d 轮调用工具仍未给出答复，已停止", rounds)
+			s.emit(ctx, Event{Type: EventError, Code: CodeToolRounds, Message: message})
+			s.emit(ctx, Event{Type: EventRunEnd, State: RunFailed, Code: CodeToolRounds, Message: message})
+			return
+		}
+
+		msgs = append(msgs, llm.Message{Role: "assistant", Content: text, ToolCalls: calls})
+		for _, call := range calls {
+			result, ok := c.execute(ctx, s, call)
+			if !ok {
+				s.abortEnd(ctx)
+				return
+			}
+			msgs = append(msgs, llm.Message{Role: "tool", Content: result, ToolCallID: call.ID})
+		}
+		rounds++
+	}
+}
+
+// maxToolRounds resolves the round limit.
+func (c *Chat) maxToolRounds() int {
+	if c.MaxToolRounds > 0 {
+		return c.MaxToolRounds
+	}
+	return DefaultMaxToolRounds
+}
+
+// stream performs one model call and reports its text deltas.
+//
+// The returned text is what the model said in this round (possibly empty while
+// calling tools), and calls is non-empty when it asked for tools. stop=true
+// means the run has already ended and the caller must return; the terminal
+// event has been emitted.
+func (c *Chat) stream(ctx context.Context, s *runStream, msgs []llm.Message, tools []llm.Tool) (string, []llm.ToolCall, bool) {
+	chunks, err := c.Client.Stream(ctx, llm.Request{Messages: msgs, Tools: tools})
+	if err != nil {
+		// The request never got as far as a stream. Report it like any other
+		// upstream failure so the code and message can be stored.
+		if ctx.Err() != nil {
+			s.abortEnd(ctx)
+			return "", nil, true
+		}
+		code, message := CodeUpstream, err.Error()
+		s.emit(ctx, Event{Type: EventError, Code: code, Message: message})
+		s.emit(ctx, Event{Type: EventRunEnd, State: RunFailed, Code: code, Message: message})
+		return "", nil, true
+	}
+
+	var text strings.Builder
+	var calls []llm.ToolCall
+	for {
+		select {
+		case <-ctx.Done():
+			s.abortEnd(ctx)
+			return "", nil, true
+		case chunk, ok := <-chunks:
+			if !ok {
+				// No Done chunk: the client stopped early. Never report done.
+				// Cancellation and a closed stream can become ready at the
+				// same instant, so the caller's intent wins over the guess.
+				if ctx.Err() != nil {
+					s.abortEnd(ctx)
+					return "", nil, true
+				}
+				s.emit(ctx, Event{
+					Type:    EventRunEnd,
+					State:   RunAborted,
+					Code:    CodeInternal,
+					Message: "模型流在 done 之前关闭",
+				})
+				return "", nil, true
+			}
+			switch {
+			case chunk.Code != "":
+				s.emit(ctx, Event{Type: EventError, Code: chunk.Code, Message: chunk.Message})
+				s.emit(ctx, Event{Type: EventRunEnd, State: RunFailed, Code: chunk.Code, Message: chunk.Message})
+				return "", nil, true
+			case chunk.Done:
+				return text.String(), calls, false
+			case len(chunk.ToolCalls) > 0:
+				// The client delivers every call of a round in one chunk, so
+				// there is nothing to merge here. A round with calls may have
+				// streamed text as well; both are kept.
+				calls = chunk.ToolCalls
+			case chunk.Text != "":
+				text.WriteString(chunk.Text)
+				if !s.emit(ctx, Event{Type: EventTextDelta, Text: chunk.Text}) {
+					s.abortEnd(ctx)
+					return "", nil, true
+				}
+			}
+		}
+	}
+}
+
+// execute runs one tool call and reports it as tool.call + tool.result.
+//
+// A failure is never terminal: the reason goes back to the model as the tool
+// result so it can try another approach. Only the channel being dead (the
+// caller walked away) stops the loop, which is what ok=false means.
+func (c *Chat) execute(ctx context.Context, s *runStream, call llm.ToolCall) (string, bool) {
+	args := strings.TrimSpace(call.Arguments)
+	if args == "" {
+		// A tool without parameters often gets no arguments at all.
+		args = "{}"
+	}
+	if !s.emit(ctx, Event{Type: EventToolCall, Payload: marshal(toolCallPayload{
+		ID:        call.ID,
+		Name:      call.Name,
+		Arguments: summarize(args, argumentSummaryLimit),
+	})}) {
+		return "", false
+	}
+
+	output, err := c.invoke(ctx, call, args)
+	ok := err == nil
+	payload := toolResultPayload{
+		ID:     call.ID,
+		Name:   call.Name,
+		OK:     ok,
+		Output: summarize(output, outputSummaryLimit),
+	}
+	if !ok {
+		payload.Output = summarize(err.Error(), outputSummaryLimit)
+	}
+	if !s.emit(ctx, Event{Type: EventToolResult, Payload: marshal(payload)}) {
+		return "", false
+	}
+
+	if !ok {
+		return "工具执行失败: " + err.Error(), true
+	}
+	return output, true
+}
+
+// invoke checks the call and hands it to the registry. Bad arguments and an
+// unknown tool are failures like any other, reported to the model instead of
+// taking the run down.
+func (c *Chat) invoke(ctx context.Context, call llm.ToolCall, args string) (string, error) {
+	switch {
+	case call.Name == "":
+		return "", errors.New("模型没有给出工具名")
+	case !json.Valid([]byte(args)):
+		return "", fmt.Errorf("参数不是合法的 JSON: %s", summarize(args, argumentSummaryLimit))
+	case c.Tools == nil:
+		return "", fmt.Errorf("没有注册任何工具，无法执行 %q", call.Name)
+	}
+	return c.Tools.Execute(ctx, call.Name, json.RawMessage(args))
+}
+
+// toolSpecs is the tool list sent with every request in this run. It is built
+// once: the registry is fixed for the duration of a run.
+func (c *Chat) toolSpecs() []llm.Tool {
+	if c.Tools == nil {
+		return nil
+	}
+	list := c.Tools.List()
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]llm.Tool, 0, len(list))
+	for _, tool := range list {
+		params := json.RawMessage(tool.Schema)
+		if !json.Valid([]byte(tool.Schema)) {
+			// A tool without a usable schema still has to be callable: an
+			// object with no properties means "no arguments".
+			params = defaultToolSchema
+		}
+		out = append(out, llm.Tool{
+			Name:        tool.Name,
+			Description: tool.Description,
+			Parameters:  params,
+		})
+	}
+	return out
+}
+
+// toolCallPayload is the JSON carried by a tool.call event. Arguments is a
+// summary, never the whole value: an event row is for reading, and the full
+// string is already on its way to the tool.
+type toolCallPayload struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+// toolResultPayload is the JSON carried by a tool.result event. OK is the
+// machine-readable part; Output is either the result or the failure reason.
+type toolResultPayload struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Output string `json:"output"`
+}
+
+const (
+	argumentSummaryLimit = 300
+	outputSummaryLimit   = 500
+)
+
+var defaultToolSchema = json.RawMessage(`{"type":"object","properties":{}}`)
+
+// summarize shortens s to limit runes for an event payload.
+func summarize(s string, limit int) string {
+	runes := []rune(s)
+	if len(runes) <= limit {
+		return s
+	}
+	return string(runes[:limit]) + "…"
+}
+
+// marshal turns a payload into raw JSON. The payloads here are plain structs of
+// strings and bools, so encoding cannot fail; nil keeps the event storable
+// instead of aborting on a condition that cannot happen.
+func marshal(v any) json.RawMessage {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	return b
 }
 
 // recall collects the memories that belong in this prompt. Input.Memories wins

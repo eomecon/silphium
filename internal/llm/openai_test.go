@@ -52,6 +52,28 @@ func reasoningFrame(text string) string {
 	return string(b)
 }
 
+// toolCallFrame builds a delta frame carrying one tool_call fragment. Empty
+// fields are omitted, which is how providers split a call: the id comes once,
+// the name may be split, and arguments arrive a piece at a time.
+func toolCallFrame(index int, id, name, arguments string) string {
+	fn := map[string]any{}
+	if name != "" {
+		fn["name"] = name
+	}
+	if arguments != "" {
+		fn["arguments"] = arguments
+	}
+	call := map[string]any{"index": index, "function": fn}
+	if id != "" {
+		call["id"] = id
+		call["type"] = "function"
+	}
+	b, _ := json.Marshal(map[string]any{
+		"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{call}}}},
+	})
+	return string(b)
+}
+
 // collect drains the stream into a slice.
 func collect(t *testing.T, ch <-chan Chunk) []Chunk {
 	t.Helper()
@@ -448,5 +470,235 @@ func TestFromEnv(t *testing.T) {
 	t.Setenv(EnvTimeout, "two minutes")
 	if _, err = FromEnv(); err == nil {
 		t.Fatal("非法超时应当报错")
+	}
+}
+
+// TestStreamToolCallsReassembledFromFragments is the contract the core depends
+// on: one call split across five frames (id in the first, name over the first
+// two, arguments piecewise) becomes exactly one ToolCall whose Arguments is the
+// complete JSON document, delivered in a single chunk before Done.
+func TestStreamToolCallsReassembledFromFragments(t *testing.T) {
+	srv := newSSEServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeFrame(t, w, toolCallFrame(0, "call_abc", "get_", ""))
+		writeFrame(t, w, toolCallFrame(0, "", "time", ""))
+		writeFrame(t, w, toolCallFrame(0, "", "", `{"tz":"`))
+		writeFrame(t, w, toolCallFrame(0, "", "", `Asia/`))
+		writeFrame(t, w, toolCallFrame(0, "", "", `Shanghai"}`))
+		writeFrame(t, w, `{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`)
+		writeFrame(t, w, "[DONE]")
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ch, err := clientFor(srv).Stream(ctx, Request{Messages: []Message{{Role: "user", Content: "几点"}}})
+	if err != nil {
+		t.Fatalf("Stream 返回错误: %v", err)
+	}
+	chunks := collect(t, ch)
+
+	var carrying []Chunk
+	for _, chunk := range chunks {
+		if chunk.Code != "" {
+			t.Fatalf("意外的错误分片: %+v", chunk)
+		}
+		if len(chunk.ToolCalls) > 0 {
+			carrying = append(carrying, chunk)
+		}
+	}
+	if len(carrying) != 1 {
+		t.Fatalf("携带 tool_calls 的分片有 %d 个, 期望 1 个（累积完一起交付）: %+v", len(carrying), chunks)
+	}
+	call := carrying[0].ToolCalls[0]
+	if len(carrying[0].ToolCalls) != 1 {
+		t.Fatalf("tool_calls = %+v", carrying[0].ToolCalls)
+	}
+	if call.ID != "call_abc" || call.Name != "get_time" {
+		t.Fatalf("call = %+v", call)
+	}
+	const wantArgs = `{"tz":"Asia/Shanghai"}`
+	if call.Arguments != wantArgs {
+		t.Fatalf("Arguments = %q, 期望 %q", call.Arguments, wantArgs)
+	}
+	// Only the joined string is parsed, and it must parse as one document.
+	var parsed map[string]string
+	if err := json.Unmarshal([]byte(call.Arguments), &parsed); err != nil {
+		t.Fatalf("拼接结果不是合法 JSON: %v (%q)", err, call.Arguments)
+	}
+	if parsed["tz"] != "Asia/Shanghai" {
+		t.Fatalf("解析结果 = %+v", parsed)
+	}
+	last := chunks[len(chunks)-1]
+	if !last.Done {
+		t.Fatalf("最后一个分片不是 Done: %+v", last)
+	}
+	if chunks[len(chunks)-2].Done {
+		t.Fatal("tool_calls 应在 Done 之前交付")
+	}
+}
+
+// TestStreamParallelToolCallsInterleaved: two calls whose fragments interleave
+// must be kept apart by index, not by arrival order.
+func TestStreamParallelToolCallsInterleaved(t *testing.T) {
+	srv := newSSEServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeFrame(t, w, toolCallFrame(0, "call_0", "get_time", ""))
+		writeFrame(t, w, toolCallFrame(1, "call_1", "get_weather", ""))
+		writeFrame(t, w, toolCallFrame(0, "", "", `{"tz":"UTC"}`))
+		writeFrame(t, w, toolCallFrame(1, "", "", `{"city":"Shang`))
+		writeFrame(t, w, toolCallFrame(0, "", "", ""))
+		writeFrame(t, w, toolCallFrame(1, "", "", `hai"}`))
+		writeFrame(t, w, "[DONE]")
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ch, err := clientFor(srv).Stream(ctx, Request{Messages: []Message{{Role: "user", Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("Stream 返回错误: %v", err)
+	}
+	chunks := collect(t, ch)
+
+	var calls []ToolCall
+	for _, chunk := range chunks {
+		if chunk.Code != "" {
+			t.Fatalf("意外的错误分片: %+v", chunk)
+		}
+		calls = append(calls, chunk.ToolCalls...)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("得到 %d 个调用, 期望 2: %+v", len(calls), calls)
+	}
+	want := []ToolCall{
+		{ID: "call_0", Name: "get_time", Arguments: `{"tz":"UTC"}`},
+		{ID: "call_1", Name: "get_weather", Arguments: `{"city":"Shanghai"}`},
+	}
+	for i := range want {
+		if calls[i] != want[i] {
+			t.Fatalf("call %d = %+v, 期望 %+v", i, calls[i], want[i])
+		}
+		if !json.Valid([]byte(calls[i].Arguments)) {
+			t.Fatalf("call %d 参数不是合法 JSON: %q", i, calls[i].Arguments)
+		}
+	}
+}
+
+// TestStreamToolCallKeepsEmptyText: a round that only calls tools has no
+// content at all, and must still end with a Done chunk.
+func TestStreamToolCallKeepsEmptyText(t *testing.T) {
+	srv := newSSEServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeFrame(t, w, toolCallFrame(0, "call_x", "get_time", `{}`))
+		writeFrame(t, w, "[DONE]")
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ch, err := clientFor(srv).Stream(ctx, Request{Messages: []Message{{Role: "user", Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("Stream 返回错误: %v", err)
+	}
+	chunks := collect(t, ch)
+	if len(chunks) != 2 || len(chunks[0].ToolCalls) != 1 || !chunks[1].Done {
+		t.Fatalf("chunks = %+v", chunks)
+	}
+}
+
+// TestRequestCarriesToolsAndToolMessages pins the wire shape of both halves of
+// tool calling: the advertised functions and the replayed assistant/tool pair.
+func TestRequestCarriesToolsAndToolMessages(t *testing.T) {
+	got := make(chan map[string]any, 1)
+	srv := newSSEServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body := map[string]any{}
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &body)
+		got <- body
+		writeFrame(t, w, "[DONE]")
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ch, err := clientFor(srv).Stream(ctx, Request{
+		Messages: []Message{
+			{Role: "user", Content: "现在几点"},
+			{Role: "assistant", ToolCalls: []ToolCall{{ID: "call_1", Name: "get_time", Arguments: `{"tz":"UTC"}`}}},
+			{Role: "tool", Content: "12:00", ToolCallID: "call_1"},
+		},
+		Tools: []Tool{{
+			Name:        "get_time",
+			Description: "读取当前时间",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"tz":{"type":"string"}}}`),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("Stream 返回错误: %v", err)
+	}
+	collect(t, ch)
+
+	body := <-got
+	if body["tool_choice"] != "auto" {
+		t.Fatalf("tool_choice = %v, 期望默认 auto", body["tool_choice"])
+	}
+	tools, ok := body["tools"].([]any)
+	if !ok || len(tools) != 1 {
+		t.Fatalf("tools = %+v", body["tools"])
+	}
+	tool := tools[0].(map[string]any)
+	fn := tool["function"].(map[string]any)
+	if tool["type"] != "function" || fn["name"] != "get_time" || fn["description"] != "读取当前时间" {
+		t.Fatalf("tool = %+v", tool)
+	}
+	if params, ok := fn["parameters"].(map[string]any); !ok || params["type"] != "object" {
+		t.Fatalf("parameters = %+v", fn["parameters"])
+	}
+
+	msgs := body["messages"].([]any)
+	if len(msgs) != 3 {
+		t.Fatalf("messages = %+v", msgs)
+	}
+	assistant := msgs[1].(map[string]any)
+	calls, ok := assistant["tool_calls"].([]any)
+	if !ok || len(calls) != 1 {
+		t.Fatalf("assistant tool_calls = %+v", assistant["tool_calls"])
+	}
+	call := calls[0].(map[string]any)
+	callFn := call["function"].(map[string]any)
+	if call["id"] != "call_1" || call["type"] != "function" || callFn["name"] != "get_time" || callFn["arguments"] != `{"tz":"UTC"}` {
+		t.Fatalf("tool_call = %+v", call)
+	}
+	toolMsg := msgs[2].(map[string]any)
+	if toolMsg["role"] != "tool" || toolMsg["tool_call_id"] != "call_1" || toolMsg["content"] != "12:00" {
+		t.Fatalf("tool message = %+v", toolMsg)
+	}
+}
+
+// TestRequestWithoutToolsOmitsFields keeps plain conversations on the v1 wire
+// shape: no tools, no tool_choice.
+func TestRequestWithoutToolsOmitsFields(t *testing.T) {
+	got := make(chan map[string]any, 1)
+	srv := newSSEServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body := map[string]any{}
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &body)
+		got <- body
+		writeFrame(t, w, "[DONE]")
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ch, err := clientFor(srv).Stream(ctx, Request{Messages: []Message{{Role: "user", Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("Stream 返回错误: %v", err)
+	}
+	collect(t, ch)
+
+	body := <-got
+	if _, ok := body["tools"]; ok {
+		t.Fatalf("没有工具时不应发送 tools: %+v", body)
+	}
+	if _, ok := body["tool_choice"]; ok {
+		t.Fatalf("没有工具时不应发送 tool_choice: %+v", body)
 	}
 }
