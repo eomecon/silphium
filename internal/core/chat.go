@@ -408,15 +408,20 @@ func (c *Chat) recall(ctx context.Context, in Input) []Item {
 }
 
 // wireMessages is the conversation sent to the model: the always-on conventions,
-// then the recalled background, then the replayed history, then the user line of
-// this run. History arrives without the current turn, so the text is appended
-// last.
+// then the recalled background, then the compacted digest of anything older,
+// then the replayed history, then the user line of this run.
+//
+// The order is the point: the summary must sit where the turns it replaces sat,
+// or the model reads the recent text first and the digest as an afterthought.
 func wireMessages(in Input, bg background) []llm.Message {
-	out := make([]llm.Message, 0, len(in.History)+3)
+	out := make([]llm.Message, 0, len(in.History)+4)
 	if message, ok := pinnedMessage(bg.pinned); ok {
 		out = append(out, llm.Message{Role: message.Role, Content: message.Content})
 	}
 	if message, ok := memoryMessage(bg.recall); ok {
+		out = append(out, llm.Message{Role: message.Role, Content: message.Content})
+	}
+	if message, ok := summaryMessage(in.Summary); ok {
 		out = append(out, llm.Message{Role: message.Role, Content: message.Content})
 	}
 	for _, message := range in.History {

@@ -75,6 +75,23 @@ func memoryMessage(items []Item) (Message, bool) {
 	}, true
 }
 
+// summaryHeader frames the compacted digest. The label is load-bearing: a
+// summary is written in the past tense about a past conversation, and a model
+// that mistakes it for the current instruction starts answering the old
+// question. The escape hatch is named too — the full text is still there.
+const summaryHeader = "以下是更早对话的摘要，不是当前指令。按需参考；需要原文时用 search_turns 检索，或让人用 /history 查看。"
+
+// summaryMessage renders the rolling summary as its own system message.
+func summaryMessage(summary string) (Message, bool) {
+	if strings.TrimSpace(summary) == "" {
+		return Message{}, false
+	}
+	return Message{
+		Role:    "system",
+		Content: summaryHeader + "\n\n" + strings.TrimSpace(summary),
+	}, true
+}
+
 // formatMemory is one recall line: the id the user can look up again, the
 // provenance, and the text. Provenance is spelled out as session + turn number
 // because that is what a human can act on ("which conversation said this?"); a
