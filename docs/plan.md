@@ -181,7 +181,9 @@ M1 对话已完成：`internal/llm` 是 OpenAI 兼容的流式客户端（只取
 
 M2 记忆已完成：`internal/memory` 是 `core.Memory` 的 SurrealDB 实现（Propose 按 dedupe 幂等、同 scope+type 相近候选只留一条；Adopt 把相近的已入册条目置 stale 并写 superseded_by；Recall 用 zh analyzer 分词后 OR 检索、只返回 adopted、带来源 turn/会话/轮次），`internal/extract` 用小模型（默认 deepseek-v4.1-flash）抽候选、严格 JSON、解析失败重试一次、失败静默，`core.Chat` 把召回结果作为一条标注"不是当前指令"的 system 消息放在历史与当前输入之前。CLI 提供 /memo、/adopt n、/drop n、/mem、/mem --search。验收：约定一句话后 /memo 出现候选、/adopt 后 /mem 可查、新会话回答引用记忆 id 与会话/轮次、中文关键词检索命中、同句说两遍只出一条候选。
 
-M3 第一步已完成（tool calling 打通，未接 heron）：`internal/llm` 支持 `tools`（name + description + JSON Schema parameters）与 `tool_choice`（默认 auto），流式 `tool_calls` 按 index 累积、在 `[DONE]` 前一次性交付，消息可表达 assistant 的 tool_calls 与 role=tool 的结果；`core.Chat` 加工具轮（默认最多 6 轮，超限 `tool_rounds_exceeded`），新增 `tool.call` / `tool.result` 事件，工具失败作为结果回灌、不终止整轮。真网关验收：`get_time` 工具被真实调用、参数为合法 JSON、结果回灌到下一轮、回答引用返回值；普通对话与记忆召回行为不变。剩余：`internal/tools` 的 `exec_task`、heron 接入、`run_event` 落库与终端确认。
+M3 第一步已完成（tool calling 打通，未接 heron）：`internal/llm` 支持 `tools`（name + description + JSON Schema parameters）与 `tool_choice`（默认 auto），流式 `tool_calls` 按 index 累积、在 `[DONE]` 前一次性交付，消息可表达 assistant 的 tool_calls 与 role=tool 的结果；`core.Chat` 加工具轮（默认最多 6 轮，超限 `tool_rounds_exceeded`），新增 `tool.call` / `tool.result` 事件，工具失败作为结果回灌、不终止整轮。真网关验收：`get_time` 工具被真实调用、参数为合法 JSON、结果回灌到下一轮、回答引用返回值；普通对话与记忆召回行为不变。
+
+M3 第二步已完成（接 heron，M3 结束）：`internal/tools` 是工具注册表，`exec_task` 是唯一工具（参数 `{instruction, workdir?, max_steps?}`，workdir 必须在 `SILPHIUM_EXEC_ROOT` 内，默认当前目录）；`Runner` 接口包 heron.Run，测试用假 Runner 替换；`schema/0003` 建 `task_run` 表、`run_event.type` 加 `tool.call`/`tool.result`；`store` 加 `CreateTaskRun`/`FinishTaskRun`/`AppendRunEvent`/`RunEvents`；CLI 加 `--yes` 跳过确认，默认 `confirm` 模式逐条询问，拒绝时把理由作为工具结果回灌（不终止整轮）；执行过程在终端成块显示（命令高亮、输出截断 20 行），工具结果回灌截断 4000 字符。真网关验收：临时 git 仓库里让模型改 README，确认两次、拒绝一次后换方案、README 真的被改；`task_run` 有终态，`run_event` 按 seq 完整；记忆抽取不受影响。
 
 判断点：M2 跑完如果这个库对你没用，加编排也救不了它。
 

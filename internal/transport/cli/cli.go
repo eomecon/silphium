@@ -83,6 +83,12 @@ type App struct {
 	Model    string
 	Endpoint string
 
+	// DBRunner is the database-backed runner for exec_task. It is nil when
+	// tools are not wired (echo mode).
+	DBRunner interface {
+		SetContext(sessionID, turnID string)
+	}
+
 	// lastCandidates is the list /memo printed, so /adopt <n> means the row the
 	// user just read.
 	lastCandidates []core.Item
@@ -296,6 +302,10 @@ func (a *App) turn(ctx context.Context, sessionID, text string) error {
 		SessionID: sessionID,
 		Text:      text,
 		History:   messages(history),
+	}
+	// Update the DBRunner context so task_run references this turn.
+	if a.DBRunner != nil {
+		a.DBRunner.SetContext(sessionID, userTurn.ID)
 	}
 	events, err := a.Core.Run(ctx, in)
 	if err != nil {

@@ -13,7 +13,7 @@ import (
 // requiredTables are the tables schema/0001_init.surql must have created.
 var requiredTables = []string{
 	"session", "turn", "attach", "run_event", "memory", "doc",
-	"derived_from", "cites", "about",
+	"derived_from", "cites", "about", "task_run",
 }
 
 // requiredAnalyzers are the analyzers fulltext indexes depend on.
@@ -27,6 +27,7 @@ var requiredIndexes = map[string][]string{
 	"run_event": {"run_event_run_seq"},
 	"memory":    {"memory_dedupe", "memory_content_ft"},
 	"doc":       {"doc_title_ft", "doc_body_ft"},
+	"task_run":  {"task_run_session", "task_run_turn"},
 }
 
 // requiredFields maps a table to fields doctor expects on it. Fields added by a
