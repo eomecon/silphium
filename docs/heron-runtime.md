@@ -43,7 +43,7 @@ runtime（外壳）：task intake → lease → 事件日志 → workspace 生�
 
 已经做对的四点直接可用：`Confirm` 回调当审批门、`Client` 接口换 provider、`Mode` 的 fail-fast 语义、`flow` 的中断状态可映射成 dispatch 终态。
 
-## 五、接入方案（下一步，暂不改造 heron）
+## 五、接入（M3 已完成，未改造 heron）
 
 目标：在对话里就能派发执行，不做独立子命令。用户在 chat 里说"把这个仓库的 README 补一句构建说明"，模型自己决定调用执行工具，过程与结果都在对话里。
 
@@ -52,18 +52,36 @@ runtime（外壳）：task intake → lease → 事件日志 → workspace 生�
 - 单条命令（`exec(cmd)`）等于把 silphium 自己变成 agent loop，heron 的轨迹、限额、审批、跑分全部用不上。
 - 子任务（`task(instruction, workdir)`）复用 `heron.Run` 的整套执行能力，silphium 的 core 只负责对话与派发。
 
-要做的事：
+做了什么（接口与里程碑在 plan.md，这里只记执行层细节）：
 
-1. `internal/llm` 支持 tool calling：请求带 `tools`，响应解析 `tool_calls`（当前只解 `delta.content`），并能回传 `role=tool` 的消息。这是整件事的前提，没有它就没有"派发"。
-2. `internal/core` 的对话循环加工具轮：模型返回 tool_calls → 执行 → 结果作为 tool 消息回灌 → 继续，直到模型不再调用工具。设最大工具轮数，防止打转。
-3. 新增 `internal/tools`（新包）：
-   - `exec_task` 工具，参数 `{instruction, workdir?, max_steps?}`，内部调 `heron.Run`。
-   - `OnEvent` 写进 `run_event`（字段见 plan.md 第四节）。`type` 只用 `tool.call` / `tool.result`，heron 的 `Event.Kind` 放进 `payload.kind`：assistant → `tool.call`（带命令文本），tool → `tool.result`（带输出），exit → `tool.result`（带 heron 的退出状态），system / user / done 不落。终端上以执行块展示：命令、输出、退出状态。
-   - 工具结果只回灌一段有界摘要（退出状态、执行器的说明、最后一条命令的输出），不把整段轨迹塞进上下文。只回 `Result.Output` 不够：heron 的 submission 只是完成标记之后的文本，常常为空，模型会把空结果当成"什么都没发生"。执行本身归属于 `task_run`（plan.md 第四节），工具调用结束写终态。
-4. 审批：`Mode` 用 `confirm`，`Confirm` 回调接到 CLI 的 y/n 提示；拒绝时**不 abort 任务**，而是把"用户拒绝 + 理由"作为工具结果回灌，让模型自己改方案。这条和 heron 现有的 abort 语义不同，需要工具层处理。
-5. 依赖：`go.mod` 加 `github.com/eomecon/heron`，本地 `replace` 到 `../heron`，等 heron 发 tag 再换版本。
+1. `internal/llm` 支持 tool calling：请求带 `tools`，流式 `tool_calls` 按 index 累积，能回传 `role=tool` 的消息。
+2. `internal/core` 的对话循环加工具轮：模型返回 tool_calls → 执行 → 结果作为 tool 消息回灌 → 继续，最多 6 轮。
+3. `internal/tools`：
+   - `exec_task` 工具，参数 `{instruction, workdir?, max_steps?}`，内部调 `heron.Run`。workdir 必须在 `SILPHIUM_EXEC_ROOT` 内，默认当前目录。
+   - `OnEvent` 写进 `run_event`（字段见 plan.md 第四节）。`type` 只用 `tool.call` / `tool.result`，heron 的 `Event.Kind` 放进 `payload.kind`：assistant → `tool.call`（带命令文本），tool → `tool.result`（带输出），exit → `tool.result`（带 heron 的退出状态），system / user / done 不落。
+   - 工具结果只回灌一段有界摘要（退出状态、执行器的说明、最后一条命令的输出，各截断 2000 字符），不把整段轨迹塞进上下文。
+4. 审批：`Mode` 用 `confirm`，`Confirm` 回调接到 CLI 的 y/n 提示；拒绝时**不 abort 任务**，而是把"用户拒绝 + 理由"作为工具结果回灌，让模型自己改方案。heron 的 abort 语义由工具层转成 `ConfirmRejected` 再转成工具结果。`--yes` 走 yolo。
+5. 依赖：`go.mod` 加 `github.com/eomecon/heron v0.0.1`，本地 `replace` 到 `../heron`，等 heron 发新 tag 再换版本。
 
-接入层的验收（里程碑验收在 plan.md M3，不在此重复）：拒绝一次后模型换方案而不是整轮作废；`run_event` 里能看到每一步的 kind 与输出；`exec_task` 失败时工具结果是可读的失败原因而不是栈。
+验收结果（`scripts/test-m3-e2e.sh` 非交互，证据写 `var/e2e/`）：临时 git 仓库里让模型改 README，确认两次、拒绝一次落在写命令上，模型改用 python3 完成，README 只多一行；拒绝留下一个 aborted 的 `task_run`；`run_event` 每个 run 的 seq 从 1 连续。
+
+### 接入时踩的坑
+
+首次真网关验收实际没通过（`exec_task` 每次都失败），五处都是离线测试用假 Runner 盖不住的：
+
+| 坑 | 现象 | 修法 |
+| --- | --- | --- |
+| heron 要求 Token 非空 | `SILPHIUM_API_KEY` 未设时 heron 拒绝启动 | 空 token 用占位常量；本地网关忽略 Authorization |
+| `DEFINE FIELD IF NOT EXISTS` 对已存在字段静默跳过 | 0003 想放开 `run_event.type` 的 ASSERT，没生效 | 0004 用 `OVERWRITE` 重写；`doctor` 目前查不出这种过期 |
+| payload 以 `[]byte` 写入 | SurrealDB 拒收 | 转成 object 再写 |
+| 管道输入下确认框读不到输入 | 确认框和对话循环各开一个输入源 | 共用同一个 reader |
+| 任务成功时 `Result.Output` 为空 | 模型把空结果当"什么都没发生"，反复试探到轮数用尽 | 回灌有界摘要而不是只回 `Output` |
+
+### 接入后暴露的问题
+
+- **确认次数**：改一行 README 要确认 23 次（模型每条命令都问）。按命令确认不可用，审批粒度见第七节。
+- **没有沙箱**：heron 的 `Local` 环境直接跑在宿主机，命令不受限、继承环境变量，默认工作目录是启动目录。`SILPHIUM_EXEC_ROOT` 只约束 `workdir` 参数，不约束命令本身（`cd` 到别处照样跑）。
+- 事件与终态写失败仍静默；`run_event` 没有逐条命令的退出码；模型不知道可用 workdir 有哪些。
 
 
 ## 六、以后才做的 heron 改造（不着急）
@@ -76,5 +94,5 @@ runtime（外壳）：task intake → lease → 事件日志 → workspace 生�
 
 ## 七、待定
 
-- 审批粒度：每条命令确认太烦，按"每次派发的第一个危险命令"确认还是按任务级授权一次，等真用过再定。
-- 一次 `exec_task` 算不算一条记忆来源？按 plan.md 第六节，只有对话轮次进记忆；执行记录要不要也抽取，等 M2 跑一段再定。
+- 审批粒度：现在是每条命令确认，实测改一行 README 要确认 23 次，不可用。候选是"按任务授权一次"或"只对写操作确认"。倾向前者：派发时用户已经看过 instruction，逐条确认只是把同一个决定问 20 遍。
+- 一次 `exec_task` 算不算一条记忆来源？按 plan.md 第六节，只有对话轮次进记忆；执行记录要不要也抽取，等真用过一段再定。
