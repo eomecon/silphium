@@ -189,6 +189,8 @@ M2 记忆已完成：`internal/memory` 是 `core.Memory` 的 SurrealDB 实现（
 2. Go 没有嵌入式引擎，必须跑 `surreal start` 进程。对策：Makefile 或 compose 管起来，`silphium doctor` 检查连通性。不要用 CGO 嵌 Rust。
 3. `segment(chinese)` 的分词质量未知（中文词典约 22MB，镜像增大 150MB 左右）。对策：动手第一件事用 `search::analyze()` 拿二十条真实句子实测，先测再定 analyzer，不要先写索引。
 4. 上下文膨胀。不要把全部 turn 拼进 prompt，三十轮就爆。一开始就定"最近 N 轮 + 检索注入"。
+5. 抽取质量没有评估集。已知现象：详略两种措辞不合并、助手自己推断出的内容也会被抽成候选、每轮都抽一次没有预筛。缓解手段目前只有 `/drop`；要做的是攒一批真实对话当基准，否则"记忆变好"无法证明，只能感觉。
+6. SurrealDB 的 `content @@ "整句"` 是 AND 语义，整句问题几乎必然零命中。检索必须先 `search::analyze('zh', …)` 分词再逐词 OR，这条已经踩过一次。
 
 ## 九、目录与文档
 
