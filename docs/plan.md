@@ -118,7 +118,7 @@ DEFINE ANALYZER en TOKENIZERS blank, class FILTERS lowercase, snowball(english);
 
 因为一个字段只能挂一个 analyzer，中英混排的正文统一走 `zh`（它的 tokenizer 里带 `blank`、`class`，英文本来能切；丢掉的只有词干化）。等真的出现英文语料占比高的场景，再加独立的英文列或分表，不要现在为它设计。
 
-schema 采用编号迁移：`schema/0001_init.surql` 起，只追加不改历史，已应用记录写进 `migration` 表；要改字段发新编号或用 `OVERWRITE`。
+schema 采用编号迁移：`schema/0001_init.surql` 起，只追加不改历史，已应用记录写进 `migration` 表。改已有字段必须用 `OVERWRITE`：`DEFINE FIELD IF NOT EXISTS` 对已存在的字段静默跳过，0003 想放开 `run_event.type` 的 ASSERT 就是这样没生效的。
 
 三条不可变规则：
 
@@ -128,7 +128,7 @@ schema 采用编号迁移：`schema/0001_init.surql` 起，只追加不改历史
 
 `run_event` 现在看着多余，但它是以后接远端 runtime 时唯一要搬出去的东西：事件流已经是可远传的形状，现在写等于免费。`run` 指向 `task_run`，对话 run 与执行 run 共用这张表，用 `run` 区分。
 
-`task_run` 是 M3 才写入的表，现在定下来是因为 `run_event.run` 需要一个归属对象；先建空表不影响 v1。
+`task_run` 是执行 run 的归属表，M3 起写入。
 
 ## 五、一次 run 的生命周期
 
@@ -183,7 +183,7 @@ M2 记忆已完成：`internal/memory` 是 `core.Memory` 的 SurrealDB 实现（
 
 M3 第一步已完成（tool calling 打通，未接 heron）：`internal/llm` 支持 `tools`（name + description + JSON Schema parameters）与 `tool_choice`（默认 auto），流式 `tool_calls` 按 index 累积、在 `[DONE]` 前一次性交付，消息可表达 assistant 的 tool_calls 与 role=tool 的结果；`core.Chat` 加工具轮（默认最多 6 轮，超限 `tool_rounds_exceeded`），新增 `tool.call` / `tool.result` 事件，工具失败作为结果回灌、不终止整轮。真网关验收：`get_time` 工具被真实调用、参数为合法 JSON、结果回灌到下一轮、回答引用返回值；普通对话与记忆召回行为不变。
 
-M3 第二步已完成（接 heron，M3 结束）：`internal/tools` 是工具注册表，`exec_task` 是唯一工具（参数 `{instruction, workdir?, max_steps?}`，workdir 必须在 `SILPHIUM_EXEC_ROOT` 内，默认当前目录）；`Runner` 接口包 heron.Run，测试用假 Runner 替换；`schema/0003` 建 `task_run` 表、`run_event.type` 加 `tool.call`/`tool.result`；`store` 加 `CreateTaskRun`/`FinishTaskRun`/`AppendRunEvent`/`RunEvents`；CLI 加 `--yes` 跳过确认，默认 `confirm` 模式逐条询问，拒绝时把理由作为工具结果回灌（不终止整轮）；执行过程在终端成块显示（命令高亮、输出截断 20 行）。首次真网关验收实际没通过（`exec_task` 每次都失败），修了四处才成立：`SILPHIUM_API_KEY` 未设时 heron 拒绝启动（现用占位 token）；`run_event.type` 的 ASSERT 没被 0003 放开、payload 以字节写入被拒（现由 0004 与 store 修复）；管道输入下确认框读不到输入（现与对话循环共用一个输入源）；任务成功时回灌给模型的结果为空，模型会反复试探直到工具轮数用尽（现回灌退出状态、执行器的说明、最后一条命令的输出，各截断 2000 字符）。重跑结果：确认两次、拒绝一次（落在写命令上）后模型改用 python3 完成修改，README 被改，`task_run` 一个 aborted 一个 done，`run_event` 两个 run 的 seq 都从 1 连续；普通对话与记忆召回不变。脚本 `scripts/test-m3-e2e.sh` 非交互，证据写 `var/e2e/`。
+M3 第二步已完成（接 heron，M3 结束）：`internal/tools` 是工具注册表，`exec_task` 是唯一工具；`Runner` 接口包 heron.Run，测试用假 Runner 替换；`schema/0003` 建 `task_run` 表，`schema/0004` 重写 `run_event.type` 的 ASSERT；`store` 加 `CreateTaskRun`/`FinishTaskRun`/`AppendRunEvent`/`RunEvents`；CLI 加 `--yes` 跳过确认，默认 `confirm` 模式逐条询问，拒绝时把理由作为工具结果回灌。首次真网关验收没通过（`exec_task` 每次都失败），修了五处才成立，细节在 [heron-runtime.md 第五节](heron-runtime.md#五接入m3-已完成未改造-heron)。重跑通过：README 只多一行，拒绝留下一个 aborted 的 `task_run`，`run_event` seq 连续；普通对话与记忆召回不变。
 
 判断点：M2 跑完如果这个库对你没用，加编排也救不了它。
 
@@ -195,6 +195,7 @@ M3 第二步已完成（接 heron，M3 结束）：`internal/tools` 是工具注
 4. 上下文膨胀。不要把全部 turn 拼进 prompt，三十轮就爆。一开始就定"最近 N 轮 + 检索注入"。
 5. 抽取质量没有评估集。已知现象：详略两种措辞不合并、助手自己推断出的内容也会被抽成候选、每轮都抽一次没有预筛。缓解手段目前只有 `/drop`；要做的是攒一批真实对话当基准，否则"记忆变好"无法证明，只能感觉。
 6. SurrealDB 的 `content @@ "整句"` 是 AND 语义，整句问题几乎必然零命中。检索必须先 `search::analyze('zh', …)` 分词再逐词 OR，这条已经踩过一次。
+7. `exec_task` 没有沙箱：heron 的 `Local` 环境直接跑在宿主机，`SILPHIUM_EXEC_ROOT` 只约束 `workdir` 参数。在接 docker 环境之前，只能自己用它、只派发信得过的任务。细节见 [heron-runtime.md](heron-runtime.md#接入后暴露的问题)。
 
 ## 九、目录与文档
 
