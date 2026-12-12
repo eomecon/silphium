@@ -5,6 +5,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -406,6 +407,28 @@ func (a *App) collect(ctx context.Context, events <-chan core.Event, reply *stri
 			case core.EventTextDelta:
 				reply.WriteString(ev.Text)
 				fmt.Fprint(a.Out, ev.Text)
+			case core.EventToolCall:
+				// Tools other than exec_task (recall_memory today) are otherwise
+				// invisible: the model reads their result and answers, so the
+				// terminal shows nothing about what it looked up. One dim line
+				// per call keeps that auditable without narrating the output.
+				var call struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				}
+				if json.Unmarshal(ev.Payload, &call) == nil && call.Name != "" && call.Name != "exec_task" {
+					fmt.Fprintf(a.Out, "\n\033[2m[工具 %s %s]\033[0m\n", call.Name, call.Arguments)
+				}
+			case core.EventToolResult:
+				var result struct {
+					Name string `json:"name"`
+					OK   bool   `json:"ok"`
+				}
+				if json.Unmarshal(ev.Payload, &result) == nil && result.Name != "" && result.Name != "exec_task" {
+					if !result.OK {
+						fmt.Fprint(a.Out, "\033[2m[工具返回失败]\033[0m\n")
+					}
+				}
 			case core.EventError:
 				failed = true
 				code, message = ev.Code, ev.Message
