@@ -1,0 +1,113 @@
+# TUI 设计（M7）
+
+调研对象：本机装着的 5 个 agent（Claude Code 2.1.341、Codex 0.177.1、Gemini CLI、opencode dev、omp 19.4.11），外加同为 Go 的 Crush。结论与证据都来自二进制里的框架指纹、仓库源码和注释，不是文档转述。
+
+## 一、结论
+
+**主界面走 inline（写进终端 scrollback），只有浏览类界面用 alt-screen 覆盖层。**
+
+理由：聊天是追加式的，终端自己的 scrollback 已经是一个免费、可搜索、可复制、随窗口缩放的成熟滚动容器。一旦进 alt-screen，就要自己实现滚动、虚拟化、帧缓存、鼠标选择——Crush 为此写了 1.6 MB Go 源码（`internal/ui`），Codex 的 `codex-rs/tui` 顶层就有 4.1 MB。
+
+而 inline 模式下，silphium 的既有优势正好都用得上：`/history` 与 `search_turns` 是取回原文的正规通道，滚动回看只是顺手的一条。
+
+## 二、五种做法的实测
+
+| | 语言 / 框架 | 二进制 | 界面模式 | 证据 |
+|---|---|---|---|---|
+| Claude Code | Bun + Ink（React） | 313 MB | **inline**：已完成消息走 Ink `<Static>` 落进 scrollback，只有输入区与流式尾重绘 | 二进制里 254 处 `Static`；alt-screen 转义 `?1049h/l` 仅 2 对，只用于覆盖层 |
+| Gemini CLI | Node + Ink | 100 MB | **inline**，同上 | bundle 里 12473 处 `ink`、514 处 `Static`、147 处 `stdout.write` |
+| Codex | Rust + ratatui + crossterm | 287 MB | **inline**，但自己往 scrollback 里插行 | `insert_history.rs` 头注释：*"Codex uses the terminal scrollback itself for finalized chat history, so inserting a history cell is an escape-sequence operation rather than a normal ratatui render."* |
+| opencode | OpenTUI + SolidJS | 227 MB | **alt-screen 全屏**，路由 + 弹层 | `packages/tui` 0.9 MB TS；`@opentui/core`、`@opentui/keymap`、`solid-js`；`routes/{home,session}`、20+ 个 `dialog-*` |
+| omp | Bun + SolidJS 自绘 | 299 MB | 自绘全屏 | `@oh-my-pi/*`、`solid-js/store`、`bun:ffi` |
+| Crush | Go + bubbletea v2 + ultraviolet | — | **alt-screen 全屏** | `internal/ui/model/ui.go:4686` `v.AltScreen = true` |
+
+规模对照（同一件事，两条路的代价）：
+
+| | 界面源码 | 关键文件 |
+|---|---|---|
+| Codex | 4.1 MB（`codex-rs/tui` 顶层） | `app.rs` 1840 行、`tui.rs` 1983 行、`bottom_pane/mod.rs` 4706 行、`chatwidget.rs` 2281 行 |
+| Crush | 1.6 MB（`internal/ui`） | 单一 `UI` model + `chat/`、`dialog/`、`list/`、`styles/` |
+| opencode | 0.9 MB（`packages/tui/src`） | `app.tsx` 55 KB、`component/`、`routes/session/` |
+
+三种做法里真正值得抄的不是框架，是四条结构：
+
+1. **Codex 的 bottom pane 栈**：输入框在最下面，弹层（补全、确认、选择）从栈顶接管输入，Ctrl-C 先给栈顶消化，没人要才算中断。silphium 的派发确认、斜杠命令补全、`/mem` 列表都需要这个。
+2. **Crush 的单一 model + 命令式子组件**：只有 `UI` 是 `tea.Model`，`Chat`、`List`、`Attachments` 都不是——主 model 直接调 `SetMessages()`、`ScrollBy()`。理由写在它自己的 `internal/ui/AGENTS.md`：嵌套 Elm 循环会让消息路由和焦点判断变成一团。同一条还禁了三件事：`Update` 里不许做 IO、`Cmd` 里不许改状态、`View` 里不许做重活。
+3. **Codex 的 commit tick**：流式文本不逐字重绘，按队列压力分批把"已稳定的行"结算成 history cell 再一次性插入（`streaming/commit_tick.rs`、`chunking.rs`）。逐 token 重绘在大回答上会明显掉帧。
+4. **opencode 的 mount budget**：transcript 按"渲染条目数"算预算而不是行数（`routes/session/mount-budget.ts`）——折叠的组按 1 条计，展开才按子项算。这是全屏模式必须付的账，inline 模式省掉了。
+
+## 三、silphium 的做法
+
+### 3.1 渲染
+
+- 主界面 **inline**：`tea` 程序不设 `AltScreen`。一轮结束时把整轮（用户行 + 助手全文 + 工具行）用 `tea.Println` 一次性写进 scrollback；滚动、复制、搜索、窗口缩放全部交给终端。
+- 活区（只有这几行重绘）：流式尾巴、输入框、状态行（模型、token 估算、压缩状态）。
+- **alt-screen 只给三个界面**：`/history` 分页浏览、`/mem` 列表、`/compact` 报告。退出覆盖层回到主界面，scrollback 不受影响。
+- 颜色、边框用 lipgloss，不做整屏背景——inline 模式下刷背景色会和终端已有内容打架。
+
+### 3.2 模块
+
+```
+internal/transport/tui/
+  app.go        单一 tea.Model：状态、布局、消息路由（照 Crush 的做法，不嵌套）
+  stream.go     把 core 事件流翻译成 tea.Msg，并按 commit tick 节流
+  view_chat.go  已完成轮的渲染（只渲染一次，渲染结果缓存）
+  view_live.go  流式尾巴 + 输入框 + 状态行
+  overlay.go    alt-screen 覆盖层的栈（history / mem / compact）
+  approval.go   派发确认：tea.Msg 往返，不阻塞 Update
+  keys.go       快捷键表（一处定义，帮助面板与测试共读）
+```
+
+`cli` 包保留，`chat` 仍走它；TUI 是 `silphium tui`，两个入口共用一个 `core`。M7 的验收本来就是"换界面时 core 一行不改"，`core.Chat` 现在只吐 `<-chan core.Event`，这一点已经成立。
+
+### 3.3 事件接线
+
+`core` 已有的事件够用，不需要动 core：
+
+| core.Event | TUI 处理 |
+|---|---|
+| `run.start` | 状态行进"思考中"，清空流式缓冲 |
+| `text.delta` | 追加到缓冲；**不立即重绘**，由 30–60 ms 的 tick 统一刷新 |
+| `tool.call` | 活区插一行 `⟳ recall_memory …`（结束前显示旋转） |
+| `tool.result` | 该行改成结果摘要，折叠成一行 |
+| `memory.pinned_skipped` | 状态行标一个 `记忆: 超预算 N 条`，`/mem` 覆盖层里看明细 |
+| `run.end` | 把整轮 `tea.Println` 进 scrollback，清空活区 |
+| `error` | 活区显示错误行 + 可达性提示，不进 scrollback 的正文流 |
+
+### 3.4 审批不阻塞
+
+现在 CLI 的 `approve` 是同步读一行（`internal/transport/cli/tools.go:28`）。TUI 里必须改成往返：
+
+```go
+// approve 在 tools.Registry 眼里仍是一个同步函数，内部发消息给 Program 并等答复。
+func (a *App) approve(ctx context.Context, ap tools.Approval) (tools.Decision, error) {
+    reply := make(chan tools.Decision, 1)
+    a.program.Send(approvalRequest{approval: ap, reply: reply})  // 从任意 goroutine 投递是安全的
+    select {
+    case d := <-reply:  return d, nil
+    case <-ctx.Done():  return tools.Decision{Reason: "已取消"}, nil
+    }
+}
+```
+
+要点：`approve` 跑在 core 的 goroutine 上，**不能在 `Update` 里等它**；`Update` 只负责把请求压进 bottom pane 栈，用户按键后往 `reply` 写一次。`--yes` 时 `approve` 为 nil，这条路径不触发。
+
+### 3.5 明确不做
+
+- 不做鼠标选择/拖选复制（终端自己有）
+- 不做 transcript 虚拟化（inline 模式下 scrollback 已经托管了历史）
+- 不做分屏、侧栏、文件树（那是 IDE 的活）
+- 不引入 ultraviolet/自绘 ScreenBuffer（Crush 的混合渲染是为了全屏布局，inline 用不上）
+
+## 四、里程碑
+
+- **M7a**（可用）：inline 主界面、流式 + 工具行、审批往返、状态行、`/exit`。验收：`go test` 用假 core 喂事件序列断言 render 输出；pty 探针跑一轮真实对话，检查最终 scrollback 里每一轮只出现一次、流式没有撕裂。
+- **M7b**（顺手）：`/history`、`/mem`、`/compact` 三个覆盖层；斜杠命令补全；快捷键帮助。
+- **M7c**（可选）：主题、token 用量条、`/mem tidy` 的并排对比视图。
+
+## 五、风险
+
+1. **deltas 太碎导致闪烁**：必须 tick 节流；否则中文流式每字一次全屏重绘。测法：一次 2000 字回答，记录重绘次数（目标 < 40 次）。
+2. **滚动中插入内容**：用户正往上翻时来了一轮新消息，`tea.Println` 会把视口顶走。缓解：检测滚动位置，用户不在底部时不自动插入，状态行提示"有新消息"。
+3. **窄终端**：中文宽度按 `runewidth` 算，不要用 `len()`；表格类输出在 < 60 列时退化成竖排。
+4. **inline 与 alt-screen 切换的键盘模式**：进覆盖层要 push 一组键盘模式，退出 pop（Codex 在 `tui/alternate_screen.rs` 里专门处理这个，注释就是讲踩过的坑）。M7b 做覆盖层时照做。
