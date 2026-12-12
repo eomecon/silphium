@@ -4,7 +4,7 @@
 
 Go + SurrealDB。先做单 agent，编排与远端 runtime 后置。
 
-## 一、v1 范围
+## 一、范围
 
 做：
 
@@ -14,19 +14,20 @@ Go + SurrealDB。先做单 agent，编排与远端 runtime 后置。
 - 每轮结束抽取记忆候选，人工确认后入册
 - 检索召回并注入上下文，每条召回可回溯到原始对话
 - 粘贴/拖入的长文本与文件作为知识来源
+- 聊天派发执行：模型在对话里调用 `exec_task`，由外部执行器跑一个子任务（M3，见 [heron-runtime.md](heron-runtime.md)）
 
-不做（v1 明确排除）：
+不做：
 
-- 工具调用（shell、文件读写、网络执行）
-- web 界面（本版不做）
+- 除 `exec_task` 之外的任何工具（文件读写、网络、任意 shell 都走这一个入口）
+- 工具生态与插件
+- web 界面
 - 多用户、权限体系
 - 编排（多角色、流程、交接）
 - 远端 runtime
 - IDE 集成
 - 向量检索
-- 插件生态
 
-工具与编排不是放弃，是在接口和数据结构里预留位置，见第三、五节。
+编排与远端 runtime 不是放弃，是在接口和数据结构里预留位置，见第三、四节。
 
 ## 二、名字
 
@@ -46,7 +47,8 @@ type Memory interface {
     Adopt(ctx context.Context, id string) error               // 人工确认才 adopted
 }
 
-// v1 是空实现（零工具）。保留这一层是为了以后加工具时 core 不用改。
+// v1 零工具；M3 起只有一个 exec_task，它的执行细节在 heron-runtime.md，
+// 不在这里重复。core 只认这层接口，不认识 heron。
 type Tools interface {
     List() []Tool
     Execute(ctx context.Context, name string, args json.RawMessage) (string, error)
@@ -79,7 +81,7 @@ type Event struct {
 
 错误不用 `error` 类型：`run_event.payload` 要原样写进库，`error` 序列化后什么都不剩。所以错误一律是 `code + message` 两个字符串。`canceled`、`internal` 是 core 自己定义的 code，接模型后还会有上游报错的 code。
 
-core 在 v1 里的循环只有三段：组装上下文（最近 N 轮 + 召回记忆 + 本轮附件）→ 流式生成 → 抽取候选。没有工具循环。
+core 的循环分两段演进：v1 是"组装上下文（最近 N 轮 + 召回记忆 + 本轮附件）→ 流式生成 → 抽取候选"，没有工具轮；M3 在中间插入工具轮（模型返回 `tool_calls` → 执行 → 结果回灌 → 继续），最大轮数有上限。两段共用同一套事件与落库规则，工具轮不改变终止态语义。
 
 ## 四、数据模型
 
@@ -89,6 +91,7 @@ core 在 v1 里的循环只有三段：组装上下文（最近 N 轮 + 召回�
 | `turn` | session, seq, role, content, model, usage, interrupted | 只追加 |
 | `attach` | turn, name, mime, size, path, sha256 | 只追加 |
 | `run_event` | run, seq, type, payload | 只追加 |
+| `task_run` | session, turn, instruction, workdir, status, steps, cost, env, started_at, finished_at | 终态后不再改 |
 | `memory` | scope, type, content, status, source_turn, dedupe, superseded_by | 可 supersede，不物理删除 |
 | `doc` | title, body, scope, version | 版本化 |
 | `project` | name, path, description | 可改名 |
@@ -123,7 +126,9 @@ schema 采用编号迁移：`schema/0001_init.surql` 起，只追加不改历史
 2. `memory` 不删除，只 supersede（新条目生效，旧条目 `status=stale` 并指向新条目）。
 3. 每条 `memory` 必须能回到它的 `source_turn`，否则不入册。
 
-`run_event` 现在看着多余，但它是以后接远端 runtime 时唯一要搬出去的东西：事件流已经是可远传的形状，现在写等于免费。
+`run_event` 现在看着多余，但它是以后接远端 runtime 时唯一要搬出去的东西：事件流已经是可远传的形状，现在写等于免费。`run` 指向 `task_run`，对话 run 与执行 run 共用这张表，用 `run` 区分。
+
+`task_run` 是 M3 才写入的表，现在定下来是因为 `run_event.run` 需要一个归属对象；先建空表不影响 v1。
 
 ## 五、一次 run 的生命周期
 
@@ -131,13 +136,13 @@ schema 采用编号迁移：`schema/0001_init.surql` 起，只追加不改历史
 queued → running → done | failed | aborted
 ```
 
-事件：`run.start`、`text.delta`、`memory.proposed`、`run.end`、`error`。
+事件：`run.start`、`text.delta`、`memory.proposed`、`run.end`、`error`。M3 增加 `tool.call`、`tool.result` 两个类型，仍共用同一张 `run_event` 与同一套终止态规则。
 
 终止态只有一种正常结束：真的收到 `run.end` 且状态是 `done`。流提前关闭、ctx 取消、进程被杀都算没正常结束，按 `failed` / `aborted` 处理。core 在取消路径上要用一个短超时补发 `run.end(aborted)`，带上 `code` 和 `message`，否则 transport 只能看到一个空荡荡的 channel 关闭。
 
 落库时序与终止态解耦：本轮只要产生过内容，就一定追加 assistant turn——正常结束是 `interrupted=false`，其余是 `interrupted=true`。中断的那条留在库里可查，但组装上下文时跳过，半截回答不能当完整回答用。用户已经看到的内容不落库，库里的历史和屏幕就会互相矛盾，下一轮模型拿到的是错上下文。
 
-v1 没有审批状态。加工具之后会插入 `awaiting_approval`，那时它必须是落库状态而不是阻塞的 goroutine，这样进程被杀也能接着等。
+v1 没有审批状态。M3 加 `exec_task` 时的审批不走独立状态机：`confirm` 档下每条命令在终端确认，拒绝不 abort 整个任务，而是把"用户拒绝 + 理由"作为工具结果回灌给模型，让它改方案（这是与 heron `Confirm` 现有 abort 语义唯一的差异，见 heron-runtime.md 第五节）。
 
 ## 六、记忆准入
 
@@ -156,7 +161,7 @@ v1 没有审批状态。加工具之后会插入 `awaiting_approval`，那时它
 2. 相近条目走 supersede，不新增。历史保留可查，但召回只返回生效条目。
 3. 每次召回都带原始 turn 的链接。无法回溯的记忆等于噪音。
 
-v1 没有工具，知识几乎全部来自"你贴给它的东西"，所以 `attach` 不是附属功能，是主要入口之一。
+M3 之前没有工具，知识几乎全部来自"你贴给它的东西"，所以 `attach` 不是附属功能，是主要入口之一。M3 之后 `exec_task` 的执行记录成为第二类来源，是否也抽取记忆见 heron-runtime.md 第七节。
 
 ## 七、里程碑
 
@@ -165,9 +170,10 @@ v1 没有工具，知识几乎全部来自"你贴给它的东西"，所以 `atta
 | M0 骨架 | `surreal start`、`schema/0001_init.surql` 幂等执行、`silphium chat` echo | 重启进程后 turn 还在 |
 | M1 对话 | 模型接入（OpenAI 兼容 base_url）、流式输出、会话恢复、最近 N 轮 + 附件组装 | 50 轮后仍能答出"第一句话是什么" |
 | M2 记忆 | 抽取、确认、召回注入、回溯出处 | 新开会话，它引用一条几天前的记忆并能给出出处 |
-| M3 TUI | 终端界面（bubbletea），复用同一 core | 换界面时 core 一行不改 |
+| M3 执行 | `internal/llm` 支持 tool_calls、core 加工具轮、`exec_task` 接 heron、事件写 `run_event`、终端确认 | 对话里让它改一个文件：命令逐条可见、拒绝一次后它换方案、`run_event` 有完整记录 |
+| M4 TUI | 终端界面（bubbletea），复用同一 core | 换界面时 core 一行不改 |
 
-工具、编排、runtime 在 M3 之后另立计划。
+编排与远端 runtime 在 M4 之后另立计划。执行层的现状、缺口与接入细节在 [heron-runtime.md](heron-runtime.md)，本文只定顺序与验收。
 
 M0 已完成并验收（afc57ea）：doctor 连上 4.0.2、schema 幂等、chat 两句后 `--resume` 读到 4 个 turn、重启进程数据仍在、`go list -deps ./internal/core` 不含 store/transport。评审出的两个 P0（assistant 落库时序、缺 `run.end` 被当成功）与 seq 冲突重试已修：中断的半截回复带 `turn.interrupted` 落库、不进上下文，schema 由 `schema/0002_turn_interrupted.surql` 补字段。
 
@@ -184,21 +190,32 @@ M2 记忆已完成：`internal/memory` 是 `core.Memory` 的 SurrealDB 实现（
 3. `segment(chinese)` 的分词质量未知（中文词典约 22MB，镜像增大 150MB 左右）。对策：动手第一件事用 `search::analyze()` 拿二十条真实句子实测，先测再定 analyzer，不要先写索引。
 4. 上下文膨胀。不要把全部 turn 拼进 prompt，三十轮就爆。一开始就定"最近 N 轮 + 检索注入"。
 
-## 九、目录
+## 九、目录与文档
+
+代码：
 
 ```
 cmd/silphium/        # 单二进制：serve / chat / doctor
 internal/core/       # agent 循环，Input → Event
-internal/tools/      # v1 空注册表
+internal/tools/      # 工具注册表（M3 新增，只有 exec_task）
 internal/memory/     # Memory 接口 + SurrealDB 实现
+internal/extract/    # 从一轮对话抽候选记忆（小模型）
+internal/llm/        # OpenAI 兼容客户端（流式；M3 加 tool_calls）
 internal/store/      # 客户端薄封装 + 迁移执行
 internal/transport/  # cli/, tui/（web 不做）
-schema/0001_init.surql
-docs/                # 本文件、decisions/
+schema/              # 0001 起编号迁移，只追加
 ```
+
+文档（一个主题只写在一处，其他文件链接过去）：
+
+| 文件 | 负责 | 不写 |
+| --- | --- | --- |
+| `docs/plan.md`（本文件） | 范围、分层接口、数据模型、生命周期、记忆准入、里程碑、验收、已决项 | 执行器的实现细节 |
+| `docs/heron-runtime.md` | heron 的现状与缺口、聊天派发的接入细节、heron 自身改造清单 | 表结构、里程碑、接口签名 |
 
 ## 十、已决
 
 - 2026-12-11 名字定为 `silphium`。
-- 2026-12-11 v1 不接工具，只对话。
-- 2026-12-11 界面 CLI 先行，用来验证 core；本版不做 web；之后做 TUI。
+- 2026-12-11 界面 CLI 先行，用来验证 core；不做 web；之后做 TUI。
+- 2026-12-12 M2 之前不接工具；M3 起只有一个 `exec_task`，走聊天派发，不设 `silphium run` 子命令。
+- 2026-12-12 执行器用 heron，只做接入，不改造 heron。
