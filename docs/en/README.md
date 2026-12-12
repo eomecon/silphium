@@ -22,7 +22,7 @@ A single-user personal agent running on your machine: chat in the terminal, ever
 ### Prebuilt binaries (Linux / macOS)
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/eomecon/silphium/main/scripts/install.sh | sh
+curl -fsSL https://eomecon.com/silphium/install.sh | sh
 ```
 
 The script picks the platform from `uname`, verifies SHA-256 against the release's
@@ -33,9 +33,9 @@ GitHub and Gitee hold the same code; the GitCode repository is a mirror.
 Choose a source or a version:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/eomecon/silphium/main/scripts/install.sh | sh -s -- --repo gitee
-curl -fsSL https://raw.githubusercontent.com/eomecon/silphium/main/scripts/install.sh | sh -s -- --repo gitcode
-curl -fsSL https://raw.githubusercontent.com/eomecon/silphium/main/scripts/install.sh | sh -s -- v0.1.0
+curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- --repo gitee
+curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- --repo gitcode
+curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- v0.1.0
 ```
 
 Environment variables: `SILPHIUM_INSTALL_DIR`, `SILPHIUM_VERSION`, `SILPHIUM_REPO`.

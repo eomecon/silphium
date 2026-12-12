@@ -12,7 +12,8 @@
 # 1, because a release published without notes is worse than no release at all.
 #
 # Environment:
-#   GITHUB_REPOSITORY  owner/repo used in the install URL (default: eomecon/silphium)
+#   GITHUB_REPOSITORY  unused for links; the install URL is eomecon.com, which
+#                      serves public/silphium/install.sh from the website repo.
 set -eu
 
 die() {
@@ -54,11 +55,10 @@ awk '
 	END { for (i = 1; i <= last; i++) print line[i] }
 ' "$tmp"
 
-repo=${GITHUB_REPOSITORY:-eomecon/silphium}
 printf '\n## 制品\n\n'
 printf "安装（脚本按 \`uname\` 选平台，校验 SHA-256 后装到 \`/usr/local/bin\`，不可写时退回 \`\$HOME/.local/bin\`）：\n\n"
 printf '```sh\n'
-printf 'curl -fsSL https://raw.githubusercontent.com/%s/main/scripts/install.sh | sh -s -- v%s\n' "$repo" "$version"
+printf 'curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- v%s\n' "$version"
 printf '```\n'
 
 if [ -f "$dist/checksums.txt" ]; then

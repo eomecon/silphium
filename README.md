@@ -22,7 +22,7 @@
 ### 预编译二进制（Linux / macOS）
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/eomecon/silphium/main/scripts/install.sh | sh
+curl -fsSL https://eomecon.com/silphium/install.sh | sh
 ```
 
 脚本按 `uname` 选平台，下载同目录的 `checksums.txt` 校验 SHA-256，装到 `/usr/local/bin`
@@ -32,9 +32,9 @@ curl -fsSL https://raw.githubusercontent.com/eomecon/silphium/main/scripts/insta
 指定下载源或版本：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/eomecon/silphium/main/scripts/install.sh | sh -s -- --repo gitee
-curl -fsSL https://raw.githubusercontent.com/eomecon/silphium/main/scripts/install.sh | sh -s -- --repo gitcode
-curl -fsSL https://raw.githubusercontent.com/eomecon/silphium/main/scripts/install.sh | sh -s -- v0.1.0
+curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- --repo gitee
+curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- --repo gitcode
+curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- v0.1.0
 ```
 
 环境变量：`SILPHIUM_INSTALL_DIR`、`SILPHIUM_VERSION`、`SILPHIUM_REPO`。`SILPHIUM_BASE_URL`
