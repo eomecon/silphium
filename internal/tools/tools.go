@@ -129,6 +129,8 @@ func formatResult(r Result) string {
 }
 
 // Registry is the tool list the core sees. It holds one tool: exec_task.
+// Registry is the tool registry. It owns exec_task and recall_memory, and
+// dispatches calls to the right one.
 type Registry struct {
 	runner Runner
 	// execRoot is the allowed root for workdir. Empty means the process's
@@ -141,6 +143,8 @@ type Registry struct {
 	onReject func(ctx context.Context, task Task, steps int, reason string) error
 	// onEvent observes every step. nil disables events.
 	onEvent func(Event)
+	// memory is the memory layer for recall_memory. nil disables the tool.
+	memory Memory
 }
 
 // RegistryConfig configures a Registry.
@@ -154,6 +158,8 @@ type RegistryConfig struct {
 	// dispatch the model never made.
 	OnReject func(ctx context.Context, task Task, steps int, reason string) error
 	OnEvent  func(Event)
+	// Memory is the memory layer for recall_memory. nil disables the tool.
+	Memory Memory
 }
 
 // NewRegistry builds a Registry. runner must not be nil.
@@ -171,12 +177,13 @@ func NewRegistry(cfg RegistryConfig) *Registry {
 		approve:  cfg.Approve,
 		onReject: cfg.OnReject,
 		onEvent:  cfg.OnEvent,
+		memory:   cfg.Memory,
 	}
 }
 
 // List implements core.Tools.
 func (r *Registry) List() []core.Tool {
-	return []core.Tool{{
+	tools := []core.Tool{{
 		Name:        "exec_task",
 		Description: "执行一个子任务：给一段指令，让执行器在指定目录里跑命令直到完成。用于改文件、跑测试、部署等需要多步操作的任务。",
 		Schema: `{
@@ -190,13 +197,36 @@ func (r *Registry) List() []core.Tool {
 		}`,
 		Capability: "exec",
 	}}
+	if r.memory != nil {
+		recall := NewRecallMemory(r.memory)
+		tools = append(tools, core.Tool{
+			Name:        recall.Name(),
+			Description: recall.Description(),
+			Schema:      string(recall.Parameters()),
+			Capability:  recall.Capability(),
+		})
+	}
+	return tools
 }
 
 // Execute implements core.Tools.
 func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessage) (string, error) {
-	if name != "exec_task" {
+	switch name {
+	case "exec_task":
+		return r.executeTask(ctx, args)
+	case "recall_memory":
+		if r.memory == nil {
+			return "", fmt.Errorf("recall_memory 未启用")
+		}
+		recall := NewRecallMemory(r.memory)
+		return recall.Execute(ctx, args)
+	default:
 		return "", fmt.Errorf("未知工具 %q", name)
 	}
+}
+
+// executeTask runs exec_task.
+func (r *Registry) executeTask(ctx context.Context, args json.RawMessage) (string, error) {
 	var params struct {
 		Instruction string `json:"instruction"`
 		Workdir     string `json:"workdir"`

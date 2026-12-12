@@ -223,6 +223,7 @@ func runChat(args []string) error {
 			ExecRoot: envOr("SILPHIUM_EXEC_ROOT", ""),
 			Approve:  approve,
 			OnReject: dbRunner.Reject,
+			Memory:   memories,
 		})
 		chatCore.Tools = registry
 

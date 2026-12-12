@@ -59,6 +59,13 @@ type Memories interface {
 	Propose(ctx context.Context, c core.Candidate) (string, error)
 	Adopt(ctx context.Context, id string) error
 	Drop(ctx context.Context, id string) error
+	Get(ctx context.Context, id string) (core.Item, error)
+	Edit(ctx context.Context, id, newContent string) (string, error)
+	Merge(ctx context.Context, ids []string, mergedContent string) (string, error)
+	Forget(ctx context.Context, id string) error
+	Restore(ctx context.Context, id string) error
+	Pin(ctx context.Context, id string) error
+	Unpin(ctx context.Context, id string) error
 }
 
 // Extractor proposes memory candidates for one finished exchange.

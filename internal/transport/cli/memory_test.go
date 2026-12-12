@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -50,6 +51,39 @@ func (m *fakeMemories) Adopt(_ context.Context, id string) error {
 
 func (m *fakeMemories) Drop(_ context.Context, id string) error {
 	m.droppedIDs = append(m.droppedIDs, id)
+	return nil
+}
+
+func (m *fakeMemories) Get(_ context.Context, id string) (core.Item, error) {
+	for _, item := range m.adopted {
+		if item.ID == id {
+			return item, nil
+		}
+	}
+	return core.Item{}, fmt.Errorf("not found: %s", id)
+}
+
+func (m *fakeMemories) Edit(_ context.Context, id, newContent string) (string, error) {
+	return "memory:edited", nil
+}
+
+func (m *fakeMemories) Merge(_ context.Context, ids []string, mergedContent string) (string, error) {
+	return "memory:merged", nil
+}
+
+func (m *fakeMemories) Forget(_ context.Context, id string) error {
+	return nil
+}
+
+func (m *fakeMemories) Restore(_ context.Context, id string) error {
+	return nil
+}
+
+func (m *fakeMemories) Pin(_ context.Context, id string) error {
+	return nil
+}
+
+func (m *fakeMemories) Unpin(_ context.Context, id string) error {
 	return nil
 }
 
