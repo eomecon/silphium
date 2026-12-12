@@ -109,6 +109,7 @@ After each complete turn, a small model extracts memory candidates in the backgr
 /mem stale-suggest          # entries unused for 30 days
 /mem tidy                   # near-duplicate clusters (report only)
 /mem tidy --apply           # actually merge; one candidate per cluster, old rows go stale
+/history [n]                # show the last n turns (default 10), marking ranges covered by summaries
 ```
 
 Only `adopted` memories are injected as background into the next turn, annotated with source session and turn; candidates never enter context. `pinned` entries are in every prompt, and when they overflow the budget the skipped ones are listed one by one, never silently dropped.
@@ -139,9 +140,8 @@ The model can call `exec_task` in conversation, heron runs a subtask. At dispatc
 
 ## Status
 
-M0–M6a are done: skeleton, model integration, memory extraction and CRUD, the always-on
-channel, tidy/merge, and context compaction. M6b is in progress: a `search_turns` tool so the
-model can fetch back compacted originals, and extraction of candidates right before a compaction.
+M0–M6b are done: skeleton, model integration, memory extraction and CRUD, the always-on
+channel, tidy/merge, context compaction, the `search_turns` tool, and pre-compaction extraction.
 
 When the model errors or Ctrl-C interrupts, the half-finished reply already on screen is stored as interrupted (`turn.interrupted`):
 kept in the database for inspection but does not enter the next turn's context, not treated as a complete answer.

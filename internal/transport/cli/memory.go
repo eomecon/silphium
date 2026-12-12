@@ -18,7 +18,8 @@ const extractTimeout = 90 * time.Second
 
 // memoryUsage is printed in the banner so the commands are discoverable.
 const memoryUsage = "记忆: /memo 看候选，/adopt <n> 入册，/drop <n> 作废，/mem 看已入册，" +
-	"/mem --search <词> 检索，/mem stale-suggest 看长期没用过的，/mem tidy 合并近义条目"
+	"/mem --search <词> 检索，/mem stale-suggest 看长期没用过的，/mem tidy 合并近义条目\n" +
+	"历史: /history [n] 看最近 n 轮原文（默认 10），标注哪些区间已被摘要覆盖"
 
 // tidyUsage explains the two modes. Tidy retires rows, so the destructive form
 // is opt-in and the default only reports.
@@ -53,6 +54,8 @@ func (a *App) command(ctx context.Context, line string) {
 		a.confirmCandidate(ctx, fields, false)
 	case "/compact":
 		a.forceCompact(ctx, focusFromLine(line))
+	case "/history":
+		a.showHistory(ctx, fields)
 	case "/mem":
 		if len(fields) < 2 {
 			a.showAdopted(ctx)
@@ -536,5 +539,57 @@ func (a *App) pinMemory(ctx context.Context, id string, pin bool) {
 		fmt.Fprintf(a.Out, "已 pin %s（每轮都会注入）。\n", id)
 	} else {
 		fmt.Fprintf(a.Out, "已 unpin %s。\n", id)
+	}
+}
+
+// showHistory lists the last n turns of the current session, marking which
+// ranges are covered by summaries. Default is 10 turns.
+func (a *App) showHistory(ctx context.Context, fields []string) {
+	if a.sessionID == "" {
+		fmt.Fprintln(a.Out, "没有进行中的会话，先 chat 再 /history。")
+		return
+	}
+
+	n := 10
+	if len(fields) > 1 {
+		parsed, err := strconv.Atoi(fields[1])
+		if err != nil || parsed <= 0 {
+			fmt.Fprintln(a.Out, "用法: /history [n]，n 必须是正整数。")
+			return
+		}
+		n = parsed
+	}
+
+	turns, err := a.Store.ContextTurns(ctx, a.sessionID, n)
+	if err != nil {
+		fmt.Fprintf(a.Out, "读取历史失败: %v\n", err)
+		return
+	}
+	if len(turns) == 0 {
+		fmt.Fprintln(a.Out, "这个会话还没有任何轮次。")
+		return
+	}
+
+	// Get the latest summary to mark covered ranges.
+	var summaryToSeq int
+	if a.Compactor != nil {
+		summary, found, err := a.Compactor.Latest(ctx, a.sessionID)
+		if err == nil && found {
+			summaryToSeq = summary.ToSeq
+		}
+	}
+
+	fmt.Fprintf(a.Out, "最近 %d 轮（会话 %s）：\n", len(turns), a.sessionID)
+	for _, turn := range turns {
+		role := roleLabel(turn.Role)
+		content := ellipsis(turn.Content, 80)
+		marker := ""
+		if turn.Seq <= summaryToSeq {
+			marker = " [已摘要]"
+		}
+		fmt.Fprintf(a.Out, "  %d  %s  %s%s\n", turn.Seq, role, content, marker)
+	}
+	if summaryToSeq > 0 {
+		fmt.Fprintf(a.Out, "\nseq ≤ %d 的轮次已被压缩进摘要，原文仍可用 search_turns 检索。\n", summaryToSeq)
 	}
 }

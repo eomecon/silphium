@@ -108,6 +108,7 @@ SILPHIUM_EXEC_ROOT=/path/to/project          # exec_task 能操作的目录范�
 /mem stale-suggest         # 列出 30 天没被用过的
 /mem tidy                  # 列出可合并的近义簇（只看不改）
 /mem tidy --apply          # 真合并：每簇改写一条候选，旧条目置 stale
+/history [n]               # 看最近 n 轮原文（默认 10），标注哪些区间已被摘要覆盖
 ```
 
 只有 `adopted` 的记忆会作为背景注入下一轮对话，并标注来源会话与轮次；候选永远不进上下文。
@@ -135,8 +136,7 @@ SILPHIUM_EXEC_ROOT=/path/to/project          # exec_task 能操作的目录范�
 
 ## 当前状态
 
-M0–M6a 已完成：骨架、模型接入、记忆抽取与增删改查、常驻通道、整理合并、上下文压缩。
-M6b 在做：让模型自己用 `search_turns` 取回被压缩掉的原文，以及压缩前先沉淀一轮记忆候选。
+M0–M6b 已完成：骨架、模型接入、记忆抽取与增删改查、常驻通道、整理合并、上下文压缩、`search_turns` 工具与压缩前记忆沉淀。
 
 中断（模型报错、Ctrl-C）时屏幕上已经出现的半截回复会存成中断态（`turn.interrupted`）：
 留在库里可查，但不进入下一轮上下文，不会被当成完整回答。Ctrl-C 会以 130 退出，并提示用 `--resume` 续会话。
