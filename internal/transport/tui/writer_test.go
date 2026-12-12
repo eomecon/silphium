@@ -56,6 +56,7 @@ func TestWriterMergesDeltas(t *testing.T) {
 	elapsed := time.Since(start)
 
 	msgs := rec.take(t)
+	t.Logf("2000 次写入（200µs 间隔，总耗时 %s）→ %d 条 streamFlushMsg", elapsed, len(msgs))
 	if len(msgs) > 40 {
 		t.Fatalf("%d 次写入产生了 %d 条 streamFlushMsg，超过 40 条上限（耗时 %s）", deltas, len(msgs), elapsed)
 	}
