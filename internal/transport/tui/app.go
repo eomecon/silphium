@@ -1,0 +1,372 @@
+// Package tui is the interactive terminal transport: one inline Bubble Tea
+// program, rendered under the terminal's own scrollback.
+//
+// It is a second transport over the same core and the same wiring as `silphium
+// chat` (internal/transport/cli): the session, the compaction, the memory
+// extraction and the tool registry all arrive through cli.App. Nothing in
+// internal/core is modified for the TUI to exist.
+package tui
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/eomecon/silphium/internal/transport/cli"
+
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/textarea"
+	tea "charm.land/bubbletea/v2"
+)
+
+// quitWindow is how long "press Ctrl+C again to quit" stays armed.
+const quitWindow = 3 * time.Second
+
+// Options is what the caller knows before the program starts.
+type Options struct {
+	// App is the shared wiring. Its Out must be Writer.
+	App *cli.App
+	// Writer is the io.Writer handed to App.Out, kept here so the model can
+	// switch it between live area and scrollback.
+	Writer *Writer
+	// Model and Budget feed the status row. Budget 0 hides the token estimate.
+	Model  string
+	Budget int
+	// Session is the session the TUI talks in.
+	Session string
+}
+
+// runFinishedMsg settles one turn. It is the only place a turn is committed to
+// scrollback, which is what keeps a turn to exactly one print.
+type runFinishedMsg struct {
+	user string
+	err  error
+}
+
+// commandFinishedMsg settles one slash command.
+type commandFinishedMsg struct{}
+
+// Model is the single tea.Model of the program. There is deliberately no nested
+// Elm loop: the live area, the history block and the approval prompt are
+// functions over Model state, the way Crush does it, because nested loops turn
+// message routing and focus handling into a knot.
+type Model struct {
+	app       *cli.App
+	w         *Writer
+	sessionID string
+	model     string
+	budget    int
+
+	input textarea.Model
+	width int
+
+	// status is what the live status row shows.
+	status status
+
+	// running is true from the moment a turn is submitted until it settles.
+	running bool
+	// cancel cancels the running turn; nil when idle.
+	cancel func()
+	// runUser is the line this turn was started with.
+	runUser string
+	// runText is everything the run has printed so far, in order.
+	runText strings.Builder
+
+	// commandRunning guards the slash-command path: its output goes to
+	// scrollback, so a turn may not start while it runs.
+	commandRunning bool
+	// cmdText buffers command output until whole lines are available.
+	cmdText strings.Builder
+
+	// quitArmed is set by the first idle Ctrl+C.
+	quitArmed time.Time
+
+	// pending is the stack of dispatch confirmations waiting for an answer.
+	pending []*pendingApproval
+	// reason is what the user has typed as a refusal reason.
+	reason strings.Builder
+
+	// send is the program's Send, used by the approver from the core's
+	// goroutine. Guarded because it is read off the Update goroutine.
+	mu   sync.Mutex
+	send func(tea.Msg)
+
+	// print puts a block into scrollback. It is a field so tests can count
+	// prints without a terminal; the default is tea.Println.
+	print func(args ...any) tea.Cmd
+}
+
+// New builds the program model.
+func New(opts Options) *Model {
+	in := textarea.New()
+	in.Prompt = "你> "
+	in.Placeholder = "输入内容，Enter 发送，Ctrl+J 换行"
+	in.ShowLineNumbers = false
+	in.CharLimit = 0
+	// Enter sends, so the textarea may not also use it for newlines.
+	in.KeyMap.InsertNewline = key.NewBinding(key.WithKeys(newlineKeys...), key.WithHelp("ctrl+j", "换行"))
+	m := &Model{
+		app:       opts.App,
+		w:         opts.Writer,
+		sessionID: opts.Session,
+		model:     opts.Model,
+		budget:    opts.Budget,
+		input:     in,
+		width:     80,
+		status:    statusIdle,
+		print:     tea.Println,
+	}
+	m.resize(80)
+	return m
+}
+
+// Init focuses the input box and starts the cursor blink.
+func (m *Model) Init() tea.Cmd { return m.input.Focus() }
+
+// Update routes every message. Only this method touches state; all IO rides on
+// commands, which is why a slow model call never blocks a keystroke.
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.resize(msg.Width)
+		return m, nil
+
+	case streamFlushMsg:
+		m.appendStream(msg.text)
+		return m, nil
+
+	case printFlushMsg:
+		m.cmdText.WriteString(msg.text)
+		return m, m.printWholeLines("")
+
+	case runFinishedMsg:
+		return m, m.settle(msg)
+
+	case commandFinishedMsg:
+		cmd := m.printWholeLines("final")
+		m.commandRunning = false
+		m.status = statusIdle
+		if m.w != nil {
+			m.w.Scrollback(false)
+		}
+		return m, cmd
+
+	case ApprovalRequest:
+		// Queue and redraw only. Waiting for the answer here would block the
+		// very goroutine that has to deliver it.
+		m.pushApproval(msg)
+		return m, nil
+
+	case tea.KeyPressMsg:
+		// A pending dispatch owns the keys: y, n, or a typed reason then Enter.
+		if m.handleApprovalKey(msg) {
+			return m, nil
+		}
+		switch msg.String() {
+		case keyInterrupt:
+			return m, m.interrupt()
+		case keyQuit:
+			return m, m.quit()
+		case keySend:
+			return m, m.submit()
+		}
+	}
+
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(msg)
+	return m, cmd
+}
+
+// View is the live area only: the terminal keeps what was already printed, so a
+// frame never clears the screen. AltScreen is never set.
+func (m *Model) View() tea.View {
+	v := tea.NewView(m.liveView())
+	// The textarea draws its own virtual cursor, so this is nil in practice;
+	// when it is not, it has to be moved below the live area's head.
+	if cur := m.input.Cursor(); cur != nil {
+		cur.Y += m.linesAboveInput()
+		v.Cursor = cur
+	}
+	return v
+}
+
+// resize widens the input box to the terminal.
+func (m *Model) resize(width int) {
+	if width <= 0 {
+		return
+	}
+	m.width = width
+	m.input.SetWidth(width)
+}
+
+// SetHeader fills the status row facts that exist only after the model wiring
+// is built: which model answers, and the token budget in force.
+func (m *Model) SetHeader(model string, budget int) {
+	m.model, m.budget = model, budget
+}
+
+// appendStream records one flushed chunk and moves the status word with it.
+func (m *Model) appendStream(text string) {
+	if text == "" {
+		return
+	}
+	m.runText.WriteString(text)
+	if m.status == statusApproval {
+		return // a pending confirmation outranks what the run is doing
+	}
+	if isToolLine(text) {
+		m.status = statusTool
+		return
+	}
+	if hasVisibleText(text) {
+		m.status = statusThinking
+	}
+}
+
+// submit sends the input box: a slash command, /exit, or a turn.
+func (m *Model) submit() tea.Cmd {
+	text := strings.TrimSpace(m.input.Value())
+	if text == "" {
+		return nil
+	}
+	if m.commandRunning || m.running {
+		// One thing at a time: the writer has a single destination, and a
+		// second run would interleave two answers in one live area.
+		return nil
+	}
+	m.input.Reset()
+
+	switch {
+	case text == "/exit" || text == "/quit":
+		return m.quit()
+	case strings.HasPrefix(text, "/"):
+		return m.runCommand(text)
+	default:
+		return m.runTurn(text)
+	}
+}
+
+// runTurn starts one exchange through cli.App.Turn.
+//
+// The work happens in the command goroutine, so Update stays free to take keys,
+// including the Ctrl+C that cancels this very turn. Flush runs before the
+// settling message so the last bytes of the answer reach the live area first.
+func (m *Model) runTurn(text string) tea.Cmd {
+	app, w, session := m.app, m.w, m.sessionID
+	ctx, cancel := context.WithCancel(context.Background())
+	m.running = true
+	m.cancel = cancel
+	m.runUser = text
+	m.runText.Reset()
+	m.status = statusThinking
+	if w != nil {
+		w.Scrollback(false)
+	}
+	return func() tea.Msg {
+		err := app.Turn(ctx, session, text)
+		if w != nil {
+			w.Flush()
+		}
+		cancel()
+		return runFinishedMsg{user: text, err: err}
+	}
+}
+
+// settle commits a finished turn to scrollback, once.
+func (m *Model) settle(msg runFinishedMsg) tea.Cmd {
+	m.running = false
+	m.cancel = nil
+	m.status = statusIdle
+
+	block := historyBlock{user: msg.user, body: m.runText.String()}
+	if msg.err != nil {
+		block.err = msg.err.Error()
+	}
+	m.runText.Reset()
+	if m.w != nil {
+		m.w.Flush()
+	}
+	if !block.visible() {
+		return nil
+	}
+	return m.print(block.render())
+}
+
+// runCommand runs one slash command. Its output is printed line by line above
+// the live area, so it reads like the rest of the scrollback.
+func (m *Model) runCommand(line string) tea.Cmd {
+	app, w := m.app, m.w
+	m.commandRunning = true
+	m.cmdText.Reset()
+	if strings.HasPrefix(line, "/compact") {
+		m.status = statusCompacting
+	} else {
+		m.status = statusThinking
+	}
+	if w != nil {
+		w.Scrollback(true)
+	}
+	return func() tea.Msg {
+		app.Command(context.Background(), line)
+		if w != nil {
+			w.Flush()
+		}
+		return commandFinishedMsg{}
+	}
+}
+
+// printWholeLines prints the complete lines buffered from command output and
+// keeps the unfinished remainder, so a chunk boundary never splits a line.
+func (m *Model) printWholeLines(mode string) tea.Cmd {
+	buffered := m.cmdText.String()
+	if buffered == "" {
+		return nil
+	}
+	var lines []string
+	if mode == "final" {
+		lines = strings.Split(strings.TrimRight(buffered, "\n"), "\n")
+		m.cmdText.Reset()
+	} else {
+		last := strings.LastIndex(buffered, "\n")
+		if last < 0 {
+			return nil // nothing complete yet
+		}
+		lines = strings.Split(buffered[:last], "\n")
+		m.cmdText.Reset()
+		m.cmdText.WriteString(buffered[last+1:])
+	}
+	cmds := make([]tea.Cmd, 0, len(lines))
+	for _, line := range lines {
+		cmds = append(cmds, m.print(line))
+	}
+	return tea.Batch(cmds...)
+}
+
+// interrupt is Ctrl+C. While a turn runs it cancels that run and leaves the
+// program alive (the half reply is stored as interrupted, exactly like the CLI).
+// When idle it arms the quit hint; a second press within quitWindow quits.
+func (m *Model) interrupt() tea.Cmd {
+	if m.running {
+		if m.cancel != nil {
+			m.cancel()
+		}
+		return nil
+	}
+	if m.quitArmed.IsZero() || time.Since(m.quitArmed) > quitWindow {
+		m.quitArmed = time.Now()
+		return nil
+	}
+	return m.quit()
+}
+
+// quit leaves, telling the user about anything still in the input box: an
+// unsent message that vanishes without a word reads as if it had been sent.
+func (m *Model) quit() tea.Cmd {
+	cmds := make([]tea.Cmd, 0, 2)
+	if strings.TrimSpace(m.input.Value()) != "" {
+		cmds = append(cmds, m.print(dimStyle.Render("输入框里的内容已丢弃，未发送。")))
+	}
+	cmds = append(cmds, tea.Quit)
+	return tea.Sequence(cmds...)
+}

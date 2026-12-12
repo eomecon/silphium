@@ -21,6 +21,9 @@ import (
 	"github.com/eomecon/silphium/internal/store"
 	"github.com/eomecon/silphium/internal/tools"
 	"github.com/eomecon/silphium/internal/transport/cli"
+	"github.com/eomecon/silphium/internal/transport/tui"
+
+	tea "charm.land/bubbletea/v2"
 )
 
 // version is stamped at release time with
@@ -52,6 +55,8 @@ func run(args []string) error {
 		return runDoctor(args[1:])
 	case "chat":
 		return runChat(args[1:])
+	case "tui":
+		return runTUI(args[1:])
 	case "version", "-v", "--version":
 		fmt.Println(version)
 		return nil
@@ -69,7 +74,15 @@ func usage() {
 
   silphium doctor   检查数据库连通性与 schema 是否已应用
   silphium chat     交互式对话
+  silphium tui      交互式对话（inline 终端界面，与 chat 共用同一套会话与记忆）
   silphium version  打印版本
+
+tui 参数:
+  --resume   续最近一个会话
+  --new      开新会话（默认）
+  --yes      跳过派发确认，exec_task 直接执行
+  --max-turns   回放到上下文的最近轮数，默认 20
+  （数据库参数同下）
 
 chat 参数:
   --resume   续最近一个会话
@@ -212,80 +225,185 @@ func runChat(args []string) error {
 		echo.Delay = *echoDelay
 		app.Core = echo
 	} else {
-		cfg, err := llm.FromEnv()
-		if err != nil {
-			return err
-		}
-		client := llm.NewOpenAI(cfg)
-		chatCore := core.NewChat(client)
-		chatCore.Memory = memories
-
-		// Wire the tool registry. exec_task is the only tool in v1.
 		// The user approves one dispatch unless --yes is set; the runner
 		// itself always executes the whole task without asking.
 		var approve func(context.Context, tools.Approval) (tools.Decision, error)
 		if !*yes {
 			approve = app.DispatchPrompt()
 		}
-		runner := tools.NewHeronRunner(cfg.BaseURL, cfg.APIKey, cfg.Model)
-		// Wrap with DatabaseRunner to write task_run + run_event.
-		// The sessionID and turnID are set per-turn in the CLI loop.
-		dbRunner := tools.NewDatabaseRunner(runner, s, "", "", cli.ToolEventPrinter(app.Out))
-		registry := tools.NewRegistry(tools.RegistryConfig{
-			Runner:   dbRunner,
-			ExecRoot: envOr("SILPHIUM_EXEC_ROOT", ""),
-			Approve:  approve,
-			OnReject: dbRunner.Reject,
-			Memory:   memories,
-			// search_turns reads the raw turns; the store is the history and
-			// the current session is resolved lazily as the loop advances.
-			Turns:   s,
-			Session: app.SessionID,
-		})
-		chatCore.Tools = registry
-
-		app.Core = chatCore
-		// One small model instance serves all three memory jobs: per-turn
-		// extraction, /mem tidy rewrites, and exec_task conclusions.
-		extractor := extract.New(client, envOr(extractEnvModel, extract.DefaultModel))
-		app.Extractor = extractor
-		app.Merger = extractor
-
-		// Context compaction. The summarizer is the same small model, the
-		// retry is the model that just answered, and the last-resort window is
-		// whatever --max-turns says.
-		budget, err := contextBudgetFromEnv()
-		if err != nil {
+		if _, err := wireModel(app, s, memories, approve, *maxTurns); err != nil {
 			return err
 		}
-		compactor := &compact.Compactor{
-			Store:         cli.SummaryStore(s),
-			Summarizer:    compact.NewWriter(client, envOr(extractEnvModel, extract.DefaultModel)),
-			Model:         envOr(extractEnvModel, extract.DefaultModel),
-			MainModel:     cfg.Model,
-			Budget:        budget,
-			FallbackTurns: *maxTurns,
-			Extractor:     extractor,
-			OnPreCompress: preCompressSink(memories),
-		}
-		if os.Getenv("SILPHIUM_COMPACT_DEBUG") != "" {
-			compactor.Logf = func(format string, args ...any) {
-				fmt.Fprintf(os.Stderr, format+"\n", args...)
-			}
-		}
-		app.Compactor = compactor
-		// Only for the banner and for the hint printed when the gateway is down.
-		app.Model, app.Endpoint = cfg.Model, cfg.BaseURL
-		// Store the dbRunner so we can update sessionID/turnID per turn.
-		app.DBRunner = dbRunner
-
-		// A finished exec_task is distilled into one memory candidate, off the
-		// tool's critical path: the conclusion costs a model call, and the tool
-		// result must not wait for it.
-		dbRunner.OnTaskDone = conclusionSink(extractor, memories)
 	}
 
 	return app.Chat(ctx, cli.ChatOptions{Resume: *resume, New: *fresh})
+}
+
+// runTUI starts the inline terminal UI. It is the same session, the same core
+// and the same wiring as chat; only the interface differs, which is why the
+// model wiring is built by the shared wireModel.
+func runTUI(args []string) error {
+	fs := newFlagSet("tui")
+	db := registerDBFlags(fs)
+	resume := fs.Bool("resume", false, "续最近一个会话")
+	fresh := fs.Bool("new", false, "开一个新会话（默认行为）")
+	yes := fs.Bool("yes", false, "跳过派发确认，直接执行任务")
+
+	maxTurnsDefault, err := maxTurnsFromEnv()
+	if err != nil {
+		return err
+	}
+	maxTurns := fs.Int("max-turns", maxTurnsDefault, "回放到上下文的最近轮数（默认 20，也可用 SILPHIUM_MAX_TURNS）")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *maxTurns <= 0 {
+		return errors.New("--max-turns 必须是正整数")
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	s, err := store.Open(ctx, db.config())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = s.Close(ctx) }()
+
+	status, err := s.SchemaStatus(ctx)
+	if err != nil {
+		return err
+	}
+	if !status.Ready() {
+		return cli.ErrSchemaMissing
+	}
+
+	memories := memory.New(s)
+
+	// The writer stands in for the terminal: cli.App writes to it, and it
+	// merges deltas into messages for the program.
+	w := tui.NewWriter()
+	app := &cli.App{Store: s, In: os.Stdin, Out: w, MaxTurns: *maxTurns, Memories: memories}
+	session, resumed, err := app.OpenSession(ctx, cli.ChatOptions{Resume: *resume, New: *fresh})
+	if err != nil {
+		return err
+	}
+
+	model := tui.New(tui.Options{App: app, Writer: w, Session: session.ID})
+	var approve func(context.Context, tools.Approval) (tools.Decision, error)
+	if !*yes {
+		approve = model.Approver()
+	}
+	cfg, err := wireModel(app, s, memories, approve, *maxTurns)
+	if err != nil {
+		return err
+	}
+	model.SetHeader(cfg.Model, app.Compactor.TokenBudget())
+
+	// The banner goes straight to stdout: the program has not drawn yet, so
+	// this is exactly where the first line of scrollback belongs.
+	if resumed {
+		fmt.Fprintf(os.Stdout, "续会话 %s，已存 %d 轮\n", session.ID, turnCount(ctx, s, session.ID))
+	} else {
+		fmt.Fprintf(os.Stdout, "新会话 %s\n", session.ID)
+	}
+	fmt.Fprintf(os.Stdout, "模型 %s @ %s · Enter 发送 · Ctrl+J 换行 · Ctrl+C 中断/退出 · /exit 退出\n\n", cfg.Model, cfg.BaseURL)
+
+	// No AltScreen: this is what keeps finished turns in the terminal's own
+	// scrollback instead of a screen the program has to paint and scroll.
+	program := tea.NewProgram(model, tea.WithInput(os.Stdin), tea.WithOutput(os.Stdout), tea.WithContext(ctx))
+	w.Attach(program.Send)
+	model.Attach(program.Send)
+
+	_, err = program.Run()
+	w.Close()
+	return err
+}
+
+// turnCount is the resume banner's number; a failed read prints zero rather
+// than stopping the program over a label.
+func turnCount(ctx context.Context, s *store.Store, sessionID string) int {
+	turns, err := s.Turns(ctx, sessionID)
+	if err != nil {
+		return 0
+	}
+	return len(turns)
+}
+
+// wireModel attaches the model-backed half of a session to app: the core, the
+// tool registry, memory extraction, and compaction.
+//
+// chat and tui share it so the two transports cannot drift apart in what a turn
+// means. Only the approval callback and App.Out differ between them: the
+// callback arrives from the caller because the TUI's version is a round trip
+// through its own program.
+func wireModel(app *cli.App, s *store.Store, memories *memory.Memory, approve func(context.Context, tools.Approval) (tools.Decision, error), maxTurns int) (llm.Config, error) {
+	cfg, err := llm.FromEnv()
+	if err != nil {
+		return cfg, err
+	}
+	client := llm.NewOpenAI(cfg)
+	chatCore := core.NewChat(client)
+	chatCore.Memory = memories
+
+	runner := tools.NewHeronRunner(cfg.BaseURL, cfg.APIKey, cfg.Model)
+	// Wrap with DatabaseRunner to write task_run + run_event.
+	// The sessionID and turnID are set per-turn in the transport loop.
+	dbRunner := tools.NewDatabaseRunner(runner, s, "", "", cli.ToolEventPrinter(app.Out))
+	registry := tools.NewRegistry(tools.RegistryConfig{
+		Runner:   dbRunner,
+		ExecRoot: envOr("SILPHIUM_EXEC_ROOT", ""),
+		Approve:  approve,
+		OnReject: dbRunner.Reject,
+		Memory:   memories,
+		// search_turns reads the raw turns; the store is the history and
+		// the current session is resolved lazily as the loop advances.
+		Turns:   s,
+		Session: app.SessionID,
+	})
+	chatCore.Tools = registry
+
+	app.Core = chatCore
+	// One small model instance serves all three memory jobs: per-turn
+	// extraction, /mem tidy rewrites, and exec_task conclusions.
+	extractor := extract.New(client, envOr(extractEnvModel, extract.DefaultModel))
+	app.Extractor = extractor
+	app.Merger = extractor
+
+	// Context compaction. The summarizer is the same small model, the
+	// retry is the model that just answered, and the last-resort window is
+	// whatever --max-turns says.
+	budget, err := contextBudgetFromEnv()
+	if err != nil {
+		return cfg, err
+	}
+	compactor := &compact.Compactor{
+		Store:         cli.SummaryStore(s),
+		Summarizer:    compact.NewWriter(client, envOr(extractEnvModel, extract.DefaultModel)),
+		Model:         envOr(extractEnvModel, extract.DefaultModel),
+		MainModel:     cfg.Model,
+		Budget:        budget,
+		FallbackTurns: maxTurns,
+		Extractor:     extractor,
+		OnPreCompress: preCompressSink(memories),
+	}
+	if os.Getenv("SILPHIUM_COMPACT_DEBUG") != "" {
+		compactor.Logf = func(format string, args ...any) {
+			fmt.Fprintf(os.Stderr, format+"\n", args...)
+		}
+	}
+	app.Compactor = compactor
+	// Only for the banner and for the hint printed when the gateway is down.
+	app.Model, app.Endpoint = cfg.Model, cfg.BaseURL
+	// Store the dbRunner so the transport can update sessionID/turnID per turn.
+	app.DBRunner = dbRunner
+
+	// A finished exec_task is distilled into one memory candidate, off the
+	// tool's critical path: the conclusion costs a model call, and the tool
+	// result must not wait for it.
+	dbRunner.OnTaskDone = conclusionSink(extractor, memories)
+	return cfg, nil
 }
 
 // conclusionTimeout bounds one background distillation. Same scale as turn

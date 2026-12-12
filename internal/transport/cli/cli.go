@@ -143,6 +143,31 @@ func (a *App) maxTurns() int {
 // through this getter rather than capturing the value up front.
 func (a *App) SessionID() string { return a.sessionID }
 
+// Turn is the exported wrapper around turn, so another transport (the TUI) can
+// run one exchange through the same wiring: user turn written, context and
+// summary assembled, core run, assistant turn persisted, memory extracted.
+func (a *App) Turn(ctx context.Context, sessionID, text string) error {
+	return a.turn(ctx, sessionID, text)
+}
+
+// Command is the exported wrapper around command, so another transport can run
+// one slash command against the same session and the same App.Out.
+func (a *App) Command(ctx context.Context, line string) { a.command(ctx, line) }
+
+// OpenSession is the exported wrapper around openSession, plus the bookkeeping
+// the rest of App reads. Turn takes a session ID explicitly, but /compact and
+// the search_turns default resolve the current session, so a transport that
+// opens its own session (the TUI) has to come through here: otherwise its slash
+// commands would act on no session at all.
+func (a *App) OpenSession(ctx context.Context, opts ChatOptions) (store.Session, bool, error) {
+	session, resumed, err := a.openSession(ctx, opts)
+	if err != nil {
+		return session, resumed, err
+	}
+	a.sessionID = session.ID
+	return session, resumed, nil
+}
+
 // Doctor checks connectivity and whether the schema has been applied.
 func (a *App) Doctor(ctx context.Context) error {
 	cfg := a.Store.Config()
