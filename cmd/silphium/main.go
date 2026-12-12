@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/eomecon/silphium/internal/compact"
 	"github.com/eomecon/silphium/internal/core"
 	"github.com/eomecon/silphium/internal/extract"
 	"github.com/eomecon/silphium/internal/llm"
@@ -83,7 +84,8 @@ chat 参数:
   SILPHIUM_MODEL     默认 xylem-auto-1.1
   SILPHIUM_API_KEY   可选，设置后加 Authorization: Bearer
   SILPHIUM_TIMEOUT   请求超时，默认 120s
-  SILPHIUM_EXTRACT_MODEL  抽取记忆用的小模型，默认 deepseek-v4.1-flash
+  SILPHIUM_EXTRACT_MODEL  抽取记忆与写摘要用的小模型，默认 deepseek-v4.1-flash
+  SILPHIUM_CONTEXT_BUDGET 历史 token 预算，默认 8000；超了就压缩
   SILPHIUM_EXEC_ROOT  exec_task 可操作的目录范围，默认当前目录
 
 chat 内的斜杠命令:
@@ -99,6 +101,7 @@ chat 内的斜杠命令:
   /mem pin <id>      设为常驻，每轮注入
   /mem stale-suggest 列出长期没被召回过的记忆（只列不删）
   /mem tidy [--apply] 合并近义条目；默认 dry-run，--apply 才写库
+  /compact [指令]    立刻压缩一次上下文；指令作为摘要焦点，写入摘要条目
 
 数据库参数（doctor 与 chat 都接受）:
   --endpoint  SurrealDB 地址，默认 ws://127.0.0.1:8000
@@ -242,6 +245,28 @@ func runChat(args []string) error {
 		extractor := extract.New(client, envOr(extractEnvModel, extract.DefaultModel))
 		app.Extractor = extractor
 		app.Merger = extractor
+
+		// Context compaction. The summarizer is the same small model, the
+		// retry is the model that just answered, and the last-resort window is
+		// whatever --max-turns says.
+		budget, err := contextBudgetFromEnv()
+		if err != nil {
+			return err
+		}
+		compactor := &compact.Compactor{
+			Store:         cli.SummaryStore(s),
+			Summarizer:    compact.NewWriter(client, envOr(extractEnvModel, extract.DefaultModel)),
+			Model:         envOr(extractEnvModel, extract.DefaultModel),
+			MainModel:     cfg.Model,
+			Budget:        budget,
+			FallbackTurns: *maxTurns,
+		}
+		if os.Getenv("SILPHIUM_COMPACT_DEBUG") != "" {
+			compactor.Logf = func(format string, args ...any) {
+				fmt.Fprintf(os.Stderr, format+"\n", args...)
+			}
+		}
+		app.Compactor = compactor
 		// Only for the banner and for the hint printed when the gateway is down.
 		app.Model, app.Endpoint = cfg.Model, cfg.BaseURL
 		// Store the dbRunner so we can update sessionID/turnID per turn.
@@ -303,6 +328,18 @@ func maxTurnsFromEnv() (int, error) {
 	n, err := strconv.Atoi(raw)
 	if err != nil || n <= 0 {
 		return 0, fmt.Errorf("SILPHIUM_MAX_TURNS=%q 必须是正整数", raw)
+	}
+	return n, nil
+}
+
+// contextBudgetFromEnv reads the history token budget for compaction. Same rule
+// as maxTurnsFromEnv: a typo must fail loudly, because a silently tiny budget
+// would compact on every turn.
+func contextBudgetFromEnv() (int, error) {
+	raw := envOr("SILPHIUM_CONTEXT_BUDGET", strconv.Itoa(compact.DefaultBudget))
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("SILPHIUM_CONTEXT_BUDGET=%q 必须是正整数", raw)
 	}
 	return n, nil
 }

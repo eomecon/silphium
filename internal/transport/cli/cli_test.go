@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eomecon/silphium/internal/compact"
 	"github.com/eomecon/silphium/internal/core"
 	"github.com/eomecon/silphium/internal/store"
 )
@@ -18,10 +19,11 @@ import (
 // cancelled context fails exactly like the real store does: that is how the
 // cancellation test proves the partial reply is saved on a detached context.
 type fakeStore struct {
-	mu       sync.Mutex
-	sessions []store.Session
-	turns    []store.Turn
-	seq      int
+	mu        sync.Mutex
+	sessions  []store.Session
+	turns     []store.Turn
+	summaries []compact.Summary
+	seq       int
 }
 
 func newFakeStore() *fakeStore { return &fakeStore{} }
@@ -81,6 +83,35 @@ func (s *fakeStore) ContextTurns(_ context.Context, sessionID string, n int) ([]
 		replayable = replayable[len(replayable)-n:]
 	}
 	return replayable, nil
+}
+
+func (s *fakeStore) ReplayTurns(_ context.Context, sessionID string) ([]store.Turn, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]store.Turn, 0, len(s.turns))
+	for _, turn := range s.turns {
+		if turn.SessionID == sessionID && !turn.Interrupted {
+			out = append(out, turn)
+		}
+	}
+	return out, nil
+}
+
+func (s *fakeStore) LatestSummary(_ context.Context, _ string) (compact.Summary, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.summaries) == 0 {
+		return compact.Summary{}, false, nil
+	}
+	return s.summaries[len(s.summaries)-1], true, nil
+}
+
+func (s *fakeStore) AppendSummary(_ context.Context, _ string, sum compact.Summary) (compact.Summary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sum.ID = fmt.Sprintf("conversation_summary:%d", len(s.summaries)+1)
+	s.summaries = append(s.summaries, sum)
+	return sum, nil
 }
 
 func (s *fakeStore) AppendTurn(ctx context.Context, sessionID, role, content string, interrupted bool) (store.Turn, error) {

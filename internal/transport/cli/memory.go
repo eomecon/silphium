@@ -51,6 +51,8 @@ func (a *App) command(ctx context.Context, line string) {
 		a.confirmCandidate(ctx, fields, true)
 	case "/drop":
 		a.confirmCandidate(ctx, fields, false)
+	case "/compact":
+		a.forceCompact(ctx, focusFromLine(line))
 	case "/mem":
 		if len(fields) < 2 {
 			a.showAdopted(ctx)

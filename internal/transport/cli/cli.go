@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/eomecon/silphium/internal/compact"
 	"github.com/eomecon/silphium/internal/core"
 	"github.com/eomecon/silphium/internal/store"
 )
@@ -24,16 +25,16 @@ var ErrSchemaMissing = errors.New("schema 未应用，先运行 make schema")
 // resume, so it prints nothing more.
 var ErrInterrupted = errors.New("对话已中断")
 
-// DefaultMaxTurns is the default replay window, counted in turns: one user line
+// DefaultMaxTurns is the fallback replay window, counted in turns: one user line
 // or one reply each.
 //
-// A turn count is a crude proxy for prompt size, chosen because it is exact,
-// cheap, and needs no tokenizer while the only conversation is this one. It is
-// also the wrong unit in general: one pasted file weighs as much as fifty short
-// lines. Switch to a token budget (count tokens, keep the newest turns that fit,
-// always keep the current turn) once attachments or long pastes routinely enter
-// the history, and before memory recall starts injecting text into the same
-// prompt.
+// The context is bounded by a token budget (internal/compact,
+// SILPHIUM_CONTEXT_BUDGET) and compacted when it overflows. This window matters
+// in two places only: echo mode, which has no summarizer, and the last rung of
+// the failure ladder, where a summary cannot be stored at all. Down to the turn
+// count it is still the old behaviour: exact, cheap, and wrong in general — one
+// pasted file weighs as much as fifty short lines — which is why it is no longer
+// the default path.
 const DefaultMaxTurns = 20
 
 // Store is the slice of store.Store the terminal needs. Keeping it an interface
@@ -48,6 +49,9 @@ type Store interface {
 	LatestSession(ctx context.Context) (store.Session, error)
 	Turns(ctx context.Context, sessionID string) ([]store.Turn, error)
 	ContextTurns(ctx context.Context, sessionID string, n int) ([]store.Turn, error)
+	// ReplayTurns is the whole replayable session: compaction needs the oldest
+	// turns, not the newest N, because they are what a rolling summary absorbs.
+	ReplayTurns(ctx context.Context, sessionID string) ([]store.Turn, error)
 	AppendTurn(ctx context.Context, sessionID, role, content string, interrupted bool) (store.Turn, error)
 }
 
@@ -96,7 +100,11 @@ type App struct {
 	// Merger rewrites a near-duplicate cluster for /mem tidy. nil (echo mode)
 	// leaves tidy as a report only.
 	Merger Merger
-	// MaxTurns bounds how many past turns are replayed. Zero means DefaultMaxTurns.
+	// Compactor keeps the context inside the token budget. nil keeps the old
+	// behaviour: replay the newest MaxTurns and drop the rest.
+	Compactor *compact.Compactor
+	// MaxTurns bounds how many past turns are replayed when there is no
+	// compactor, and is the last-resort window when a summary cannot be stored.
 	MaxTurns int
 	// Model and Endpoint are shown in the banner and in failure hints. Both are
 	// empty when the core does not call a model (echo).
@@ -112,6 +120,10 @@ type App struct {
 	// lines is the session's line source while Chat is running. The dispatch
 	// prompt draws from it too, so that piped input reaches both in order.
 	lines <-chan string
+
+	// sessionID is the session Chat is running in, so a slash command such as
+	// /compact can act on the same conversation.
+	sessionID string
 
 	// lastCandidates is the list /memo printed, so /adopt <n> means the row the
 	// user just read.
@@ -181,6 +193,7 @@ func (a *App) Chat(ctx context.Context, opts ChatOptions) error {
 	if err != nil {
 		return err
 	}
+	a.sessionID = session.ID
 
 	if resumed {
 		turns, err := a.Store.Turns(ctx, session.ID)
@@ -191,6 +204,7 @@ func (a *App) Chat(ctx context.Context, opts ChatOptions) error {
 		for _, turn := range tail(turns, 6) {
 			fmt.Fprintf(a.Out, "%s: %s%s\n", roleLabel(turn.Role), ellipsis(turn.Content, 200), interruptedMark(turn))
 		}
+		a.printSummaryBanner(ctx)
 	} else {
 		fmt.Fprintf(a.Out, "新会话 %s\n", session.ID)
 	}
@@ -316,17 +330,16 @@ func (a *App) turn(ctx context.Context, sessionID, text string) error {
 		return err
 	}
 
-	history, err := a.Store.ContextTurns(ctx, sessionID, a.maxTurns())
+	history, digest, err := a.context(ctx, sessionID, userTurn.ID)
 	if err != nil {
 		return err
 	}
-	// The newest turn is the user line just written; it travels as Text.
-	history = withoutTurn(history, userTurn.ID)
 
 	in := core.Input{
 		SessionID: sessionID,
 		Text:      text,
 		History:   messages(history),
+		Summary:   digest,
 	}
 	// Update the DBRunner context so task_run references this turn.
 	if a.DBRunner != nil {

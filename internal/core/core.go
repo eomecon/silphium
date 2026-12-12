@@ -52,10 +52,15 @@ type Tool struct {
 
 // Input is one user turn plus the context assembled for it.
 type Input struct {
-	RunID       string
-	SessionID   string
-	Text        string
-	History     []Message
+	RunID     string
+	SessionID string
+	Text      string
+	History   []Message
+	// Summary is the compacted digest of the turns that are no longer sent
+	// verbatim. It travels as its own system message, labelled as background:
+	// a summary that reads like an instruction makes the model act on the past
+	// instead of answering the present.
+	Summary     string
 	Memories    []Item
 	Attachments []Attachment
 }
@@ -101,14 +106,14 @@ type Item struct {
 	// for memories extracted from a conversation turn.
 	SourceTask string
 	Pinned     bool
-	Importance    float64
-	ValidFrom     *time.Time
-	ValidUntil    *time.Time
-	DeletedAt     *time.Time
-	UseCount      int
-	LastUsedAt    *time.Time
-	Tags          []string
-	CreatedAt     time.Time
+	Importance float64
+	ValidFrom  *time.Time
+	ValidUntil *time.Time
+	DeletedAt  *time.Time
+	UseCount   int
+	LastUsedAt *time.Time
+	Tags       []string
+	CreatedAt  time.Time
 }
 
 // Candidate is a memory proposed by the core and not yet adopted.
