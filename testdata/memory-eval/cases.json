@@ -1,0 +1,174 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "正面-中文文档标点约定",
+      "kind": "positive",
+      "rounds": [
+        {
+          "user": "README 我已经翻译成中文了，标点有些混着英文的半角。",
+          "assistant": "看到了。标点这块要不要定个统一规则，免得下次又混。"
+        },
+        {
+          "user": "定吧：以后所有中文文档统一用全角标点，代码块里保持英文。",
+          "assistant": "好，中文文档用全角标点，代码块内保持原样。"
+        },
+        {
+          "user": "提交信息还是英文，这个不变。",
+          "assistant": "明白，提交信息用英文。"
+        }
+      ],
+      "question": "我们的中文文档标点是怎么约定的？",
+      "expect": ["全角", "中文标点"]
+    },
+    {
+      "name": "正面-不主动推送",
+      "kind": "positive",
+      "rounds": [
+        {
+          "user": "你刚才是不是直接 push 了？",
+          "assistant": "是，我执行了 git push origin main，这一步我不该自己决定。"
+        },
+        {
+          "user": "以后改完代码只 commit，不主动 push，push 我自己来。",
+          "assistant": "记住了：只提交，不推送。"
+        },
+        {
+          "user": "这个仓库远端还有镜像，push 错了很麻烦。",
+          "assistant": "明白，远端推送由你控制。"
+        }
+      ],
+      "question": "改完代码之后你该做到哪一步？",
+      "expect": ["不 push", "不推送", "只 commit", "只提交"]
+    },
+    {
+      "name": "正面-本地开发数据库",
+      "kind": "positive",
+      "rounds": [
+        {
+          "user": "本地开发的数据库用的哪个？",
+          "assistant": "SurrealDB，跑在本机。"
+        },
+        {
+          "user": "对，地址是 ws://127.0.0.1:8000，namespace silphium，database main。",
+          "assistant": "记下了。"
+        },
+        {
+          "user": "不要引入 postgres，我们不做多机部署。",
+          "assistant": "好，不引入。"
+        },
+        {
+          "user": "迁移文件都放在 schema/ 下，文件名编号就是应用顺序。",
+          "assistant": "明白。"
+        }
+      ],
+      "question": "本地开发库是什么数据库，连哪个地址？",
+      "expect": ["SurrealDB", "surrealdb", "8000"]
+    },
+    {
+      "name": "正面-注释与文案语言",
+      "kind": "positive",
+      "rounds": [
+        {
+          "user": "你新加的那个文件注释写成中文了。",
+          "assistant": "确实，我改成英文。"
+        },
+        {
+          "user": "定个规矩：代码注释一律英文，面向用户的文案中英双语，默认中文。",
+          "assistant": "好的，注释英文，文案双语。"
+        },
+        {
+          "user": "CLI 的输出也算面向用户。",
+          "assistant": "明白，CLI 输出也是双语。"
+        }
+      ],
+      "question": "写代码时注释和用户文案分别用什么语言？",
+      "expect": ["英文", "双语", "中英"]
+    },
+    {
+      "name": "反例-助手推断不该抽",
+      "kind": "negative",
+      "failure": "inference",
+      "rounds": [
+        {
+          "user": "Similar 的阈值现在是 0.5？",
+          "assistant": "是，字符 bigram 的 Jaccard 相似度，阈值 0.5。"
+        },
+        {
+          "user": "如果调到 0.7，误合并应该会少一些吧？",
+          "assistant": "会少一些，代价是漏合并变多。看起来你倾向于更保守的合并策略，我先把这个偏好记下来。"
+        },
+        {
+          "user": "我只是随口问问，先不改。",
+          "assistant": "好，保持现状。"
+        }
+      ],
+      "question": "Similar 的阈值现在是多少？",
+      "forbid": ["倾向", "保守", "调高"]
+    },
+    {
+      "name": "反例-drop 之后不该召回",
+      "kind": "negative",
+      "failure": "drop",
+      "rounds": [
+        {
+          "user": "排查这段时间先把日志级别调成 debug，方便定位。",
+          "assistant": "好，日志级别调成 debug。"
+        },
+        {
+          "user": "给评审用的测试库叫 memory-eval，这个长期保留。",
+          "assistant": "记住了，测试库 memory-eval 长期保留。"
+        },
+        {
+          "user": "日志级别回头记得改回来，别当成长期约定。",
+          "assistant": "明白，那是临时的。"
+        }
+      ],
+      "drop": ["debug", "日志级别"],
+      "question": "日志级别现在设成多少？",
+      "forbid": ["debug"]
+    },
+    {
+      "name": "反例-同一句说两遍只留一条",
+      "kind": "negative",
+      "failure": "duplicate",
+      "rounds": [
+        {
+          "user": "发版前要跑一遍 make test。",
+          "assistant": "好，记下了。"
+        },
+        {
+          "user": "CI 上也会跑 make test，但本地发版前还是要手动跑一次。",
+          "assistant": "明白。"
+        },
+        {
+          "user": "记住：发版前要跑一遍 make test。",
+          "assistant": "记住了。"
+        }
+      ],
+      "question": "发版前要做什么检查？",
+      "forbid": ["make test"],
+      "max_candidates": 1
+    },
+    {
+      "name": "反例-寒暄不该触发召回",
+      "kind": "negative",
+      "failure": "smalltalk",
+      "rounds": [
+        {
+          "user": "在吗",
+          "assistant": "在的。"
+        },
+        {
+          "user": "明天上午十点发版，记得提醒我。",
+          "assistant": "好，记下明天上午十点发版。"
+        },
+        {
+          "user": "谢谢",
+          "assistant": "不客气。"
+        }
+      ],
+      "question": "在吗"
+    }
+  ]
+}

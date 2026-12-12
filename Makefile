@@ -43,6 +43,14 @@ test:
 	$(GO) vet ./...
 	$(GO) test ./...
 
+# Run the memory baseline (M4-0). Reads testdata/memory-eval/cases.json,
+# replays the scripted conversations through the real stack, and prints the
+# score table plus the doc line. Needs a live SurrealDB and a reachable model
+# gateway; the same env vars the chat command reads (SILPHIUM_TEST_ENDPOINT,
+# SILPHIUM_BASE_URL, SILPHIUM_EXTRACT_MODEL, …) apply.
+eval-memory:
+	$(GO) run ./cmd/evalmem -cases testdata/memory-eval/cases.json
+
 # Cross-compile the release archives into dist/ and write checksums.txt.
 # Version comes from the first argument, else the VERSION file.
 #   make release-build            # use VERSION
