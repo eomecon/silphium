@@ -179,7 +179,7 @@ M4 起记忆层展开：增删改查、常驻核心、按需检索、自动沉�
 | M5 沉淀与整理 | 执行结论沉淀、`/mem tidy`、`stale-suggest`、importance 与最近使用进排序 | 10 条近义候选整理成 2–3 条且出处保留 |
 | M5a 取用补齐 | 常驻通道（pinned 每轮注入、1200 字符预算、超预算逐条列出）、`schema/0006`、RRF 三路排序、使用回写、`stale-suggest` | `/mem pin` 后新会话问一句无关的话，transcript 里该约定仍在；命中率不低于基线（已完成 3745fbc） |
 | M5b 沉淀与整理 | 执行结论沉淀（`source_task` 出处）、`/mem tidy`（默认 dry-run，`--apply` 才合并）、跨 scope/type 的近义兜底 | `同一句说两遍只留一条` 转通过；dry-run 列出簇、`--apply` 并排显示旧 3 条 → 新 1 条；exec_task 完成后出现结论候选（已完成） |
-| M6 会话压缩 | `conversation_summary`、token 预算触发、先剪工具输出、滚动摘要、`search_turns`、`/compact` | 40 轮压到预算内且能答出第 3 轮的约定；摘要不够时模型用 `search_turns` 取回原文；压缩失败退回截断不中断 |
+| M6 会话压缩 | `conversation_summary`、token 预算触发、先剪工具输出、滚动摘要、`search_turns`、`/compact`（已完成 M6a+M6b） | 40 轮压到预算内且能答出第 3 轮的约定；摘要不够时模型用 `search_turns` 取回原文；压缩失败退回截断不中断 |
 | M7 TUI | 终端界面（bubbletea），复用同一 core | 换界面时 core 一行不改 |
 
 编排与远端 runtime 在 M7 之后另立计划。执行层的现状、缺口与接入细节在 [heron-runtime.md](heron-runtime.md)，记忆与上下文的展开（调研、数据模型变更、预算、基准）在 [memory-redesign.md](memory-redesign.md)，本文只定顺序与验收。
