@@ -71,6 +71,7 @@ chat 参数:
   SILPHIUM_API_KEY   可选，设置后加 Authorization: Bearer
   SILPHIUM_TIMEOUT   请求超时，默认 120s
   SILPHIUM_EXTRACT_MODEL  抽取记忆用的小模型，默认 deepseek-v4.1-flash
+  SILPHIUM_EXEC_ROOT  exec_task 可操作的目录范围，默认当前目录
 
 chat 内的斜杠命令:
   /memo              列出记忆候选
@@ -199,7 +200,7 @@ func runChat(args []string) error {
 		// Confirm is wired unless --yes is set.
 		var confirm func(context.Context, tools.Action) (bool, error)
 		if !*yes {
-			confirm = cli.ConfirmPrompt(app.In, app.Out)
+			confirm = app.ConfirmPrompt()
 		}
 		runner := tools.NewHeronRunner(cfg.BaseURL, cfg.APIKey, cfg.Model)
 		// Wrap with DatabaseRunner to write task_run + run_event.

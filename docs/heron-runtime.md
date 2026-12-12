@@ -58,8 +58,8 @@ runtime（外壳）：task intake → lease → 事件日志 → workspace 生�
 2. `internal/core` 的对话循环加工具轮：模型返回 tool_calls → 执行 → 结果作为 tool 消息回灌 → 继续，直到模型不再调用工具。设最大工具轮数，防止打转。
 3. 新增 `internal/tools`（新包）：
    - `exec_task` 工具，参数 `{instruction, workdir?, max_steps?}`，内部调 `heron.Run`。
-   - `OnEvent` 逐条写进 `run_event`（字段见 plan.md 第四节，`type` 取 heron 的 `Event.Kind`），并在对话里以执行块展示：命令、输出、退出码。
-   - 工具结果只回灌 `Result.Output` 与是否失败，不把整段轨迹塞进上下文。执行本身归属于 `task_run`（plan.md 第四节），工具调用结束写终态。
+   - `OnEvent` 写进 `run_event`（字段见 plan.md 第四节）。`type` 只用 `tool.call` / `tool.result`，heron 的 `Event.Kind` 放进 `payload.kind`：assistant → `tool.call`（带命令文本），tool → `tool.result`（带输出），exit → `tool.result`（带 heron 的退出状态），system / user / done 不落。终端上以执行块展示：命令、输出、退出状态。
+   - 工具结果只回灌一段有界摘要（退出状态、执行器的说明、最后一条命令的输出），不把整段轨迹塞进上下文。只回 `Result.Output` 不够：heron 的 submission 只是完成标记之后的文本，常常为空，模型会把空结果当成"什么都没发生"。执行本身归属于 `task_run`（plan.md 第四节），工具调用结束写终态。
 4. 审批：`Mode` 用 `confirm`，`Confirm` 回调接到 CLI 的 y/n 提示；拒绝时**不 abort 任务**，而是把"用户拒绝 + 理由"作为工具结果回灌，让模型自己改方案。这条和 heron 现有的 abort 语义不同，需要工具层处理。
 5. 依赖：`go.mod` 加 `github.com/eomecon/heron`，本地 `replace` 到 `../heron`，等 heron 发 tag 再换版本。
 

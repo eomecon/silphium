@@ -57,9 +57,66 @@ type Action struct {
 
 // Result is what a finished run returns.
 type Result struct {
+	// Output is the submission the runner finished with. For heron that is
+	// only the text after its completion marker, which is often empty.
 	Output string
 	Steps  int
 	Cost   float64
+	// Status is the runner's own exit status for the whole run, such as
+	// heron's "Submitted". Empty when the runner does not report one.
+	Status string
+	// Message is the runner's last report in its own words: for heron, the
+	// text of the model's final reply. Empty when the runner does not report
+	// one.
+	Message string
+	// LastOutput is the output of the last command the run executed. Empty
+	// when no command produced output or the runner does not report it.
+	LastOutput string
+}
+
+// resultPartLimit bounds each part of the text a finished run hands back to
+// the model.
+const resultPartLimit = 2000
+
+// formatResult is what the model reads for a finished run.
+//
+// The submission alone is not enough: a model that just echoes heron's
+// completion marker submits nothing, and an empty tool result reads as
+// "nothing happened". Seen in a real run, the model then spent its remaining
+// tool rounds probing the tool. So the result says how the run ended and
+// shows the output of the last command, which is usually the evidence the
+// task asked for. A runner that reports none of this is passed through
+// unchanged.
+func formatResult(r Result) string {
+	if r.Status == "" && r.Message == "" && r.LastOutput == "" {
+		return r.Output
+	}
+	var b strings.Builder
+	if r.Status != "" {
+		fmt.Fprintf(&b, "任务已完成（%s，共 %d 步）。\n", r.Status, r.Steps)
+	}
+	if out := strings.TrimSpace(r.Output); out != "" {
+		b.WriteString(clip(out, resultPartLimit))
+		b.WriteString("\n")
+	}
+	// The report is what the task actually asked for when the last command
+	// was only the completion marker.
+	if msg := strings.TrimSpace(r.Message); msg != "" {
+		b.WriteString("执行器的说明：\n")
+		b.WriteString(clip(msg, resultPartLimit))
+		b.WriteString("\n")
+	}
+	if r.Status != "" {
+		b.WriteString("最后一条命令的输出：\n")
+		last := strings.TrimRight(strings.TrimLeft(r.LastOutput, "\n"), "\n")
+		if last == "" {
+			b.WriteString("（没有输出）")
+		} else {
+			b.WriteString(clip(last, resultPartLimit))
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
 }
 
 // Registry is the tool list the core sees. It holds one tool: exec_task.
@@ -192,7 +249,7 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 	if r.onFinish != nil {
 		r.onFinish(taskRunID, "done", result.Steps, result.Cost)
 	}
-	return result.Output, nil
+	return formatResult(result), nil
 }
 
 // isWithinRoot reports whether path is within execRoot.

@@ -8,10 +8,19 @@ import (
 	"github.com/eomecon/silphium/internal/store"
 )
 
+// taskStore is the slice of store.Store the runner writes through. Keeping it
+// an interface lets the event mapping and the terminal state be tested without
+// a database.
+type taskStore interface {
+	CreateTaskRun(ctx context.Context, sessionID, turnID, instruction, workdir string) (store.TaskRun, error)
+	FinishTaskRun(ctx context.Context, id, status string, steps int, cost float64) (store.TaskRun, error)
+	AppendRunEvent(ctx context.Context, runID, eventType string, payload json.RawMessage) (store.RunEvent, error)
+}
+
 // DatabaseRunner wraps a Runner and writes task_run + run_event to the store.
 type DatabaseRunner struct {
 	inner     Runner
-	store     *store.Store
+	store     taskStore
 	sessionID string
 	turnID    string
 	// onEvent is called for every event, in addition to writing run_event.
@@ -25,7 +34,7 @@ func (d *DatabaseRunner) SetContext(sessionID, turnID string) {
 }
 
 // NewDatabaseRunner builds a DatabaseRunner.
-func NewDatabaseRunner(inner Runner, s *store.Store, sessionID, turnID string, onEvent func(Event)) *DatabaseRunner {
+func NewDatabaseRunner(inner Runner, s taskStore, sessionID, turnID string, onEvent func(Event)) *DatabaseRunner {
 	return &DatabaseRunner{
 		inner:     inner,
 		store:     s,
@@ -44,17 +53,22 @@ func (d *DatabaseRunner) Run(ctx context.Context, task Task, opts Options) (Resu
 	}
 	taskRunID := taskRun.ID
 
+	// The record of a run has to outlive a cancellation: Ctrl-C is exactly
+	// when someone asks what the run did. heron also keeps emitting events
+	// for the step in flight after Run has returned.
+	writeCtx := context.WithoutCancel(ctx)
+
 	// Wrap OnEvent to write run_event.
 	origOnEvent := opts.OnEvent
-	seq := 0
 	opts.OnEvent = func(e Event) {
-		// Write to run_event.
-		payload, _ := json.Marshal(map[string]any{
-			"kind":   e.Kind,
-			"detail": e.Detail,
-		})
-		seq++
-		_, _ = d.store.AppendRunEvent(ctx, taskRunID, "tool.call", payload) // Use tool.call for all events for now
+		// Write to run_event. Only the kinds that carry information become
+		// rows; see runEventType.
+		if eventType, payload, ok := runEventOf(e.Kind, e.Detail); ok {
+			// A failed write is not a failed run: the commands already
+			// happened, and the terminal state below is what the caller
+			// relies on.
+			_, _ = d.store.AppendRunEvent(writeCtx, taskRunID, eventType, payload)
+		}
 
 		// Call the original OnEvent.
 		if origOnEvent != nil {
@@ -82,7 +96,7 @@ func (d *DatabaseRunner) Run(ctx context.Context, task Task, opts Options) (Resu
 		steps = result.Steps
 		cost = result.Cost
 	}
-	_, _ = d.store.FinishTaskRun(ctx, taskRunID, status, steps, cost)
+	_, _ = d.store.FinishTaskRun(writeCtx, taskRunID, status, steps, cost)
 
 	return result, err
 }

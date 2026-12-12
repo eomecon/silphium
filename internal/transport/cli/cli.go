@@ -89,6 +89,10 @@ type App struct {
 		SetContext(sessionID, turnID string)
 	}
 
+	// lines is the session's line source while Chat is running. The confirm
+	// prompt draws from it too, so that piped input reaches both in order.
+	lines <-chan string
+
 	// lastCandidates is the list /memo printed, so /adopt <n> means the row the
 	// user just read.
 	lastCandidates []core.Item
@@ -182,6 +186,7 @@ func (a *App) Chat(ctx context.Context, opts ChatOptions) error {
 	// Ctrl-C: a bare scanner.Scan blocks inside the read syscall, which is why
 	// interrupting at the prompt used to look like a hung process.
 	lines, readErr := a.readLines(ctx)
+	a.lines = lines
 
 	for {
 		fmt.Fprint(a.Out, "你> ")
