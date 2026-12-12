@@ -109,7 +109,6 @@ After each complete turn, a small model extracts memory candidates in the backgr
 /mem stale-suggest          # entries unused for 30 days
 /mem tidy                   # near-duplicate clusters (report only)
 /mem tidy --apply           # actually merge; one candidate per cluster, old rows go stale
-/history [n]                # show the last n turns (default 10), marking ranges covered by summaries
 ```
 
 Only `adopted` memories are injected as background into the next turn, annotated with source session and turn; candidates never enter context. `pinned` entries are in every prompt, and when they overflow the budget the skipped ones are listed one by one, never silently dropped.
@@ -129,6 +128,8 @@ with the previous version.
   truncation. No rung interrupts the conversation
 - Manual compaction: `/compact`, optionally with a focus (`/compact focus on the auth refactor`);
   the focus is stored with the summary
+- To read the originals: `/history [n]` lists the last n turns (default 10) and marks the ranges
+  already covered by a summary; on the model side the matching tool is `search_turns`
 
 `SILPHIUM_COMPACT_DEBUG=1` prints each compaction's range, cut point and token estimate.
 
