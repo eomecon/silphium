@@ -108,7 +108,6 @@ SILPHIUM_EXEC_ROOT=/path/to/project          # exec_task 能操作的目录范�
 /mem stale-suggest         # 列出 30 天没被用过的
 /mem tidy                  # 列出可合并的近义簇（只看不改）
 /mem tidy --apply          # 真合并：每簇改写一条候选，旧条目置 stale
-/history [n]               # 看最近 n 轮原文（默认 10），标注哪些区间已被摘要覆盖
 ```
 
 只有 `adopted` 的记忆会作为背景注入下一轮对话，并标注来源会话与轮次；候选永远不进上下文。
@@ -125,6 +124,8 @@ SILPHIUM_EXEC_ROOT=/path/to/project          # exec_task 能操作的目录范�
 - 原文永远留在 `turn` 表，压缩只改变「发给模型什么」
 - 摘要失败有降级阶梯：换主模型重试 → 写兜底摘要 → 退回按轮数截断，任何一档都不中断对话
 - 手动压缩：`/compact`，可带焦点（`/compact 聚焦认证重构`），焦点随摘要落库
+- 想看原文：`/history [n]` 列最近 n 轮（默认 10），已被摘要覆盖的区间会标出来；
+  模型侧对应的工具是 `search_turns`（全文/区间检索），摘要不够时它自己去捞
 
 `SILPHIUM_COMPACT_DEBUG=1` 会把每次压缩的区间、切点、token 估算打到终端。
 
