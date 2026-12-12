@@ -23,6 +23,12 @@ type Core interface {
 // adopting one is a human decision.
 type Memory interface {
 	Recall(ctx context.Context, q Query) ([]Item, error)
+	// Pinned is the always-on channel: adopted, pinned memories that are
+	// injected every turn whether or not the current input matches them. They
+	// are packed into limitChars (total content characters, <=0 means no
+	// limit); the rows that did not fit come back separately so the caller can
+	// say so instead of losing a rule silently.
+	Pinned(ctx context.Context, limitChars int) (kept, overflow []Item, err error)
 	Propose(ctx context.Context, c Candidate) (string, error)
 	Adopt(ctx context.Context, id string) error
 }
@@ -93,8 +99,12 @@ type Item struct {
 	SourceSeq     int
 	Pinned        bool
 	Importance    float64
+	ValidFrom     *time.Time
 	ValidUntil    *time.Time
 	DeletedAt     *time.Time
+	UseCount      int
+	LastUsedAt    *time.Time
+	Tags          []string
 	CreatedAt     time.Time
 }
 
@@ -116,8 +126,13 @@ const (
 	EventToolCall       EventType = "tool.call"
 	EventToolResult     EventType = "tool.result"
 	EventMemoryProposed EventType = "memory.proposed"
-	EventRunEnd         EventType = "run.end"
-	EventError          EventType = "error"
+	// EventPinnedSkipped carries the pinned memories that did not fit the
+	// per-turn budget. They are not injected, and a pinned rule that vanishes
+	// without a word is the failure the budget rule exists to prevent, so the
+	// transport prints them and the event keeps them in the stream.
+	EventPinnedSkipped EventType = "memory.pinned_skipped"
+	EventRunEnd        EventType = "run.end"
+	EventError         EventType = "error"
 )
 
 // RunState is where a run stands. awaiting_approval arrives with tools.

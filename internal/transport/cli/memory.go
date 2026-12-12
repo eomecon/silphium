@@ -15,7 +15,12 @@ import (
 const extractTimeout = 90 * time.Second
 
 // memoryUsage is printed in the banner so the commands are discoverable.
-const memoryUsage = "记忆: /memo 看候选，/adopt <n> 入册，/drop <n> 作废，/mem 看已入册，/mem --search <词> 检索"
+const memoryUsage = "记忆: /memo 看候选，/adopt <n> 入册，/drop <n> 作废，/mem 看已入册，" +
+	"/mem --search <词> 检索，/mem stale-suggest 看长期没用过的"
+
+// staleSuggestAge is how old a never-recalled memory must be before /mem
+// stale-suggest lists it: the plan's 30 days.
+const staleSuggestAge = 30 * 24 * time.Hour
 
 // command runs one slash command. Unknown commands print the usage line instead
 // of being sent to the model: a stray "/foo" is a typo, not a question.
@@ -80,6 +85,8 @@ func (a *App) command(ctx context.Context, line string) {
 				return
 			}
 			a.pinMemory(ctx, fields[2], false)
+		case "stale-suggest":
+			a.showStaleSuggest(ctx)
 		default:
 			fmt.Fprintln(a.Out, memoryUsage)
 		}
@@ -266,8 +273,20 @@ func (a *App) showMemory(ctx context.Context, id string) {
 	fmt.Fprintf(a.Out, "状态: %s\n", item.Status)
 	fmt.Fprintf(a.Out, "正文: %s\n", item.Content)
 	fmt.Fprintf(a.Out, "出处: %s\n", provenance(item))
+	// A pinned memory is injected every turn whether or not it matches, so its
+	// absence from stale-suggest and its usage count are worth showing.
 	fmt.Fprintf(a.Out, "Pinned: %v\n", item.Pinned)
 	fmt.Fprintf(a.Out, "Importance: %.2f\n", item.Importance)
+	fmt.Fprintf(a.Out, "被召回次数: %d\n", item.UseCount)
+	if item.LastUsedAt != nil {
+		fmt.Fprintf(a.Out, "最近召回: %s\n", item.LastUsedAt.Format(time.RFC3339))
+	}
+	if len(item.Tags) > 0 {
+		fmt.Fprintf(a.Out, "Tags: %s\n", strings.Join(item.Tags, ", "))
+	}
+	if item.ValidFrom != nil {
+		fmt.Fprintf(a.Out, "Valid from: %s\n", item.ValidFrom.Format(time.RFC3339))
+	}
 	if item.ValidUntil != nil {
 		fmt.Fprintf(a.Out, "Valid until: %s\n", item.ValidUntil.Format(time.RFC3339))
 	}
@@ -337,6 +356,30 @@ func (a *App) restoreMemory(ctx context.Context, id string) {
 		return
 	}
 	fmt.Fprintf(a.Out, "已恢复 %s。\n", id)
+}
+
+// showStaleSuggest lists adopted memories that were never recalled and are old
+// enough to be suspects. It only lists: deciding what is obsolete is the
+// human's job, and a rule that never matched a query can still be the one that
+// matters.
+func (a *App) showStaleSuggest(ctx context.Context) {
+	items, ok := a.queryMemories(ctx, func() ([]core.Item, error) {
+		return a.Memories.StaleSuggest(ctx, staleSuggestAge)
+	})
+	if !ok {
+		return
+	}
+	if len(items) == 0 {
+		fmt.Fprintf(a.Out, "没有 %d 天以上从未被召回过的已入册记忆。\n", int(staleSuggestAge.Hours()/24))
+		return
+	}
+	fmt.Fprintf(a.Out, "以下 %d 条已入册后从未被召回，且入册超过 %d 天（只列不删）：\n",
+		len(items), int(staleSuggestAge.Hours()/24))
+	for _, item := range items {
+		fmt.Fprintf(a.Out, "  [%s] %s/%s %s\n     %s\n", item.ID, item.Scope, item.Type,
+			ellipsis(item.Content, 100), provenance(item))
+	}
+	fmt.Fprintln(a.Out, "确认没用就 /mem forget <id>；不确定就留着，它不影响每轮上下文。")
 }
 
 // pinMemory toggles the pinned flag.

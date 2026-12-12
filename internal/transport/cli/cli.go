@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/eomecon/silphium/internal/core"
 	"github.com/eomecon/silphium/internal/store"
@@ -67,6 +68,7 @@ type Memories interface {
 	Restore(ctx context.Context, id string) error
 	Pin(ctx context.Context, id string) error
 	Unpin(ctx context.Context, id string) error
+	StaleSuggest(ctx context.Context, age time.Duration) ([]core.Item, error)
 }
 
 // Extractor proposes memory candidates for one finished exchange.
@@ -429,6 +431,24 @@ func (a *App) collect(ctx context.Context, events <-chan core.Event, reply *stri
 						fmt.Fprint(a.Out, "\033[2m[工具返回失败]\033[0m\n")
 					}
 				}
+			case core.EventPinnedSkipped:
+				// Never silent: a pinned convention that the budget could not
+				// fit is not in force this turn, and only a human can decide
+				// what to unpin.
+				var skipped struct {
+					Items []struct {
+						ID      string `json:"id"`
+						Content string `json:"content"`
+					} `json:"items"`
+				}
+				if json.Unmarshal(ev.Payload, &skipped) != nil || len(skipped.Items) == 0 {
+					break
+				}
+				fmt.Fprintf(a.Out, "\n以下 pinned 记忆因预算（%d 字符）未注入：\n", core.PinnedBudget())
+				for _, item := range skipped.Items {
+					fmt.Fprintf(a.Out, "  [%s] %s\n", item.ID, item.Content)
+				}
+				fmt.Fprintln(a.Out, "用 /mem unpin <id> 解除某条常驻，或用 /mem edit <id> 缩短正文。")
 			case core.EventError:
 				failed = true
 				code, message = ev.Code, ev.Message

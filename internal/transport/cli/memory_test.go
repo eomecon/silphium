@@ -15,12 +15,14 @@ type fakeMemories struct {
 	candidates []core.Item
 	adopted    []core.Item
 	hits       []core.Item
+	stale      []core.Item
 
 	lastRecall  core.Query
 	adoptedIDs  []string
 	droppedIDs  []string
 	proposals   []core.Candidate
 	proposeSeen chan core.Candidate
+	staleAge    time.Duration
 }
 
 func (m *fakeMemories) Candidates(context.Context, int) ([]core.Item, error) {
@@ -85,6 +87,11 @@ func (m *fakeMemories) Pin(_ context.Context, id string) error {
 
 func (m *fakeMemories) Unpin(_ context.Context, id string) error {
 	return nil
+}
+
+func (m *fakeMemories) StaleSuggest(_ context.Context, age time.Duration) ([]core.Item, error) {
+	m.staleAge = age
+	return m.stale, nil
 }
 
 func item(id, scope, typ, status, content string, seq int) core.Item {
