@@ -16,6 +16,7 @@ import (
 	"github.com/eomecon/silphium/internal/llm"
 	"github.com/eomecon/silphium/internal/memory"
 	"github.com/eomecon/silphium/internal/store"
+	"github.com/eomecon/silphium/internal/tools"
 	"github.com/eomecon/silphium/internal/transport/cli"
 )
 
@@ -146,6 +147,7 @@ func runChat(args []string) error {
 	fresh := fs.Bool("new", false, "开一个新会话（默认行为）")
 	echoOnly := fs.Bool("echo", false, "不调用模型，把输入原样回显（排查用，不花钱）")
 	echoDelay := fs.Duration("echo-delay", 0, "echo core 每块之间的延迟，仅配合 --echo")
+	yes := fs.Bool("yes", false, "执行任务时不询问确认（yolo 模式）")
 
 	maxTurnsDefault, err := maxTurnsFromEnv()
 	if err != nil {
@@ -192,10 +194,30 @@ func runChat(args []string) error {
 		client := llm.NewOpenAI(cfg)
 		chatCore := core.NewChat(client)
 		chatCore.Memory = memories
+
+		// Wire the tool registry. exec_task is the only tool in v1.
+		// Confirm is wired unless --yes is set.
+		var confirm func(context.Context, tools.Action) (bool, error)
+		if !*yes {
+			confirm = cli.ConfirmPrompt(app.In, app.Out)
+		}
+		runner := tools.NewHeronRunner(cfg.BaseURL, cfg.APIKey, cfg.Model)
+		// Wrap with DatabaseRunner to write task_run + run_event.
+		// The sessionID and turnID are set per-turn in the CLI loop.
+		dbRunner := tools.NewDatabaseRunner(runner, s, "", "", cli.ToolEventPrinter(app.Out))
+		registry := tools.NewRegistry(tools.RegistryConfig{
+			Runner:   dbRunner,
+			ExecRoot: envOr("SILPHIUM_EXEC_ROOT", ""),
+			Confirm:  confirm,
+		})
+		chatCore.Tools = registry
+
 		app.Core = chatCore
 		app.Extractor = extract.New(client, envOr(extractEnvModel, extract.DefaultModel))
 		// Only for the banner and for the hint printed when the gateway is down.
 		app.Model, app.Endpoint = cfg.Model, cfg.BaseURL
+		// Store the dbRunner so we can update sessionID/turnID per turn.
+		app.DBRunner = dbRunner
 	}
 
 	return app.Chat(ctx, cli.ChatOptions{Resume: *resume, New: *fresh})
