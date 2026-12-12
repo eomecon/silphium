@@ -178,6 +178,7 @@ func TestTurnPrintsOnceAndThrottles(t *testing.T) {
 	cmd := h.submit(answer)
 	h.run(cmd)
 
+	t.Logf("2000 个 delta → %d 帧 streamFlushMsg", h.streams)
 	if h.streams == 0 {
 		t.Fatal("一次回答没有任何 streamFlushMsg")
 	}

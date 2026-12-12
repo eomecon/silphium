@@ -21,6 +21,7 @@ Needs: tmux, a running model gateway (SILPHIUM_BASE_URL), a running SurrealDB.
 
 import argparse
 import glob
+import io
 import os
 import shutil
 import subprocess
@@ -120,8 +121,6 @@ def send_prompt(text, settle=1.0, timeout=240):
         pane = capture()
         if block_count(pane) > before and "空闲" in status_row(pane):
             return True, pane
-        if "这一轮还没结束" in pane:
-            return False, pane
         time.sleep(0.4)
     return False, pane
 
@@ -290,13 +289,16 @@ def main():
             time.sleep(0.3)
             # The model may ask to dispatch again after being refused; refuse
             # that too, so the turn can actually settle.
-            for _ in range(3):
+            after_reject = block_count(capture())
+            for _ in range(6):
                 pane = wait_idle(timeout=180)
                 if "等确认" in status_row(pane):
                     tmux("send-keys", "-t", SESSION, "-l", "--", "n")
                     time.sleep(0.5)
                     continue
-                break
+                if block_count(pane) > after_reject:
+                    break
+                time.sleep(0.5)
             responded = "等确认" not in status_row(pane) and "空闲" in status_row(pane)
             approval["rejected"] = responded and os.path.exists(target)
             print(f"拒绝路径: 模型继续回答={responded}，文件仍在={os.path.exists(target)}")
@@ -396,11 +398,14 @@ def query_task_runs(db, endpoint):
     surreal = sh([os.path.join(ROOT, "scripts/install-surreal.sh")]).stdout.strip()
     if not surreal:
         return ["（找不到 surreal，跳过）"]
-    out = sh([surreal, "sql", "-e", endpoint,
-              "-u", os.environ.get("SILPHIUM_USER", "root"),
-              "-p", os.environ.get("SILPHIUM_PASS", "root"),
-              "--ns", "silphium", "--db", db, "--hide-welcome",
-              "SELECT status, steps, string::slice(instruction, 0, 24) AS instruction FROM task_run ORDER BY started_at;"])
+    sql = ("SELECT status, steps, string::slice(instruction, 0, 20) AS instruction "
+           "FROM task_run ORDER BY started_at;")
+    out = subprocess.run(
+        [surreal, "sql", "-e", endpoint,
+         "-u", os.environ.get("SILPHIUM_USER", "root"),
+         "-p", os.environ.get("SILPHIUM_PASS", "root"),
+         "--ns", "silphium", "--db", db],
+        input=sql, capture_output=True, text=True)
     return [line for line in (out.stdout or out.stderr).splitlines() if line.strip()]
 
 
