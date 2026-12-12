@@ -31,16 +31,15 @@ type Task struct {
 }
 
 // Options configures one run.
+//
+// There is no per-command approval here: the user approves the dispatch once,
+// before the runner starts, and the runner then executes the whole task
+// without asking again.
 type Options struct {
 	// MaxSteps caps the number of model calls. Zero means the runner's default.
 	MaxSteps int
 	// OnEvent observes every step. nil disables events.
 	OnEvent func(Event)
-	// Confirm is called once per action when Mode is "confirm". Returning
-	// false aborts the run with an error that names the rejected action.
-	Confirm func(ctx context.Context, a Action) (bool, error)
-	// Mode is "yolo" or "confirm". Empty means "yolo".
-	Mode string
 }
 
 // Event is one observation from a run.
@@ -49,10 +48,20 @@ type Event struct {
 	Detail string
 }
 
-// Action is one pending action, for Confirm to judge.
-type Action struct {
-	Kind   string // shell
-	Target string // command text
+// Approval is one dispatch waiting for the user's decision. It carries what
+// the user needs to judge the task as a whole: the instruction, the directory
+// it runs in, and how many model steps it may take.
+type Approval struct {
+	Instruction string
+	Workdir     string
+	MaxSteps    int
+}
+
+// Decision is the answer to one Approval. Reason is what the user typed
+// instead of yes; it is empty for a plain refusal.
+type Decision struct {
+	Approved bool
+	Reason   string
 }
 
 // Result is what a finished run returns.
@@ -125,24 +134,26 @@ type Registry struct {
 	// execRoot is the allowed root for workdir. Empty means the process's
 	// current directory at startup.
 	execRoot string
-	// confirm is the approval callback. nil means yolo.
-	confirm func(ctx context.Context, a Action) (bool, error)
+	// approve is the dispatch approval. nil means --yes: everything runs
+	// without asking.
+	approve func(ctx context.Context, a Approval) (Decision, error)
+	// onReject records a refused dispatch. nil keeps no record.
+	onReject func(ctx context.Context, task Task, steps int, reason string) error
 	// onEvent observes every step. nil disables events.
 	onEvent func(Event)
-	// onCreate is called before the runner starts, with the task_run id.
-	onCreate func(taskRunID string)
-	// onFinish is called after the runner returns, with the terminal state.
-	onFinish func(taskRunID, status string, steps int, cost float64)
 }
 
 // RegistryConfig configures a Registry.
 type RegistryConfig struct {
 	Runner   Runner
 	ExecRoot string
-	Confirm  func(ctx context.Context, a Action) (bool, error)
+	// Approve asks once per exec_task call, before the runner starts.
+	Approve func(ctx context.Context, a Approval) (Decision, error)
+	// OnReject records a refused dispatch as an aborted task_run plus one
+	// run_event. A refusal that leaves no trace is indistinguishable from a
+	// dispatch the model never made.
+	OnReject func(ctx context.Context, task Task, steps int, reason string) error
 	OnEvent  func(Event)
-	OnCreate func(taskRunID string)
-	OnFinish func(taskRunID, status string, steps int, cost float64)
 }
 
 // NewRegistry builds a Registry. runner must not be nil.
@@ -157,10 +168,9 @@ func NewRegistry(cfg RegistryConfig) *Registry {
 	return &Registry{
 		runner:   cfg.Runner,
 		execRoot: root,
-		confirm:  cfg.Confirm,
+		approve:  cfg.Approve,
+		onReject: cfg.OnReject,
 		onEvent:  cfg.OnEvent,
-		onCreate: cfg.OnCreate,
-		onFinish: cfg.OnFinish,
 	}
 }
 
@@ -223,31 +233,43 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 	}
 
 	task := Task{Instruction: params.Instruction, Workdir: workdir}
+
+	// Approval happens here, once per dispatch, and only here: the runner
+	// executes the whole task without further prompts. A refusal is not an
+	// error, because the turn must survive it: the model gets a tool result
+	// it can act on and changes its plan.
+	if r.approve != nil {
+		decision, err := r.approve(ctx, Approval{
+			Instruction: task.Instruction,
+			Workdir:     task.Workdir,
+			MaxSteps:    params.MaxSteps,
+		})
+		if err != nil {
+			return "", err
+		}
+		if !decision.Approved {
+			reason := strings.TrimSpace(decision.Reason)
+			if reason == "" {
+				reason = "用户拒绝"
+			}
+			if r.onReject != nil {
+				// A failed record is not a failed refusal: the model still
+				// needs the answer, and a database error is not something it
+				// can act on. This matches how run_event writes fail silently.
+				_ = r.onReject(ctx, task, params.MaxSteps, reason)
+			}
+			return RejectionResult(reason), nil
+		}
+	}
+
 	opts := Options{
 		MaxSteps: params.MaxSteps,
 		OnEvent:  r.onEvent,
-		Confirm:  r.confirm,
-		Mode:     modeOf(r.confirm),
 	}
-
-	// Notify the caller that a task_run is about to start. The id is generated
-	// by the store; the caller (CLI) wires onCreate to capture it.
-	taskRunID := ""
-	if r.onCreate != nil {
-		// The caller generates the id and passes it back via a closure.
-		// For now, we just signal "about to create".
-	}
-	_ = taskRunID
 
 	result, err := r.runner.Run(ctx, task, opts)
 	if err != nil {
-		if r.onFinish != nil {
-			r.onFinish(taskRunID, "failed", 0, 0)
-		}
 		return "", err
-	}
-	if r.onFinish != nil {
-		r.onFinish(taskRunID, "done", result.Steps, result.Cost)
 	}
 	return formatResult(result), nil
 }
@@ -269,47 +291,11 @@ func (r *Registry) isWithinRoot(path string) bool {
 	return !strings.HasPrefix(rel, "..")
 }
 
-// modeOf returns the mode string for Options.
-func modeOf(confirm func(context.Context, Action) (bool, error)) string {
-	if confirm == nil {
-		return "yolo"
-	}
-	return "confirm"
-}
-
-// ConfirmRejected is the error a Runner returns when the user refused an
-// action. The tool layer catches it and turns it into a tool result instead of
-// letting the whole conversation fail.
-type ConfirmRejected struct {
-	Action Action
-	Reason string
-}
-
-func (e *ConfirmRejected) Error() string {
-	if e.Reason != "" {
-		return fmt.Sprintf("用户拒绝了命令 %q；理由：%s", e.Action.Target, e.Reason)
-	}
-	return fmt.Sprintf("用户拒绝了命令 %q", e.Action.Target)
-}
-
-// IsConfirmRejected reports whether err is a ConfirmRejected.
-func IsConfirmRejected(err error) bool {
-	var rej *ConfirmRejected
-	return errors.As(err, &rej)
-}
-
-// ConfirmRejectedMessage is the tool result handed back to the model when the
-// user refused an action. It names the command and the reason so the model can
-// try a different approach.
-func ConfirmRejectedMessage(err error) string {
-	var rej *ConfirmRejected
-	if !errors.As(err, &rej) {
-		return err.Error()
-	}
-	if rej.Reason != "" {
-		return fmt.Sprintf("用户拒绝了命令 %q；理由：%s。请换一种方案。", rej.Action.Target, rej.Reason)
-	}
-	return fmt.Sprintf("用户拒绝了命令 %q。请换一种方案。", rej.Action.Target)
+// RejectionResult is the tool result handed back to the model when the user
+// refuses a dispatch. It says what happened and what the model can do about
+// it, so the model changes its plan instead of retrying the same call.
+func RejectionResult(reason string) string {
+	return fmt.Sprintf("用户拒绝这次执行：%s。可以修改 instruction 或改用别的办法。", reason)
 }
 
 // TruncateOutput shortens s to max runes, appending a marker if truncated.

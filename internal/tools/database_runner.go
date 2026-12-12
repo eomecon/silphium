@@ -86,9 +86,6 @@ func (d *DatabaseRunner) Run(ctx context.Context, task Task, opts Options) (Resu
 	status := "done"
 	if err != nil {
 		status = "failed"
-		if IsConfirmRejected(err) {
-			status = "aborted"
-		}
 	}
 	steps := 0
 	cost := 0.0
@@ -99,4 +96,37 @@ func (d *DatabaseRunner) Run(ctx context.Context, task Task, opts Options) (Resu
 	_, _ = d.store.FinishTaskRun(writeCtx, taskRunID, status, steps, cost)
 
 	return result, err
+}
+
+// dispatchRejectedEvent is the payload of the run_event that records a
+// dispatch the user refused. Kind names what was refused, reason is the
+// user's own words (the same text the model gets), and Steps is the budget
+// that was on the prompt when the dispatch was refused.
+type dispatchRejectedEvent struct {
+	Kind   string `json:"kind"`
+	Reason string `json:"reason"`
+	Steps  int    `json:"max_steps"`
+}
+
+// Reject records a dispatch the user refused. Nothing runs, so the task_run
+// exists only as evidence: it is created and immediately finished aborted,
+// with one error row saying the dispatch itself was refused.
+func (d *DatabaseRunner) Reject(ctx context.Context, task Task, steps int, reason string) error {
+	writeCtx := context.WithoutCancel(ctx)
+	taskRun, err := d.store.CreateTaskRun(writeCtx, d.sessionID, d.turnID, task.Instruction, task.Workdir)
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(dispatchRejectedEvent{Kind: "dispatch", Reason: reason, Steps: steps})
+	if err != nil {
+		payload = json.RawMessage(`{"kind":"dispatch"}`)
+	}
+	// Same rule as the run path: a failed event write does not block the
+	// terminal state, which is what a reader relies on.
+	_, _ = d.store.AppendRunEvent(writeCtx, taskRun.ID, "error", payload)
+	_, _ = d.store.FinishTaskRun(writeCtx, taskRun.ID, "aborted", 0, 0)
+	if d.onEvent != nil {
+		d.onEvent(Event{Kind: "reject", Detail: reason})
+	}
+	return nil
 }

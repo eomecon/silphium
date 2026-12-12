@@ -142,7 +142,7 @@ queued → running → done | failed | aborted
 
 落库时序与终止态解耦：本轮只要产生过内容，就一定追加 assistant turn——正常结束是 `interrupted=false`，其余是 `interrupted=true`。中断的那条留在库里可查，但组装上下文时跳过，半截回答不能当完整回答用。用户已经看到的内容不落库，库里的历史和屏幕就会互相矛盾，下一轮模型拿到的是错上下文。
 
-v1 没有审批状态。M3 加 `exec_task` 时的审批不走独立状态机：`confirm` 档下每条命令在终端确认，拒绝不 abort 整个任务，而是把"用户拒绝 + 理由"作为工具结果回灌给模型，让它改方案（这是与 heron `Confirm` 现有 abort 语义唯一的差异，见 heron-runtime.md 第五节）。
+v1 没有审批状态。M3 加 `exec_task` 时审批也不走独立状态机：按任务授权一次——派发时确认 instruction、workdir、步数上限，批准后整个任务以 yolo 执行，中间不再逐条确认；拒绝作为工具结果回灌给模型改方案，整轮不失败。执行层细节见 heron-runtime.md 第五节。
 
 ## 六、记忆准入
 
@@ -183,7 +183,9 @@ M2 记忆已完成：`internal/memory` 是 `core.Memory` 的 SurrealDB 实现（
 
 M3 第一步已完成（tool calling 打通，未接 heron）：`internal/llm` 支持 `tools`（name + description + JSON Schema parameters）与 `tool_choice`（默认 auto），流式 `tool_calls` 按 index 累积、在 `[DONE]` 前一次性交付，消息可表达 assistant 的 tool_calls 与 role=tool 的结果；`core.Chat` 加工具轮（默认最多 6 轮，超限 `tool_rounds_exceeded`），新增 `tool.call` / `tool.result` 事件，工具失败作为结果回灌、不终止整轮。真网关验收：`get_time` 工具被真实调用、参数为合法 JSON、结果回灌到下一轮、回答引用返回值；普通对话与记忆召回行为不变。
 
-M3 第二步已完成（接 heron，M3 结束）：`internal/tools` 是工具注册表，`exec_task` 是唯一工具；`Runner` 接口包 heron.Run，测试用假 Runner 替换；`schema/0003` 建 `task_run` 表，`schema/0004` 重写 `run_event.type` 的 ASSERT；`store` 加 `CreateTaskRun`/`FinishTaskRun`/`AppendRunEvent`/`RunEvents`；CLI 加 `--yes` 跳过确认，默认 `confirm` 模式逐条询问，拒绝时把理由作为工具结果回灌。首次真网关验收没通过（`exec_task` 每次都失败），修了五处才成立，细节在 [heron-runtime.md 第五节](heron-runtime.md#五接入m3-已完成未改造-heron)。重跑通过：README 只多一行，拒绝留下一个 aborted 的 `task_run`，`run_event` seq 连续；普通对话与记忆召回不变。
+M3 第二步已完成（接 heron，M3 结束）：`internal/tools` 是工具注册表，`exec_task` 是唯一工具；`Runner` 接口包 heron.Run，测试用假 Runner 替换；`schema/0003` 建 `task_run` 表，`schema/0004` 重写 `run_event.type` 的 ASSERT；`store` 加 `CreateTaskRun`/`FinishTaskRun`/`AppendRunEvent`/`RunEvents`；CLI 加 `--yes` 跳过确认，M3 时默认 `confirm` 模式逐条询问、拒绝时把理由作为工具结果回灌（M4 第一步改成任务级授权）。首次真网关验收没通过（`exec_task` 每次都失败），修了五处才成立，细节在 [heron-runtime.md 第五节](heron-runtime.md#五接入m3-已完成未改造-heron)。重跑通过：README 只多一行，拒绝留下一个 aborted 的 `task_run`，`run_event` seq 连续；普通对话与记忆召回不变。
+
+M4 第一步已完成（审批粒度）：审批前移到工具边界，模型每次调用 `exec_task` 时确认一次 instruction/workdir/max_steps，批准后 heron 以 yolo 跑完整个任务；拒绝不调用 heron，写一条 aborted 的 `task_run` 与一条 `kind=dispatch` 的 run_event，并把理由作为工具结果回灌。逐命令确认与 `ConfirmRejected` 转换已删。真 e2e 先拒一次派发、模型改 instruction 后批准，共 2 次确认，README 只多一行。细节在 [heron-runtime.md 第五节](heron-runtime.md#五接入m3-已完成未改造-heron)。
 
 判断点：M2 跑完如果这个库对你没用，加编排也救不了它。
 
@@ -226,3 +228,4 @@ schema/              # 0001 起编号迁移，只追加
 - 2026-12-11 界面 CLI 先行，用来验证 core；不做 web；之后做 TUI。
 - 2026-12-12 M2 之前不接工具；M3 起只有一个 `exec_task`，走聊天派发，不设 `silphium run` 子命令。
 - 2026-12-12 执行器用 heron，只做接入，不改造 heron。
+- 2026-12-12 `exec_task` 审批按任务授权一次，不逐条命令确认；拒绝回灌为工具结果，不让整轮失败。细节在 heron-runtime.md 第五节。

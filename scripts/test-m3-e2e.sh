@@ -1,21 +1,22 @@
 #!/bin/bash
-# M3 end-to-end test: a throwaway git repo, one chat turn that asks silphium to
-# add a line to its README, with the terminal approving and refusing commands.
+# M4 step 1 end-to-end test: a throwaway git repo, one chat turn that asks
+# silphium to add a line to its README. Approval is per dispatch, so the
+# terminal answers once per exec_task call, not once per command.
 #
 # It runs the real binary against the real gateway and database, so it needs
 # `make db`, `make schema` and `make build` first. Nothing is interactive: the
-# script feeds stdin through a fifo and answers each confirm prompt as it
+# script feeds stdin through a fifo and answers each dispatch prompt as it
 # appears, so the run also covers piped input.
 #
 #   scripts/test-m3-e2e.sh              # evidence under var/e2e/<timestamp>/
 #   OUT=/tmp/m3 scripts/test-m3-e2e.sh  # choose the evidence directory
 #
-# What the "user" answers: commands are approved until two have been approved,
-# then the next one is refused, and everything after the refusal is approved
-# again. A command that writes is refused as soon as it appears, so the
-# refusal lands on the edit rather than on the completion marker. That is the
-# M3 acceptance: confirmations, one refusal, and the model has to change
-# approach instead of the whole turn being wasted.
+# What the "user" answers: the first dispatch is refused with a reason that
+# says to only append one line; the model rewrites the instruction and asks
+# again, and that second dispatch is approved. Acceptance: at most three
+# dispatch prompts (one refusal + one approval is the ideal), the README gains
+# exactly one line, one task_run is done and one is aborted, and every run's
+# run_event seq starts at 1 and is continuous.
 
 set -u
 cd "$(dirname "$0")/.."
@@ -62,29 +63,28 @@ sql() {
 		--ns "$NS" --db "$DB" --json --hide-welcome 2>&1)
 }
 
-# How many confirm prompts / chat prompts the transcript shows so far.
-confirm_prompts() { grep -c '执行？\[y/N/理由\] ' "$LOG" 2>/dev/null || true; }
+# How many dispatch prompts / chat prompts the transcript shows so far.
+dispatch_prompts() { grep -c '执行这次任务？\[y/N/理由\]' "$LOG" 2>/dev/null || true; }
 chat_prompts() { grep -o '你> ' "$LOG" 2>/dev/null | wc -l | tr -d ' '; }
 
-# A command that changes anything.
-WRITE_RE='>>|>|sed[[:space:]]+-i|tee|cp[[:space:]]|mv[[:space:]]|rm[[:space:]]|touch|mkdir|git[[:space:]]+(add|commit|push)|python|perl|patch|<<'
-REASON='这条不要执行，换一种方式完成'
-confirmed=0
+REASON='不要重写整个文件，只追加一行再派发一次'
+approved=0
 refused=0
+total=0
 
-# decide sets REPLY: y to approve, or the reason for a refusal. It must not run
-# in a command substitution, or the counters it changes would be lost.
+# decide sets REPLY: y to approve the dispatch, or the reason for refusing it.
+# The first dispatch is refused, everything after it is approved, which makes
+# the model rewrite its instruction and ask again. It must not run in a
+# command substitution, or the counters it changes would be lost.
 decide() {
-	local cmd=$1
 	if (( refused )); then
+		approved=$((approved + 1))
 		REPLY=y
-	elif (( confirmed >= 2 )) || [[ $cmd =~ $WRITE_RE ]]; then
+	else
 		refused=1
 		REPLY=$REASON
-	else
-		confirmed=$((confirmed + 1))
-		REPLY=y
 	fi
+	total=$((total + 1))
 }
 
 # ----------------------------------------------------------------- the run
@@ -102,14 +102,17 @@ exited=0
 answered=0
 deadline=$((SECONDS + MAX_WAIT))
 while (( SECONDS < deadline )); do
-	# Answer every confirm prompt that is waiting.
-	while (( answered < $(confirm_prompts) )); do
+	# Answer every dispatch prompt that is waiting.
+	while (( answered < $(dispatch_prompts) )); do
 		answered=$((answered + 1))
-		cmd=$(sed -n 's/^执行？\[y\/N\/理由\] //p' "$LOG" | sed -n "${answered}p")
-		decide "$cmd"
+		decide
 		answer=$REPLY
-		if [ "$answer" = y ]; then note=确认; else note=拒绝; fi
-		echo "确认框 #${answered} ${note}：${cmd}" | tee -a "$DRIVER"
+		instruction=$(grep '^  指令：' "$LOG" | sed -n "${answered}p")
+		if [ "$answer" = y ]; then
+			echo "派发 #${answered} 确认：${instruction}"
+		else
+			echo "派发 #${answered} 拒绝（理由：${answer}）：${instruction}"
+		fi | tee -a "$DRIVER"
 		printf '%s\n' "$answer" >&3
 	done
 
@@ -141,7 +144,7 @@ events=$(sql "$event_query" | tr -d '\n')
 check_events=$(sql "SELECT run, seq, type FROM run_event WHERE run INSIDE (SELECT VALUE string::concat('task_run:', record::id(id)) FROM task_run WHERE session = $session) ORDER BY run, seq;" | tr -d '\n')
 
 {
-	echo "# M3 e2e 报告"
+	echo "# M4 第一步 e2e 报告（按任务授权一次）"
 	echo
 	echo "- 时间：$(date '+%Y-%m-%d %H:%M:%S %Z')"
 	echo "- 代码：git $(git rev-parse --short HEAD)$(git diff --quiet || echo '（含未提交改动）')"
@@ -206,8 +209,9 @@ check() { # check <description> <exit status>
 
 grep -q 'Built with silphium' "$REPO/README.md"; check "README 被改（含 Built with silphium）" $?
 [ "$(grep -c 'Built with silphium' "$REPO/README.md")" = 1 ]; check "README 里这一行只出现一次" $?
-[ $refused = 1 ]; check "驱动拒绝了一次命令" $?
-[ "$confirmed" -ge 1 ] && [ "$confirmed" -le 2 ]; check "驱动在拒绝前确认了 1-2 条命令（实际 ${confirmed}）" $?
+[ "$refused" = 1 ]; check "驱动拒绝了一次派发" $?
+[ "$approved" -ge 1 ]; check "被拒后重新派发并批准（批准 ${approved} 次）" $?
+[ "$total" -ge 1 ] && [ "$total" -le 3 ]; check "派发确认次数 ≤3（实际 ${total}）" $?
 [ "$sent" = 1 ] && [ "$exited" = 1 ]; check "对话正常走完并退出" $?
 
 n_runs=$(echo "$runs" | grep -o '"id":"task_run:' | wc -l | tr -d ' ')

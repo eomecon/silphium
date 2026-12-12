@@ -63,6 +63,7 @@ chat 参数:
   --new      开新会话（默认）
   --echo     不调用模型，把输入原样回显（排查用，不花钱）
   --echo-delay  每块之间的延迟（如 20ms），仅配合 --echo
+  --yes      跳过派发确认，exec_task 直接执行
   --max-turns   回放到上下文的最近轮数，默认 20（也可用 SILPHIUM_MAX_TURNS）
 
 模型参数（chat 默认走模型，读环境变量）:
@@ -148,7 +149,7 @@ func runChat(args []string) error {
 	fresh := fs.Bool("new", false, "开一个新会话（默认行为）")
 	echoOnly := fs.Bool("echo", false, "不调用模型，把输入原样回显（排查用，不花钱）")
 	echoDelay := fs.Duration("echo-delay", 0, "echo core 每块之间的延迟，仅配合 --echo")
-	yes := fs.Bool("yes", false, "执行任务时不询问确认（yolo 模式）")
+	yes := fs.Bool("yes", false, "跳过派发确认，直接执行任务")
 
 	maxTurnsDefault, err := maxTurnsFromEnv()
 	if err != nil {
@@ -197,10 +198,11 @@ func runChat(args []string) error {
 		chatCore.Memory = memories
 
 		// Wire the tool registry. exec_task is the only tool in v1.
-		// Confirm is wired unless --yes is set.
-		var confirm func(context.Context, tools.Action) (bool, error)
+		// The user approves one dispatch unless --yes is set; the runner
+		// itself always executes the whole task without asking.
+		var approve func(context.Context, tools.Approval) (tools.Decision, error)
 		if !*yes {
-			confirm = app.ConfirmPrompt()
+			approve = app.DispatchPrompt()
 		}
 		runner := tools.NewHeronRunner(cfg.BaseURL, cfg.APIKey, cfg.Model)
 		// Wrap with DatabaseRunner to write task_run + run_event.
@@ -209,7 +211,8 @@ func runChat(args []string) error {
 		registry := tools.NewRegistry(tools.RegistryConfig{
 			Runner:   dbRunner,
 			ExecRoot: envOr("SILPHIUM_EXEC_ROOT", ""),
-			Confirm:  confirm,
+			Approve:  approve,
+			OnReject: dbRunner.Reject,
 		})
 		chatCore.Tools = registry
 

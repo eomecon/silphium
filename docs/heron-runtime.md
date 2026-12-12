@@ -41,7 +41,7 @@ runtime（外壳）：task intake → lease → 事件日志 → workspace 生�
       └── executor：heron.Run(ctx, Task{Instruction, Workdir}, Options{Mode, Confirm, MaxSteps})
 ```
 
-已经做对的四点直接可用：`Confirm` 回调当审批门、`Client` 接口换 provider、`Mode` 的 fail-fast 语义、`flow` 的中断状态可映射成 dispatch 终态。
+已经做对的四点直接可用：`Client` 接口换 provider、`Mode` 的 fail-fast 语义、`flow` 的中断状态可映射成 dispatch 终态，以及 `Confirm` 回调（silphium 现在不用它做逐条审批，见第五节）。
 
 ## 五、接入（M3 已完成，未改造 heron）
 
@@ -60,10 +60,10 @@ runtime（外壳）：task intake → lease → 事件日志 → workspace 生�
    - `exec_task` 工具，参数 `{instruction, workdir?, max_steps?}`，内部调 `heron.Run`。workdir 必须在 `SILPHIUM_EXEC_ROOT` 内，默认当前目录。
    - `OnEvent` 写进 `run_event`（字段见 plan.md 第四节）。`type` 只用 `tool.call` / `tool.result`，heron 的 `Event.Kind` 放进 `payload.kind`：assistant → `tool.call`（带命令文本），tool → `tool.result`（带输出），exit → `tool.result`（带 heron 的退出状态），system / user / done 不落。
    - 工具结果只回灌一段有界摘要（退出状态、执行器的说明、最后一条命令的输出，各截断 2000 字符），不把整段轨迹塞进上下文。
-4. 审批：`Mode` 用 `confirm`，`Confirm` 回调接到 CLI 的 y/n 提示；拒绝时**不 abort 任务**，而是把"用户拒绝 + 理由"作为工具结果回灌，让模型自己改方案。heron 的 abort 语义由工具层转成 `ConfirmRejected` 再转成工具结果。`--yes` 走 yolo。
+4. 审批：派发时在工具边界确认一次。终端显示 instruction、workdir、max_steps，问 `执行这次任务？[y/N/理由]`。批准后 heron 用 `yolo` 跑完整个任务，中间不再询问任何命令；拒绝则不调用 heron，把"用户拒绝这次执行：<理由>。可以修改 instruction 或改用别的办法。"作为工具结果回灌，整轮对话不失败。拒绝也留痕：写一条 `aborted` 的 `task_run` 和一条 `type=error` 的 run_event（payload 里 `kind=dispatch` 带理由）。`--yes` 跳过派发确认。
 5. 依赖：`go.mod` 加 `github.com/eomecon/heron v0.0.1`，本地 `replace` 到 `../heron`，等 heron 发新 tag 再换版本。
 
-验收结果（`scripts/test-m3-e2e.sh` 非交互，证据写 `var/e2e/`）：临时 git 仓库里让模型改 README，确认两次、拒绝一次落在写命令上，模型改用 python3 完成，README 只多一行；拒绝留下一个 aborted 的 `task_run`；`run_event` 每个 run 的 seq 从 1 连续。
+验收结果（`scripts/test-m3-e2e.sh` 非交互，证据写 `var/e2e/`）：临时 git 仓库里让模型改 README。第一次派发被拒（理由要求只追加一行），模型改 instruction 后第二次派发获准，整个任务 yolo 跑完；全程 2 次派发确认，README 只多一行；拒绝留下一个 aborted 的 `task_run`（run_event 里 `kind=dispatch`），跑完的那条是 done；`run_event` 每个 run 的 seq 从 1 连续。
 
 ### 接入时踩的坑
 
@@ -79,7 +79,7 @@ runtime（外壳）：task intake → lease → 事件日志 → workspace 生�
 
 ### 接入后暴露的问题
 
-- **确认次数**：改一行 README 要确认 23 次（模型每条命令都问）。按命令确认不可用，审批粒度见第七节。
+- **确认次数**：M3 按命令确认时，改一行 README 要确认 23 次，不可用；M4 第一步改成任务级授权一次（见第五节），逐条确认与 `ConfirmRejected` 的转换路径已删除。
 - **没有沙箱**：heron 的 `Local` 环境直接跑在宿主机，命令不受限、继承环境变量，默认工作目录是启动目录。`SILPHIUM_EXEC_ROOT` 只约束 `workdir` 参数，不约束命令本身（`cd` 到别处照样跑）。
 - 事件与终态写失败仍静默；`run_event` 没有逐条命令的退出码；模型不知道可用 workdir 有哪些。
 
@@ -94,5 +94,4 @@ runtime（外壳）：task intake → lease → 事件日志 → workspace 生�
 
 ## 七、待定
 
-- 审批粒度：现在是每条命令确认，实测改一行 README 要确认 23 次，不可用。候选是"按任务授权一次"或"只对写操作确认"。倾向前者：派发时用户已经看过 instruction，逐条确认只是把同一个决定问 20 遍。
 - 一次 `exec_task` 算不算一条记忆来源？按 plan.md 第六节，只有对话轮次进记忆；执行记录要不要也抽取，等真用过一段再定。

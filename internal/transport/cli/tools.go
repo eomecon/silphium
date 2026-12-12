@@ -9,40 +9,42 @@ import (
 	"github.com/eomecon/silphium/internal/tools"
 )
 
-// ConfirmPrompt returns the approval callback for exec_task.
+// DispatchPrompt returns the approval callback for exec_task.
+//
+// It asks once per dispatch, before the runner starts. Confirming every
+// command instead turned one decision into dozens of prompts (23 for a
+// one-line README edit), while the user had already read the instruction.
 //
 // It shares the chat loop's line source instead of opening a second reader on
 // the same input: the loop's reader buffers ahead, so with piped input a
-// second scanner would find nothing left and every command would look
+// second scanner would find nothing left and every dispatch would look
 // refused. The callback is only valid while a turn is running, which is the
 // only time a tool can ask.
-func (a *App) ConfirmPrompt() func(context.Context, tools.Action) (bool, error) {
-	return a.confirm
+func (a *App) DispatchPrompt() func(context.Context, tools.Approval) (tools.Decision, error) {
+	return a.approveDispatch
 }
 
-func (a *App) confirm(ctx context.Context, act tools.Action) (bool, error) {
-	fmt.Fprintf(a.Out, "\n执行？[y/N/理由] %s\n> ", act.Target)
+func (a *App) approveDispatch(ctx context.Context, ap tools.Approval) (tools.Decision, error) {
+	fmt.Fprintf(a.Out, "派发任务：\n  指令：%s\n  目录：%s\n  步数上限：%d\n执行这次任务？[y/N/理由] > ",
+		ap.Instruction, ap.Workdir, ap.MaxSteps)
 	select {
 	case <-ctx.Done():
-		return false, ctx.Err()
+		return tools.Decision{}, ctx.Err()
 	case line, ok := <-a.lines:
 		if !ok {
-			// Nobody is left to approve, so the command must not run.
-			return false, &tools.ConfirmRejected{Action: act, Reason: "输入已结束，无法确认"}
+			// Nobody is left to approve, so nothing may run.
+			return tools.Decision{Reason: "输入已结束，无法确认"}, nil
 		}
 		line = strings.TrimSpace(line)
 		if line == "y" || line == "Y" || line == "yes" {
-			return true, nil
+			return tools.Decision{Approved: true}, nil
 		}
-		// Anything else is a rejection. The text is the reason.
+		// Anything else is a refusal. The text is the reason.
 		reason := line
-		if reason == "" || reason == "n" || reason == "N" || line == "no" {
+		if reason == "" || reason == "n" || reason == "N" || reason == "no" {
 			reason = "用户拒绝"
 		}
-		return false, &tools.ConfirmRejected{
-			Action: act,
-			Reason: reason,
-		}
+		return tools.Decision{Reason: reason}, nil
 	}
 }
 

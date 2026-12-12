@@ -3,7 +3,6 @@ package tools
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -42,39 +41,26 @@ func TestHeronOptionsTokenNeverEmpty(t *testing.T) {
 	}
 }
 
-// TestHeronOptionsWiresCallbacks checks the confirm and event adapters, which
-// are the two things silphium adds on top of heron.Run.
-func TestHeronOptionsWiresCallbacks(t *testing.T) {
+// TestHeronOptionsAlwaysYolo checks the event adapter and that heron is
+// asked for no per-command approval: the dispatch was approved once at the
+// tool boundary, so every run is yolo.
+func TestHeronOptionsAlwaysYolo(t *testing.T) {
 	h := NewHeronRunner("http://gw/v1", "", "")
-	var (
-		seen   []string
-		asked  []Action
-		answer = true
-	)
+	var seen []string
 	opts := h.heronOptions(context.Background(), Options{
-		Mode:    "confirm",
 		OnEvent: func(e Event) { seen = append(seen, e.Kind) },
-		Confirm: func(_ context.Context, a Action) (bool, error) {
-			asked = append(asked, a)
-			return answer, nil
-		},
 	})
-	if opts.OnEvent == nil || opts.Confirm == nil || opts.Mode != "confirm" {
-		t.Fatalf("callbacks not wired: %+v", opts)
+	if opts.OnEvent == nil || opts.Confirm != nil || opts.Mode != heron.ModeYolo {
+		t.Fatalf("options = %+v", opts)
 	}
 	opts.OnEvent(heron.Event{Kind: "assistant", Detail: "ls"})
 	if len(seen) != 1 || seen[0] != "assistant" {
 		t.Fatalf("events = %v", seen)
 	}
-	ok, err := opts.Confirm(context.Background(), heron.Action{Kind: "shell", Target: "ls"})
-	if err != nil || !ok || len(asked) != 1 || asked[0].Target != "ls" {
-		t.Fatalf("confirm = %v, %v, asked %+v", ok, err, asked)
-	}
 
-	// Without callbacks heron gets none, and the mode is heron's zero value,
-	// which it treats as yolo.
+	// A bare Options still asks heron for yolo, not its zero value.
 	bare := h.heronOptions(context.Background(), Options{})
-	if bare.OnEvent != nil || bare.Confirm != nil || bare.Mode != "" {
+	if bare.OnEvent != nil || bare.Confirm != nil || bare.Mode != heron.ModeYolo {
 		t.Fatalf("bare options = %+v", bare)
 	}
 }
@@ -155,21 +141,24 @@ func TestHeronRunnerRunsAgainstGateway(t *testing.T) {
 	}
 }
 
-// TestExtractRejectedAction checks the command text survives heron's %q
-// formatting, since it is what the model is told was refused.
-func TestExtractRejectedAction(t *testing.T) {
-	tests := []struct {
-		name, err, want string
-	}{
-		{"plain", `heron: action rejected: shell "ls -la"`, "ls -la"},
-		{"inner quotes", `heron: action rejected: shell "echo \"Built with silphium\" >> README.md"`, `echo "Built with silphium" >> README.md`},
-		{"not a rejection", `heron: run ended with exit status "LimitsExceeded" after 5 model call(s)`, ""},
+// TestRunTrackerKeepsEvidenceBeforeMarker: the last command of a submitted run
+// usually only echoes the completion marker. Its output is empty then, so the
+// evidence the task asked for is the command before it, not "".
+func TestRunTrackerKeepsEvidenceBeforeMarker(t *testing.T) {
+	track := &runTracker{}
+	track.observe(Event{Kind: kindTool, Detail: "A simple test project.\nBuilt with silphium\n"})
+	track.observe(Event{Kind: kindTool, Detail: submitMarker + "\n"})
+	track.observe(Event{Kind: kindExit, Detail: "Submitted"})
+	if !strings.Contains(track.lastOutput, "Built with silphium") {
+		t.Fatalf("lastOutput = %q, want the output before the bare marker", track.lastOutput)
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := extractRejectedAction(errors.New(tc.err)); got != tc.want {
-				t.Fatalf("extractRejectedAction = %q, want %q", got, tc.want)
-			}
-		})
+
+	// A marker command that prints real output keeps that output.
+	track = &runTracker{}
+	track.observe(Event{Kind: kindTool, Detail: "old output"})
+	track.observe(Event{Kind: kindTool, Detail: submitMarker + "\nhello\n"})
+	track.observe(Event{Kind: kindExit, Detail: "Submitted"})
+	if got := strings.TrimSpace(track.lastOutput); got != "hello" {
+		t.Fatalf("lastOutput = %q, want %q", got, "hello")
 	}
 }

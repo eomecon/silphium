@@ -51,30 +51,138 @@ func TestExecTaskSuccess(t *testing.T) {
 	}
 }
 
-func TestExecTaskConfirmRejected(t *testing.T) {
-	runner := &fakeRunner{
-		err: &ConfirmRejected{
-			Action: Action{Kind: "shell", Target: "rm -rf /"},
-			Reason: "太危险",
-		},
+// scriptedApprover answers each dispatch from a script and records what the
+// user was shown, so a test can assert the prompt happened exactly once.
+type scriptedApprover struct {
+	calls   []Approval
+	answers []Decision
+}
+
+func (s *scriptedApprover) approve(_ context.Context, a Approval) (Decision, error) {
+	s.calls = append(s.calls, a)
+	if len(s.calls) > len(s.answers) {
+		return Decision{Approved: true}, nil
 	}
+	return s.answers[len(s.calls)-1], nil
+}
+
+// rejectedDispatch is one refused dispatch as the recorder saw it.
+type rejectedDispatch struct {
+	task   Task
+	steps  int
+	reason string
+}
+
+type rejectRecorder struct {
+	calls []rejectedDispatch
+}
+
+func (r *rejectRecorder) record(_ context.Context, task Task, steps int, reason string) error {
+	r.calls = append(r.calls, rejectedDispatch{task: task, steps: steps, reason: reason})
+	return nil
+}
+
+// TestExecTaskApprovedOnce: one dispatch, one question, one runner call. The
+// whole task then runs on that single answer.
+func TestExecTaskApprovedOnce(t *testing.T) {
+	runner := &fakeRunner{result: Result{Output: "done", Steps: 3}}
+	approver := &scriptedApprover{answers: []Decision{{Approved: true}}}
+	registry := NewRegistry(RegistryConfig{
+		Runner:   runner,
+		ExecRoot: t.TempDir(),
+		Approve:  approver.approve,
+	})
+
+	workdir := registry.execRoot
+	args := json.RawMessage(`{"instruction":"test task","workdir":"` + workdir + `","max_steps":5}`)
+	output, err := registry.Execute(context.Background(), "exec_task", args)
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	if output != "done" {
+		t.Fatalf("output = %q, want %q", output, "done")
+	}
+	if len(approver.calls) != 1 {
+		t.Fatalf("approved %d times, want exactly 1", len(approver.calls))
+	}
+	if a := approver.calls[0]; a.Instruction != "test task" || a.Workdir != workdir || a.MaxSteps != 5 {
+		t.Fatalf("approval = %+v", a)
+	}
+	if len(runner.calls) != 1 {
+		t.Fatalf("runner called %d times, want 1", len(runner.calls))
+	}
+}
+
+// TestExecTaskDispatchRejected: a refusal runs nothing, records an aborted
+// dispatch, and comes back as a normal tool result so the turn survives and
+// the model can change its plan.
+func TestExecTaskDispatchRejected(t *testing.T) {
+	runner := &fakeRunner{}
+	approver := &scriptedApprover{answers: []Decision{{Reason: "先别动这个仓库"}}}
+	recorder := &rejectRecorder{}
+	registry := NewRegistry(RegistryConfig{
+		Runner:   runner,
+		ExecRoot: t.TempDir(),
+		Approve:  approver.approve,
+		OnReject: recorder.record,
+	})
+
+	workdir := registry.execRoot
+	args := json.RawMessage(`{"instruction":"改 README","workdir":"` + workdir + `","max_steps":7}`)
+	output, err := registry.Execute(context.Background(), "exec_task", args)
+	if err != nil {
+		t.Fatalf("a refused dispatch must not fail the tool call: %v", err)
+	}
+	if !strings.Contains(output, "用户拒绝这次执行") || !strings.Contains(output, "先别动这个仓库") {
+		t.Fatalf("result = %q, want the refusal and the reason", output)
+	}
+	if !strings.Contains(output, "修改 instruction") {
+		t.Fatalf("result = %q, want the model told what it can do", output)
+	}
+	if len(runner.calls) != 0 {
+		t.Fatalf("runner was called %d times after a refusal, want 0", len(runner.calls))
+	}
+	if len(recorder.calls) != 1 {
+		t.Fatalf("recorded %d refused dispatches, want 1", len(recorder.calls))
+	}
+	if got := recorder.calls[0]; got.task.Instruction != "改 README" || got.task.Workdir != workdir || got.steps != 7 || got.reason != "先别动这个仓库" {
+		t.Fatalf("recorded = %+v", got)
+	}
+}
+
+// TestExecTaskEmptyReasonNamesTheRefusal: a bare refusal still gives the model
+// a reason to work with instead of an empty sentence.
+func TestExecTaskEmptyReasonNamesTheRefusal(t *testing.T) {
+	approver := &scriptedApprover{answers: []Decision{{}}}
+	registry := NewRegistry(RegistryConfig{
+		Runner:   &fakeRunner{},
+		ExecRoot: t.TempDir(),
+		Approve:  approver.approve,
+	})
+	output, err := registry.Execute(context.Background(), "exec_task",
+		json.RawMessage(`{"instruction":"x","workdir":"`+registry.execRoot+`"}`))
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !strings.Contains(output, "用户拒绝") {
+		t.Fatalf("result = %q", output)
+	}
+}
+
+// TestExecTaskWithoutApprovalRuns: --yes wires no Approve callback, so nothing
+// is asked and the runner starts directly.
+func TestExecTaskWithoutApprovalRuns(t *testing.T) {
+	runner := &fakeRunner{result: Result{Output: "ok"}}
 	registry := NewRegistry(RegistryConfig{
 		Runner:   runner,
 		ExecRoot: t.TempDir(),
 	})
-
-	workdir := registry.execRoot
-	args := json.RawMessage(`{"instruction":"test","workdir":"` + workdir + `"}`)
-	_, err := registry.Execute(context.Background(), "exec_task", args)
-	if err == nil {
-		t.Fatal("expected error, got nil")
+	if _, err := registry.Execute(context.Background(), "exec_task",
+		json.RawMessage(`{"instruction":"x","workdir":"`+registry.execRoot+`"}`)); err != nil {
+		t.Fatalf("Execute: %v", err)
 	}
-	if !IsConfirmRejected(err) {
-		t.Fatalf("error is not ConfirmRejected: %v", err)
-	}
-	msg := ConfirmRejectedMessage(err)
-	if !strings.Contains(msg, "rm -rf /") || !strings.Contains(msg, "太危险") {
-		t.Fatalf("message = %q, want it to name the command and reason", msg)
+	if len(runner.calls) != 1 {
+		t.Fatalf("runner called %d times, want 1", len(runner.calls))
 	}
 }
 
@@ -156,19 +264,23 @@ func TestExecTaskEmptyInstruction(t *testing.T) {
 
 func TestExecTaskMaxStepsClamped(t *testing.T) {
 	runner := &fakeRunner{result: Result{Output: "ok"}}
+	approver := &scriptedApprover{answers: []Decision{{Approved: true}}}
 	registry := NewRegistry(RegistryConfig{
 		Runner:   runner,
 		ExecRoot: t.TempDir(),
+		Approve:  approver.approve,
 	})
 
-	// max_steps > 30 should be clamped.
+	// max_steps > 30 should be clamped, and the clamped budget is what the
+	// user is shown: the prompt must not promise a runtime that cannot happen.
 	args := json.RawMessage(`{"instruction":"test","workdir":"` + registry.execRoot + `","max_steps":100}`)
 	_, err := registry.Execute(context.Background(), "exec_task", args)
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
 	}
-	// The runner sees the clamped value via Options, but we can't inspect it
-	// from here. Just verify it didn't error.
+	if len(approver.calls) != 1 || approver.calls[0].MaxSteps != 30 {
+		t.Fatalf("approval = %+v, want one approval with max_steps 30", approver.calls)
+	}
 }
 
 func TestTruncateOutput(t *testing.T) {
