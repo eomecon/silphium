@@ -96,6 +96,12 @@ func (s *Store) AppendRunEvent(ctx context.Context, runID, eventType string, pay
 }
 
 func (s *Store) appendRunEvent(ctx context.Context, runID, eventType string, payload json.RawMessage) (RunEvent, error) {
+	// The driver sends []byte as a binary value, which the `object` field
+	// rejects, so the payload travels as a decoded value instead.
+	payloadValue, err := eventPayloadValue(payload)
+	if err != nil {
+		return RunEvent{}, err
+	}
 	rows, err := list[runEventRow](ctx, s.db, `
 		CREATE run_event SET
 			run = $run,
@@ -106,7 +112,7 @@ func (s *Store) appendRunEvent(ctx context.Context, runID, eventType string, pay
 		map[string]any{
 			"run":     runID,
 			"type":    eventType,
-			"payload": payload,
+			"payload": payloadValue,
 		})
 	if err != nil {
 		if isRunEventSeqConflict(err) {
@@ -118,6 +124,19 @@ func (s *Store) appendRunEvent(ctx context.Context, runID, eventType string, pay
 		return RunEvent{}, fmt.Errorf("追加 run_event 没有返回记录")
 	}
 	return rows[0].runEvent(), nil
+}
+
+// eventPayloadValue turns a JSON payload into the value the driver can send.
+// Empty means no payload, which the schema accepts as none.
+func eventPayloadValue(payload json.RawMessage) (any, error) {
+	if len(payload) == 0 {
+		return nil, nil
+	}
+	var value any
+	if err := json.Unmarshal(payload, &value); err != nil {
+		return nil, fmt.Errorf("payload 不是合法 JSON: %w", err)
+	}
+	return value, nil
 }
 
 // appendEventWithRetry tolerates one lost race on (run, seq).
@@ -208,17 +227,20 @@ type runEventRow struct {
 	Run       string           `json:"run"`
 	Seq       int              `json:"seq"`
 	Type      string           `json:"type"`
-	Payload   json.RawMessage  `json:"payload"`
+	Payload   map[string]any   `json:"payload"`
 	CreatedAt time.Time        `json:"created_at"`
 }
 
 func (r runEventRow) runEvent() RunEvent {
+	// The payload is decoded as a map on the way in: the driver cannot
+	// deliver an object straight into json.RawMessage.
+	payload, _ := json.Marshal(r.Payload)
 	return RunEvent{
 		ID:        recordID(r.ID),
 		Run:       r.Run,
 		Seq:       r.Seq,
 		Type:      r.Type,
-		Payload:   r.Payload,
+		Payload:   payload,
 		CreatedAt: r.CreatedAt,
 	}
 }

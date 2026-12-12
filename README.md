@@ -36,6 +36,7 @@ SILPHIUM_API_KEY=                             # 可选，有就发 Bearer
 SILPHIUM_TIMEOUT=120s
 SILPHIUM_MAX_TURNS=20                         # 回放到上下文里的最近轮数
 SILPHIUM_EXTRACT_MODEL=deepseek-v4.1-flash    # 抽取记忆用的小模型（默认值）
+SILPHIUM_EXEC_ROOT=/path/to/project          # exec_task 能操作的目录范围，默认当前目录（可选）
 ```
 
 不接模型、只排查输入输出时用 `./bin/silphium chat --echo`，它把输入原样回显。

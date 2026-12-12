@@ -53,7 +53,9 @@ func TestSchemaDefinesWhatPlanRequires(t *testing.T) {
 			if strings.HasPrefix(strings.ToUpper(stmt), "USE ") {
 				continue // selecting ns/db is idempotent on its own
 			}
-			if !strings.Contains(stmt, "IF NOT EXISTS") {
+			// Idempotent means IF NOT EXISTS or OVERWRITE: the first skips
+			// what exists, the second rewrites it to the same definition.
+			if !strings.Contains(stmt, "IF NOT EXISTS") && !strings.Contains(stmt, "OVERWRITE") {
 				t.Errorf("%s: statement is not idempotent: %s", migration.Name, stmt)
 			}
 		}
@@ -68,6 +70,9 @@ func TestSchemaDefinesWhatPlanRequires(t *testing.T) {
 		"DEFINE ANALYZER IF NOT EXISTS zh", "DEFINE ANALYZER IF NOT EXISTS en",
 		"turn_content_ft", "memory_content_ft", "doc_title_ft", "doc_body_ft",
 		"turn_session_seq", "memory_dedupe",
+		// run_event.type must accept the tool events; 0003's IF NOT EXISTS
+		// could not widen it on an existing database, 0004 does.
+		"DEFINE FIELD OVERWRITE type ON run_event",
 		"DEFINE FIELD IF NOT EXISTS interrupted ON turn TYPE bool",
 	}
 	for _, want := range required {
