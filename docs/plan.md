@@ -163,6 +163,8 @@ v1 没有审批状态。M3 加 `exec_task` 时审批也不走独立状态机：�
 
 M3 之前没有工具，知识几乎全部来自"你贴给它的东西"，所以 `attach` 不是附属功能，是主要入口之一。M3 之后 `exec_task` 的执行记录成为第二类来源，是否也抽取记忆见 heron-runtime.md 第七节。
 
+M4 起记忆层展开：增删改查、常驻核心、按需检索、自动沉淀与整理、会话压缩。数据模型变更、预算、基准与调研结论在 [memory-redesign.md](memory-redesign.md)，本文只留三条规则与流程骨架。
+
 ## 七、里程碑
 
 | | 内容 | 验收 |
@@ -170,10 +172,13 @@ M3 之前没有工具，知识几乎全部来自"你贴给它的东西"，所以
 | M0 骨架 | `surreal start`、`schema/0001_init.surql` 幂等执行、`silphium chat` echo | 重启进程后 turn 还在 |
 | M1 对话 | 模型接入（OpenAI 兼容 base_url）、流式输出、会话恢复、最近 N 轮 + 附件组装 | 50 轮后仍能答出"第一句话是什么" |
 | M2 记忆 | 抽取、确认、召回注入、回溯出处 | 新开会话，它引用一条几天前的记忆并能给出出处 |
-| M3 执行 | `internal/llm` 支持 tool_calls、core 加工具轮、`exec_task` 接 heron、事件写 `run_event`、终端确认 | 对话里让它改一个文件：命令逐条可见、拒绝一次后它换方案、`run_event` 有完整记录 |
-| M4 TUI | 终端界面（bubbletea），复用同一 core | 换界面时 core 一行不改 |
+| M3 执行 | `internal/llm` 支持 tool_calls、core 加工具轮、`exec_task` 接 heron、事件写 `run_event`、派发时确认一次 | 对话里让它改一个文件：命令逐条可见、拒绝一次后它换方案、`run_event` 有完整记录 |
+| M4 记忆管理 | 改/合并/软删/恢复/pin、`/mem show`、`recall_memory` 工具、常驻核心 + 检索排序 | 改一条记忆后召回新正文且旧行可查；`forget` 后不再命中、`restore` 可恢复；模型主动调用 `recall_memory` 并答对 |
+| M5 沉淀与整理 | 执行结论沉淀、`/mem tidy`、`stale-suggest` | 10 条近义候选整理成 2–3 条且出处保留 |
+| M6 会话压缩 | `conversation_summary`、token 预算触发、滑动窗口 + 滚动摘要、`/compact` | 40 轮压到预算内且能答出第 3 轮的约定；压缩失败退回截断不中断 |
+| M7 TUI | 终端界面（bubbletea），复用同一 core | 换界面时 core 一行不改 |
 
-编排与远端 runtime 在 M4 之后另立计划。执行层的现状、缺口与接入细节在 [heron-runtime.md](heron-runtime.md)，本文只定顺序与验收。
+编排与远端 runtime 在 M7 之后另立计划。执行层的现状、缺口与接入细节在 [heron-runtime.md](heron-runtime.md)，记忆与上下文的展开（调研、数据模型变更、预算、基准）在 [memory-redesign.md](memory-redesign.md)，本文只定顺序与验收。
 
 M0 已完成并验收（afc57ea）：doctor 连上 4.0.2、schema 幂等、chat 两句后 `--resume` 读到 4 个 turn、重启进程数据仍在、`go list -deps ./internal/core` 不含 store/transport。评审出的两个 P0（assistant 落库时序、缺 `run.end` 被当成功）与 seq 冲突重试已修：中断的半截回复带 `turn.interrupted` 落库、不进上下文，schema 由 `schema/0002_turn_interrupted.surql` 补字段。
 
@@ -183,9 +188,9 @@ M2 记忆已完成：`internal/memory` 是 `core.Memory` 的 SurrealDB 实现（
 
 M3 第一步已完成（tool calling 打通，未接 heron）：`internal/llm` 支持 `tools`（name + description + JSON Schema parameters）与 `tool_choice`（默认 auto），流式 `tool_calls` 按 index 累积、在 `[DONE]` 前一次性交付，消息可表达 assistant 的 tool_calls 与 role=tool 的结果；`core.Chat` 加工具轮（默认最多 6 轮，超限 `tool_rounds_exceeded`），新增 `tool.call` / `tool.result` 事件，工具失败作为结果回灌、不终止整轮。真网关验收：`get_time` 工具被真实调用、参数为合法 JSON、结果回灌到下一轮、回答引用返回值；普通对话与记忆召回行为不变。
 
-M3 第二步已完成（接 heron，M3 结束）：`internal/tools` 是工具注册表，`exec_task` 是唯一工具；`Runner` 接口包 heron.Run，测试用假 Runner 替换；`schema/0003` 建 `task_run` 表，`schema/0004` 重写 `run_event.type` 的 ASSERT；`store` 加 `CreateTaskRun`/`FinishTaskRun`/`AppendRunEvent`/`RunEvents`；CLI 加 `--yes` 跳过确认，M3 时默认 `confirm` 模式逐条询问、拒绝时把理由作为工具结果回灌（M4 第一步改成任务级授权）。首次真网关验收没通过（`exec_task` 每次都失败），修了五处才成立，细节在 [heron-runtime.md 第五节](heron-runtime.md#五接入m3-已完成未改造-heron)。重跑通过：README 只多一行，拒绝留下一个 aborted 的 `task_run`，`run_event` seq 连续；普通对话与记忆召回不变。
+M3 第二步已完成（接 heron，M3 结束）：`internal/tools` 是工具注册表，`exec_task` 是唯一工具；`Runner` 接口包 heron.Run，测试用假 Runner 替换；`schema/0003` 建 `task_run` 表，`schema/0004` 重写 `run_event.type` 的 ASSERT；`store` 加 `CreateTaskRun`/`FinishTaskRun`/`AppendRunEvent`/`RunEvents`；CLI 加 `--yes` 跳过确认，M3 时默认 `confirm` 模式逐条询问、拒绝时把理由作为工具结果回灌（M3 收尾改成任务级授权）。首次真网关验收没通过（`exec_task` 每次都失败），修了五处才成立，细节在 [heron-runtime.md 第五节](heron-runtime.md#五接入m3-已完成未改造-heron)。重跑通过：README 只多一行，拒绝留下一个 aborted 的 `task_run`，`run_event` seq 连续；普通对话与记忆召回不变。
 
-M4 第一步已完成（审批粒度）：审批前移到工具边界，模型每次调用 `exec_task` 时确认一次 instruction/workdir/max_steps，批准后 heron 以 yolo 跑完整个任务；拒绝不调用 heron，写一条 aborted 的 `task_run` 与一条 `kind=dispatch` 的 run_event，并把理由作为工具结果回灌。逐命令确认与 `ConfirmRejected` 转换已删。真 e2e 先拒一次派发、模型改 instruction 后批准，共 2 次确认，README 只多一行。细节在 [heron-runtime.md 第五节](heron-runtime.md#五接入m3-已完成未改造-heron)。
+M3 收尾已完成（审批粒度，原记作 M4 第一步）：审批前移到工具边界，模型每次调用 `exec_task` 时确认一次 instruction/workdir/max_steps，批准后 heron 以 yolo 跑完整个任务；拒绝不调用 heron，写一条 aborted 的 `task_run` 与一条 `kind=dispatch` 的 run_event，并把理由作为工具结果回灌。逐命令确认与 `ConfirmRejected` 转换已删。真 e2e 先拒一次派发、模型改 instruction 后批准，共 2 次确认，README 只多一行。细节在 [heron-runtime.md 第五节](heron-runtime.md#五接入m3-已完成未改造-heron)。
 
 判断点：M2 跑完如果这个库对你没用，加编排也救不了它。
 
@@ -219,8 +224,9 @@ schema/              # 0001 起编号迁移，只追加
 
 | 文件 | 负责 | 不写 |
 | --- | --- | --- |
-| `docs/plan.md`（本文件） | 范围、分层接口、数据模型、生命周期、记忆准入、里程碑、验收、已决项 | 执行器的实现细节 |
+| `docs/plan.md`（本文件） | 范围、分层接口、数据模型、生命周期、记忆准入、里程碑、验收、已决项 | 执行器的实现细节、记忆与上下文的展开 |
 | `docs/heron-runtime.md` | heron 的现状与缺口、聊天派发的接入细节、heron 自身改造清单 | 表结构、里程碑、接口签名 |
+| `docs/memory-redesign.md` | 记忆与上下文的展开：调研、数据模型变更、增删改查、沉淀与整理、会话压缩、预算、基准 | 范围、里程碑编号、接口签名 |
 
 ## 十、已决
 
@@ -229,3 +235,7 @@ schema/              # 0001 起编号迁移，只追加
 - 2026-12-12 M2 之前不接工具；M3 起只有一个 `exec_task`，走聊天派发，不设 `silphium run` 子命令。
 - 2026-12-12 执行器用 heron，只做接入，不改造 heron。
 - 2026-12-12 `exec_task` 审批按任务授权一次，不逐条命令确认；拒绝回灌为工具结果，不让整轮失败。细节在 heron-runtime.md 第五节。
+- 2026-12-12 记忆只追加不覆盖：`superseded_by` 保留链接，`valid_from/valid_until` 负责时间语义；用户要的"删/改"对外是操作语义，底层是失效标记，可恢复。
+- 2026-12-12 常驻核心（`pinned`）每轮注入，总预算 1200 字符；其余靠检索，排序融合 FTS + 重要度 + 最近使用。
+- 2026-12-12 会话压缩按 token 预算触发，不按轮数；滑动窗口 + 滚动摘要；压缩失败退回截断不中断。
+- 2026-12-12 里程碑重排：M4 记忆管理、M5 沉淀与整理、M6 会话压缩、M7 TUI。审批粒度归 M3 收尾。
