@@ -206,7 +206,7 @@ func (m *Memory) Adopt(ctx context.Context, id string) error {
 	}
 
 	if _, err := store.QueryMany[row](ctx, m.store,
-		`UPDATE type::record($id) SET status = 'adopted';`, map[string]any{"id": id}); err != nil {
+		`UPDATE type::record($id) SET status = 'adopted';`, map[string]any{"id": recordRef(id)}); err != nil {
 		return fmt.Errorf("入册失败: %w", err)
 	}
 
@@ -240,7 +240,7 @@ func (m *Memory) Drop(ctx context.Context, id string) error {
 		return nil
 	}
 	if _, err := store.QueryMany[row](ctx, m.store,
-		`UPDATE type::record($id) SET status = 'stale';`, map[string]any{"id": id}); err != nil {
+		`UPDATE type::record($id) SET status = 'stale';`, map[string]any{"id": recordRef(id)}); err != nil {
 		return fmt.Errorf("作废失败: %w", err)
 	}
 	return nil
@@ -249,7 +249,7 @@ func (m *Memory) Drop(ctx context.Context, id string) error {
 // Get loads one memory whatever its status.
 func (m *Memory) Get(ctx context.Context, id string) (core.Item, error) {
 	rows, err := store.QueryMany[row](ctx, m.store,
-		`SELECT `+selectFields+` FROM type::record($id);`, map[string]any{"id": id})
+		`SELECT `+selectFields+` FROM type::record($id);`, map[string]any{"id": recordRef(id)})
 	if err != nil {
 		return core.Item{}, fmt.Errorf("查询记忆失败: %w", err)
 	}
@@ -362,7 +362,7 @@ func (m *Memory) MarkUsed(ctx context.Context, ids []string) error {
 		}
 		if _, err := store.QueryMany[row](ctx, m.store,
 			`UPDATE type::record($id) SET use_count = use_count + 1, last_used_at = time::now();`,
-			map[string]any{"id": id}); err != nil {
+			map[string]any{"id": recordRef(id)}); err != nil {
 			return fmt.Errorf("回写使用次数失败: %w", err)
 		}
 	}
@@ -514,7 +514,7 @@ func (m *Memory) Edit(ctx context.Context, id, newContent string) (string, error
 	// Mark the old row stale with valid_until=now.
 	if _, err := store.QueryMany[row](ctx, m.store,
 		`UPDATE type::record($id) SET status = 'stale', valid_until = time::now();`,
-		map[string]any{"id": id}); err != nil {
+		map[string]any{"id": recordRef(id)}); err != nil {
 		return "", fmt.Errorf("作废旧记忆失败: %w", err)
 	}
 
@@ -646,7 +646,7 @@ func (m *Memory) Forget(ctx context.Context, id string) error {
 	}
 	if _, err := store.QueryMany[row](ctx, m.store,
 		`UPDATE type::record($id) SET status = 'deleted', deleted_at = time::now(), valid_until = time::now();`,
-		map[string]any{"id": id}); err != nil {
+		map[string]any{"id": recordRef(id)}); err != nil {
 		return fmt.Errorf("软删失败: %w", err)
 	}
 	return nil
@@ -663,7 +663,7 @@ func (m *Memory) Restore(ctx context.Context, id string) error {
 	}
 	if _, err := store.QueryMany[row](ctx, m.store,
 		`UPDATE type::record($id) SET status = 'adopted', deleted_at = NONE, valid_until = NONE;`,
-		map[string]any{"id": id}); err != nil {
+		map[string]any{"id": recordRef(id)}); err != nil {
 		return fmt.Errorf("恢复失败: %w", err)
 	}
 	return nil
@@ -680,7 +680,7 @@ func (m *Memory) Pin(ctx context.Context, id string) error {
 	}
 	if _, err := store.QueryMany[row](ctx, m.store,
 		`UPDATE type::record($id) SET pinned = true;`,
-		map[string]any{"id": id}); err != nil {
+		map[string]any{"id": recordRef(id)}); err != nil {
 		return fmt.Errorf("pin 失败: %w", err)
 	}
 	return nil
@@ -697,7 +697,7 @@ func (m *Memory) Unpin(ctx context.Context, id string) error {
 	}
 	if _, err := store.QueryMany[row](ctx, m.store,
 		`UPDATE type::record($id) SET pinned = false;`,
-		map[string]any{"id": id}); err != nil {
+		map[string]any{"id": recordRef(id)}); err != nil {
 		return fmt.Errorf("unpin 失败: %w", err)
 	}
 	return nil
