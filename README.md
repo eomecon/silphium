@@ -153,7 +153,7 @@ M0–M6b 已完成：骨架、模型接入、记忆抽取与增删改查、常�
 中断（模型报错、Ctrl-C）时屏幕上已经出现的半截回复会存成中断态（`turn.interrupted`）：
 留在库里可查，但不进入下一轮上下文，不会被当成完整回答。Ctrl-C 会以 130 退出，并提示用 `--resume` 续会话。
 
-设计与后续里程碑见 `docs/plan.md`，记忆与压缩的设计取舍见 `docs/memory-redesign.md`，TUI 的调研与设计见 `docs/tui-design.md`。
+设计与后续里程碑见 `docs/plan.md`，记忆与压缩的设计取舍见 `docs/memory-redesign.md`，TUI 的调研与设计见 `docs/tui-design.md`，会话的查看/恢复/回收见 `docs/sessions.md`。
 
 ## 协议
 
