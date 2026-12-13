@@ -10,6 +10,8 @@
 
 A single-user personal agent running on your machine: chat in the terminal, everything lands in SurrealDB, searchable and traceable.
 
+> ⚠️ Not yet stable; features are still being filled in.
+
 ## Capabilities
 
 - **Chat**: streaming output, multiple sessions, survives restarts; the context is compacted against a token budget, and the original words stay in the database
