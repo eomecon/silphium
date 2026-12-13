@@ -194,6 +194,10 @@ M0–M8 已完成：骨架、模型接入、记忆抽取与增删改查、常驻
 
 设计与后续里程碑见 `docs/plan.md`，记忆与压缩的设计取舍见 `docs/memory-redesign.md`，TUI 的调研与设计见 `docs/tui-design.md`，会话的查看/恢复/回收见 `docs/sessions.md`。
 
+## AI 辅助说明
+
+本项目由 AI 辅助开发（代码、文档、测试）。使用时请自行检查与验证，AI 生成内容可能存在错误或不完整。
+
 ## 协议
 
 MIT
