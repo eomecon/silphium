@@ -1,0 +1,50 @@
+name: mirror
+
+# Syncs docs to the website when docs change.
+#
+#   push to main  → sync docs to website
+#   manual        → Actions ▸ mirror ▸ Run workflow
+#
+# The script does the actual work; this file only decides when and with which credentials.
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "docs/**"
+      - "scripts/sync-docs-to-website.sh"
+  workflow_dispatch:
+
+concurrency:
+  group: mirror
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync-docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Sync docs to the website
+        env:
+          WEBSITE_PAT: ${{ secrets.WEBSITE_PAT }}
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          git clone -q --depth 1 "https://x-access-token:${WEBSITE_PAT}@github.com/eomecon/website.git" "$tmp/website"
+          ./scripts/sync-docs-to-website.sh "$tmp/website"
+          git -C "$tmp/website" add src/content/docs
+          if git -C "$tmp/website" status --porcelain -- src/content/docs | grep -q .; then
+            git -C "$tmp/website" -c user.name=eomecon -c user.email=eomecon@users.noreply.github.com \
+              commit -q -m "docs(silphium): 同步文档（来自 silphium 仓）"
+            git -C "$tmp/website" push -q origin HEAD && echo "docs synced to website"
+          else
+            echo "docs already current on website"
+          fi
+          rm -rf "$tmp"
