@@ -89,7 +89,7 @@ Ctrl+J 换行，Ctrl+C 中断当前一轮（连按两次退出）。任一侧不
 
 ```sh
 SILPHIUM_BASE_URL=http://127.0.0.1:10178/v1   # 默认值
-SILPHIUM_MODEL=xylem-auto-1.1                 # 默认值，推荐用 [xylem](https://eomecon.com/zh/projects/xylem/) 管理多模型
+SILPHIUM_MODEL=xylem-auto-1.1                 # 默认值，推荐用 xylem 管理多模型
 SILPHIUM_API_KEY=                             # 可选，有就发 Bearer
 SILPHIUM_TIMEOUT=120s
 SILPHIUM_MAX_TURNS=20                         # 按轮数截断的上限（压缩兜底时用）
@@ -98,6 +98,8 @@ SILPHIUM_EXTRACT_MODEL=deepseek-v4.1-flash    # 抽取记忆与写摘要用的�
 SILPHIUM_EXEC_ROOT=/path/to/project          # exec_task 能操作的目录范围，默认当前目录
 SILPHIUM_PRUNE_AFTER=168h                     # 多久没动过的会话在启动时回收，0 关闭
 ```
+
+模型管理推荐用 [xylem](https://eomecon.com/zh/projects/xylem/)（本机多客户端统一接入层）。
 
 不接模型、只排查输入输出时用 `./bin/silphium chat --echo`，它把输入原样回显（走行模式）。
 
