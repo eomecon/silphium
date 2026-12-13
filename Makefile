@@ -89,3 +89,6 @@ release-notes:
 #   make release-upload V=0.1.0
 release-upload:
 	@scripts/upload-release.sh $(V)
+
+readme:
+	python3 scripts/readme.py

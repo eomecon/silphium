@@ -1,0 +1,20 @@
+{
+  "label": "gitcode",
+  "forbid_cross": true,
+  "outputs": [
+    {
+      "src": "zh",
+      "file": "docs/readme/out/gitcode/README.md",
+      "lang_switch": "",
+      "source_note": ""
+    }
+  ],
+  "vars": {
+    "repo_url": "https://gitcode.com/eomecon/silphium",
+    "clone_url": "https://gitcode.com/eomecon/silphium.git",
+    "owner_url": "https://gitcode.com/eomecon",
+    "badges": "[![go](https://img.shields.io/badge/go-1.27%2B-blue)](go.mod)\n[![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)",
+    "source_note": "交互式运行时会提示选择下载源，默认按地区自动选源。",
+    "repo_examples": "curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- v0.1.0"
+  }
+}
