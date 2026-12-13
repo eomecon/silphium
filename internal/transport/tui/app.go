@@ -35,6 +35,11 @@ type Options struct {
 	Budget int
 	// Session is the session the TUI talks in.
 	Session string
+	// Farewell settles the session on exit: it deletes a session nobody spoke
+	// in and returns the lines that lead back into a real one. It is a function
+	// (not a call) because the program only learns it has to say goodbye when
+	// the user quits.
+	Farewell func(context.Context) []string
 }
 
 // runFinishedMsg settles one turn. It is the only place a turn is committed to
@@ -81,6 +86,13 @@ type Model struct {
 
 	// quitArmed is set by the first idle Ctrl+C.
 	quitArmed time.Time
+
+	// farewell settles the session on exit. nil means the caller did not ask
+	// for it (tests), and quit prints nothing extra.
+	farewell func(context.Context) []string
+	// quitting empties the live area on the way out, so the farewell lines end
+	// the pane instead of a prompt for a program that is already gone.
+	quitting bool
 
 	// pending is the stack of dispatch confirmations waiting for an answer.
 	pending []*pendingApproval
@@ -131,6 +143,7 @@ func New(opts Options) *Model {
 		width:     80,
 		status:    statusIdle,
 		print:     tea.Println,
+		farewell:  opts.Farewell,
 	}
 	m.resize(80)
 	return m
@@ -241,6 +254,9 @@ const maxInputRows = 6
 // View is the live area only: the terminal keeps what was already printed, so a
 // frame never clears the screen. AltScreen is never set.
 func (m *Model) View() tea.View {
+	if m.quitting {
+		return tea.NewView("")
+	}
 	v := tea.NewView(m.liveView())
 	// The terminal draws this cursor for real, and an IME candidate window
 	// anchors to it, so it has to move with the typed text. The textarea
@@ -424,10 +440,20 @@ func (m *Model) interrupt() tea.Cmd {
 
 // quit leaves, telling the user about anything still in the input box: an
 // unsent message that vanishes without a word reads as if it had been sent.
+// It also settles the session: the farewell lines go into scrollback, so the
+// command that reopens this conversation survives the program that printed it.
 func (m *Model) quit() tea.Cmd {
-	cmds := make([]tea.Cmd, 0, 2)
+	m.quitting = true
+	cmds := make([]tea.Cmd, 0, 4)
 	if strings.TrimSpace(m.input.Value()) != "" {
 		cmds = append(cmds, m.print(dimStyle.Render("输入框里的内容已丢弃，未发送。")))
+	}
+	if m.farewell != nil {
+		// Background: quit is the last thing this program does, and a cancelled
+		// session context must not cost the delete or the hint.
+		for _, line := range m.farewell(context.Background()) {
+			cmds = append(cmds, m.print(line))
+		}
 	}
 	cmds = append(cmds, tea.Quit)
 	return tea.Sequence(cmds...)

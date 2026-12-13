@@ -240,8 +240,8 @@ func TestChatExitsWhenCancelledAtPrompt(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("Chat did not return after cancellation at the prompt")
 	}
-	if !strings.Contains(out.String(), "--resume") {
-		t.Fatalf("no resume hint: %q", out.String())
+	if !strings.Contains(out.String(), "半截回复按中断态存下了") {
+		t.Fatalf("no interrupt hint: %q", out.String())
 	}
 }
 
