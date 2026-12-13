@@ -30,6 +30,10 @@
   默认 dry-run，`--apply` 才执行，`--no-summary` 跳过模型。**不删 turn 行**——`memory.source_turn`、
   `conversation_summary` 与 `/history` 都按 seq 引用，删行会造悬空引用；归档会话仍能打开，
   `/history` 显示占位符而不是报错。
+- **流式节流测试不再按固定帧数断言**：2000 次写入的用例原先写死「不超过 40 帧」，
+  但 `time.Sleep(200µs)` 在真机上实际按 ~1 ms 睡，整段耗时约 2 s 而不是注释里假设的
+  0.4 s，于是 42–43 帧被误判超限、release 的 Vet and test 步骤失败。改成按实测耗时
+  算上限（`elapsed/50ms + 2`），断言回到底层契约「每个 50 ms 窗口最多一帧」。
 
 ## 0.1.0 - 2026-12-12
 
