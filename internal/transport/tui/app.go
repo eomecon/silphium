@@ -1,10 +1,10 @@
 // Package tui is the interactive terminal transport: one inline Bubble Tea
 // program, rendered under the terminal's own scrollback.
 //
-// It is a second transport over the same core and the same wiring as `silphium
-// chat` (internal/transport/cli): the session, the compaction, the memory
-// extraction and the tool registry all arrive through cli.App. Nothing in
-// internal/core is modified for the TUI to exist.
+// It is the `silphium chat` branch for a real terminal, over the same core and
+// the same wiring as the line mode (internal/transport/cli): the session, the
+// compaction, the memory extraction and the tool registry all arrive through
+// cli.App. Nothing in internal/core is modified for the TUI to exist.
 package tui
 
 import (
@@ -104,6 +104,10 @@ func New(opts Options) *Model {
 	in.Placeholder = "输入内容，Enter 发送，Ctrl+J 换行"
 	in.ShowLineNumbers = false
 	in.CharLimit = 0
+	// The real terminal cursor, not the textarea's styled block: an IME
+	// candidate window follows the terminal's own cursor, so a virtual one
+	// leaves the candidate box behind while the text moves on.
+	in.SetVirtualCursor(false)
 	// textarea.New() is six rows tall; the live area only pays for what the
 	// user actually typed.
 	in.SetHeight(1)
@@ -206,8 +210,11 @@ const maxInputRows = 6
 // frame never clears the screen. AltScreen is never set.
 func (m *Model) View() tea.View {
 	v := tea.NewView(m.liveView())
-	// The textarea draws its own virtual cursor, so this is nil in practice;
-	// when it is not, it has to be moved below the live area's head.
+	// The terminal draws this cursor for real, and an IME candidate window
+	// anchors to it, so it has to move with the typed text. The textarea
+	// reports it inside its own box; the live area's head sits above that.
+	// Cursor() is nil while the input box is blurred, which is the right
+	// answer: a frame with no focus has nothing to put a cursor on.
 	if cur := m.input.Cursor(); cur != nil {
 		cur.Y += m.linesAboveInput()
 		v.Cursor = cur

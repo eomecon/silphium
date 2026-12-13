@@ -24,6 +24,7 @@ import (
 	"github.com/eomecon/silphium/internal/transport/tui"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/term"
 )
 
 // version is stamped at release time with
@@ -55,8 +56,6 @@ func run(args []string) error {
 		return runDoctor(args[1:])
 	case "chat":
 		return runChat(args[1:])
-	case "tui":
-		return runTUI(args[1:])
 	case "version", "-v", "--version":
 		fmt.Println(version)
 		return nil
@@ -73,24 +72,21 @@ func usage() {
 	fmt.Fprint(os.Stderr, `silphium 用法:
 
   silphium doctor   检查数据库连通性与 schema 是否已应用
-  silphium chat     交互式对话
-  silphium tui      交互式对话（inline 终端界面，与 chat 共用同一套会话与记忆）
+  silphium chat     交互式对话：真终端进 TUI，管道或重定向走行模式
   silphium version  打印版本
-
-tui 参数:
-  --resume   续最近一个会话
-  --new      开新会话（默认）
-  --yes      跳过派发确认，exec_task 直接执行
-  --max-turns   回放到上下文的最近轮数，默认 20
-  （数据库参数同下）
 
 chat 参数:
   --resume   续最近一个会话
   --new      开新会话（默认）
-  --echo     不调用模型，把输入原样回显（排查用，不花钱）
+  --plain    强制行模式（真终端下也不进 TUI，便于排查）
+  --echo     不调用模型，把输入原样回显（排查用，不花钱；走行模式）
   --echo-delay  每块之间的延迟（如 20ms），仅配合 --echo
   --yes      跳过派发确认，exec_task 直接执行
   --max-turns   回放到上下文的最近轮数，默认 20（也可用 SILPHIUM_MAX_TURNS）
+
+界面怎么选：stdin 与 stdout 都是真终端时起 TUI（inline 模式，完成的一轮写进终端
+scrollback，Enter 发送，Ctrl+J 换行，Ctrl+C 中断当前一轮、连按两次退出）；任一侧不是
+终端（管道、重定向、CI）就走行模式，一行一答，/exit 退出。--plain 强制行模式。
 
 模型参数（chat 默认走模型，读环境变量）:
   SILPHIUM_BASE_URL  默认 http://127.0.0.1:10178/v1
@@ -178,12 +174,17 @@ func runDoctor(args []string) error {
 	return app.Doctor(ctx)
 }
 
+// runChat is the one interactive entry point. Which interface it starts is a
+// property of the environment, not a second subcommand: a real terminal gets
+// the inline TUI, anything piped or redirected gets the line mode that
+// scripts/test-m3-e2e.sh feeds through a fifo.
 func runChat(args []string) error {
 	fs := newFlagSet("chat")
 	db := registerDBFlags(fs)
 	resume := fs.Bool("resume", false, "续最近一个会话")
 	fresh := fs.Bool("new", false, "开一个新会话（默认行为）")
-	echoOnly := fs.Bool("echo", false, "不调用模型，把输入原样回显（排查用，不花钱）")
+	plain := fs.Bool("plain", false, "强制行模式（真终端下也不进 TUI，便于排查）")
+	echoOnly := fs.Bool("echo", false, "不调用模型，把输入原样回显（排查用，不花钱；走行模式）")
 	echoDelay := fs.Duration("echo-delay", 0, "echo core 每块之间的延迟，仅配合 --echo")
 	yes := fs.Bool("yes", false, "跳过派发确认，直接执行任务")
 
@@ -199,6 +200,14 @@ func runChat(args []string) error {
 	if *maxTurns <= 0 {
 		return errors.New("--max-turns 必须是正整数")
 	}
+	if *resume && *fresh {
+		return errors.New("--resume 和 --new 只能选一个")
+	}
+
+	// The interface is chosen before anything touches the database: it is a
+	// property of the environment, and both --plain and --echo belong to the
+	// line mode.
+	stdinTTY, stdoutTTY := stdinIsTerminal(), stdoutIsTerminal()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -218,84 +227,79 @@ func runChat(args []string) error {
 	}
 
 	memories := memory.New(s)
+	opts := cli.ChatOptions{Resume: *resume, New: *fresh}
 
-	app := &cli.App{Store: s, In: os.Stdin, Out: os.Stdout, MaxTurns: *maxTurns, Memories: memories}
 	if *echoOnly {
+		// Echo never calls the model, so it has no use for a live area: it
+		// stays the line-mode debugging aid it always was.
 		echo := core.NewEcho()
 		echo.Delay = *echoDelay
-		app.Core = echo
-	} else {
-		// The user approves one dispatch unless --yes is set; the runner
-		// itself always executes the whole task without asking.
-		var approve func(context.Context, tools.Approval) (tools.Decision, error)
-		if !*yes {
-			approve = app.DispatchPrompt()
-		}
-		if _, err := wireModel(app, s, memories, approve, *maxTurns); err != nil {
-			return err
-		}
+		app := &cli.App{Store: s, In: os.Stdin, Out: os.Stdout, MaxTurns: *maxTurns, Memories: memories, Core: echo}
+		return app.Chat(ctx, opts)
 	}
 
-	return app.Chat(ctx, cli.ChatOptions{Resume: *resume, New: *fresh})
+	if !*plain && stdinTTY && stdoutTTY {
+		return runTUI(ctx, s, memories, opts, *maxTurns, *yes)
+	}
+
+	app := &cli.App{Store: s, In: os.Stdin, Out: os.Stdout, MaxTurns: *maxTurns, Memories: memories}
+	// The user approves one dispatch unless --yes is set; the runner
+	// itself always executes the whole task without asking.
+	var approve func(context.Context, tools.Approval) (tools.Decision, error)
+	if !*yes {
+		approve = app.DispatchPrompt()
+	}
+	if _, err := wireModel(app, s, memories, approve, *maxTurns); err != nil {
+		return err
+	}
+	if !*plain {
+		// Say why the plain interface was chosen: a piped stdin otherwise
+		// reads as the TUI having failed to start.
+		fmt.Fprintf(os.Stdout, "检测到 %s 不是终端，使用行模式（--plain 可强制行模式）。\n", nonTerminalSides(stdinTTY, stdoutTTY))
+	}
+	return app.Chat(ctx, opts)
 }
 
-// runTUI starts the inline terminal UI. It is the same session, the same core
-// and the same wiring as chat; only the interface differs, which is why the
-// model wiring is built by the shared wireModel.
-func runTUI(args []string) error {
-	fs := newFlagSet("tui")
-	db := registerDBFlags(fs)
-	resume := fs.Bool("resume", false, "续最近一个会话")
-	fresh := fs.Bool("new", false, "开一个新会话（默认行为）")
-	yes := fs.Bool("yes", false, "跳过派发确认，直接执行任务")
-
-	maxTurnsDefault, err := maxTurnsFromEnv()
-	if err != nil {
-		return err
+// nonTerminalSides names the sides that are not a terminal, for the line-mode
+// hint. Both are listed when both are redirected.
+func nonTerminalSides(stdinTTY, stdoutTTY bool) string {
+	sides := make([]string, 0, 2)
+	if !stdinTTY {
+		sides = append(sides, "stdin")
 	}
-	maxTurns := fs.Int("max-turns", maxTurnsDefault, "回放到上下文的最近轮数（默认 20，也可用 SILPHIUM_MAX_TURNS）")
-
-	if err := fs.Parse(args); err != nil {
-		return err
+	if !stdoutTTY {
+		sides = append(sides, "stdout")
 	}
-	if *maxTurns <= 0 {
-		return errors.New("--max-turns 必须是正整数")
-	}
+	return strings.Join(sides, " 和 ")
+}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+// stdinIsTerminal and stdoutIsTerminal answer with an ioctl, not
+// os.ModeCharDevice: /dev/null is a character device too, so `chat < /dev/null`
+// would be taken for an interactive terminal and start a TUI nobody can type
+// into.
+func stdinIsTerminal() bool  { return term.IsTerminal(os.Stdin.Fd()) }
+func stdoutIsTerminal() bool { return term.IsTerminal(os.Stdout.Fd()) }
 
-	s, err := store.Open(ctx, db.config())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = s.Close(ctx) }()
-
-	status, err := s.SchemaStatus(ctx)
-	if err != nil {
-		return err
-	}
-	if !status.Ready() {
-		return cli.ErrSchemaMissing
-	}
-
-	memories := memory.New(s)
-
+// runTUI is the chat entry's branch for a real terminal. It is the same
+// session, the same core and the same wiring as the line mode; only the
+// interface differs, which is why the model wiring is built by the shared
+// wireModel.
+func runTUI(ctx context.Context, s *store.Store, memories *memory.Memory, opts cli.ChatOptions, maxTurns int, yes bool) error {
 	// The writer stands in for the terminal: cli.App writes to it, and it
 	// merges deltas into messages for the program.
 	w := tui.NewWriter()
-	app := &cli.App{Store: s, In: os.Stdin, Out: w, MaxTurns: *maxTurns, Memories: memories}
-	session, resumed, err := app.OpenSession(ctx, cli.ChatOptions{Resume: *resume, New: *fresh})
+	app := &cli.App{Store: s, In: os.Stdin, Out: w, MaxTurns: maxTurns, Memories: memories}
+	session, resumed, err := app.OpenSession(ctx, opts)
 	if err != nil {
 		return err
 	}
 
 	model := tui.New(tui.Options{App: app, Writer: w, Session: session.ID})
 	var approve func(context.Context, tools.Approval) (tools.Decision, error)
-	if !*yes {
+	if !yes {
 		approve = model.Approver()
 	}
-	cfg, err := wireModel(app, s, memories, approve, *maxTurns)
+	cfg, err := wireModel(app, s, memories, approve, maxTurns)
 	if err != nil {
 		return err
 	}
@@ -334,10 +338,10 @@ func turnCount(ctx context.Context, s *store.Store, sessionID string) int {
 // wireModel attaches the model-backed half of a session to app: the core, the
 // tool registry, memory extraction, and compaction.
 //
-// chat and tui share it so the two transports cannot drift apart in what a turn
-// means. Only the approval callback and App.Out differ between them: the
-// callback arrives from the caller because the TUI's version is a round trip
-// through its own program.
+// Both interfaces of `silphium chat` (inline TUI, line mode) share it, so the
+// interface cannot change what a turn means. Only the approval callback and
+// App.Out differ between them: the callback arrives from the caller because the
+// TUI's version is a round trip through its own program.
 func wireModel(app *cli.App, s *store.Store, memories *memory.Memory, approve func(context.Context, tools.Approval) (tools.Decision, error), maxTurns int) (llm.Config, error) {
 	cfg, err := llm.FromEnv()
 	if err != nil {

@@ -51,6 +51,8 @@ func (m *UI) View() tea.View {
 
 v2 里 alt-screen 是 `View` 的字段，**不设它就是 inline**——同一份 bubbletea、同一个 `Init/Update/View`，区别只在收尾时那一行字段和「历史用 `tea.Println` 还是自己画」。
 
+**入口策略：只有一个 `silphium chat` 子命令**，界面由 TTY 探测决定——stdin 与 stdout 都通过 `term.IsTerminal`（`github.com/charmbracelet/x/term`，ioctl，不是 `os.ModeCharDevice`：`/dev/null` 也是字符设备）就起 TUI，任一侧不是（管道、重定向、CI）就走 `cli.App.Chat` 的行模式，`--plain` 强制行模式。两个分支共用同一份 flag 与同一个 `wireModel`，界面不会改变一轮对话的含义。
+
 已实测（`/tmp/bt-inline-cnfT`，pty 跑 3 轮，90×24）：不设 `AltScreen` + 每轮结束 `tea.Println("[历史] …")`，输出是
 
 ```
@@ -86,11 +88,11 @@ internal/transport/tui/
   style.go      lipgloss 样式（只上色，不铺背景）
 ```
 
-`cli` 包保留，`chat` 仍走它；TUI 是 `silphium tui`，两个入口共用一个 `core`。M7 的验收本来就是"换界面时 core 一行不改"，`core.Chat` 现在只吐 `<-chan core.Event`，这一点已经成立。
+`cli` 包保留，行模式仍走它；TUI 是 `silphium chat` 在真终端下的那个分支，两个界面共用一个 `core`。M7 的验收本来就是"换界面时 core 一行不改"，`core.Chat` 现在只吐 `<-chan core.Event`，这一点已经成立。
 
 M7a 已按这个结构落地：`cli.App` 多了三个薄包装 `Turn` / `Command` / `OpenSession`
 （第三个是因为 `/compact` 与 `search_turns` 都读 `App.SessionID`，TUI 自己开会话时得写回），
-`cmd/silphium` 里模型接线抽成 `wireModel`，`chat` 与 `tui` 共用，避免两端口径漂移。
+`cmd/silphium` 里模型接线抽成 `wireModel`，TUI 与行模式共用，避免两端口径漂移。
 
 ### 3.3 事件接线
 
