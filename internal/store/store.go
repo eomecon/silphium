@@ -16,6 +16,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/eomecon/silphium/internal/core"
+
 	surrealdb "github.com/surrealdb/surrealdb.go/v2"
 	"github.com/surrealdb/surrealdb.go/v2/pkg/models"
 )
@@ -68,6 +70,10 @@ type Session struct {
 	Archived     bool
 	// ArchivedAt is when the session was released. nil while it is live.
 	ArchivedAt *time.Time
+	// ArchivedSummary is what the conversation was about, written when its
+	// turns were released. nil for a live session, or for one released without
+	// a model.
+	ArchivedSummary *string
 }
 
 // SessionSummary is one row of the session list: identity, size, and when it
@@ -171,7 +177,7 @@ func (s *Store) CreateSession(ctx context.Context, title string) (Session, error
 // Session loads one session by record id (for example "session:abc").
 func (s *Store) Session(ctx context.Context, id string) (Session, error) {
 	rows, err := list[sessionRow](ctx, s.db,
-		`SELECT id, title, created_at, last_active_at, archived, archived_at FROM type::record($sid);`,
+		`SELECT id, title, created_at, last_active_at, archived, archived_at, archived_summary FROM type::record($sid);`,
 		map[string]any{"sid": id})
 	if err != nil {
 		return Session{}, err
@@ -202,7 +208,7 @@ func (s *Store) SessionByRef(ctx context.Context, ref string) (Session, error) {
 	}
 
 	rows, err := list[sessionRow](ctx, s.db,
-		`SELECT id, title, created_at, last_active_at, archived, archived_at FROM session WHERE string::starts_with(meta::id(id), $prefix) ORDER BY created_at DESC;`,
+		`SELECT id, title, created_at, last_active_at, archived, archived_at, archived_summary FROM session WHERE string::starts_with(meta::id(id), $prefix) ORDER BY created_at DESC;`,
 		map[string]any{"prefix": key})
 	if err != nil {
 		return Session{}, err
@@ -306,6 +312,15 @@ func (s *Store) Sessions(ctx context.Context, limit int) ([]SessionSummary, erro
 	return sessions, nil
 }
 
+// ArchiveSummarizer condenses a session before its turns are released, and keeps
+// what it decided is worth remembering. Both halves are the same job — the model
+// proposes, the memory layer stores — so one interface carries both, and a store
+// without a model passes nil.
+type ArchiveSummarizer interface {
+	ArchiveSummary(ctx context.Context, turns []Turn) (string, []core.Candidate, error)
+	Propose(ctx context.Context, c core.Candidate) (string, error)
+}
+
 // PruneResult is what happened to one session during a prune pass. Error is set
 // when that session was skipped; the rest of the pass still runs.
 type PruneResult struct {
@@ -315,6 +330,11 @@ type PruneResult struct {
 	Exported  string // path of the JSONL backup, empty when nothing was written
 	Archived  bool   // whether the session was marked archived
 	Error     string // why this session was skipped, empty on success
+	// SummaryLen is the length of the archived summary, in runes. Zero means
+	// either no summarizer was configured or the session had nothing to say.
+	SummaryLen int
+	// Candidates is how many memories the archive proposed.
+	Candidates int
 }
 
 // DefaultPruneAfter is the release threshold the plan settled on: a session
@@ -335,7 +355,7 @@ const archiveDir = "var/archive"
 //
 // One session failing does not stop the pass, so a single unreadable session
 // cannot hold the other ninety-nine in the database.
-func (s *Store) PruneSessions(ctx context.Context, olderThan time.Duration, apply, export bool) ([]PruneResult, error) {
+func (s *Store) PruneSessions(ctx context.Context, olderThan time.Duration, apply, export bool, summarizer ArchiveSummarizer) ([]PruneResult, error) {
 	if olderThan <= 0 {
 		return nil, nil
 	}
@@ -351,15 +371,16 @@ func (s *Store) PruneSessions(ctx context.Context, olderThan time.Duration, appl
 
 	results := make([]PruneResult, 0, len(rows))
 	for _, row := range rows {
-		result := s.pruneSession(ctx, row.session(), apply, export)
+		result := s.pruneSession(ctx, row.session(), apply, export, summarizer)
 		results = append(results, result)
 	}
 	return results, nil
 }
 
-// pruneSession is one row of the pass: export first, then release. Order is the
-// safety property — a session is only rewritten after its content is on disk.
-func (s *Store) pruneSession(ctx context.Context, session Session, apply, export bool) PruneResult {
+// pruneSession is one row of the pass: export, summarise, then release. Order is
+// the safety property — the content is on disk before the model reads it, and it
+// is still there if the model or the release fails.
+func (s *Store) pruneSession(ctx context.Context, session Session, apply, export bool, summarizer ArchiveSummarizer) PruneResult {
 	result := PruneResult{SessionID: session.ID, Title: session.Title}
 
 	turns, err := s.Turns(ctx, session.ID)
@@ -383,17 +404,60 @@ func (s *Store) pruneSession(ctx context.Context, session Session, apply, export
 		result.Exported = path
 	}
 
+	// The summary is the only thing that survives a release, so a failure here
+	// skips the session instead of releasing it unlabelled. Nil summarizer means
+	// no model is configured (echo mode), and skipping is the expected shape.
+	summary := ""
+	if summarizer != nil && len(turns) > 0 {
+		summary, err = s.archiveSummary(ctx, summarizer, session, turns, &result)
+		if err != nil {
+			result.Error = fmt.Sprintf("归档摘要失败: %v", err)
+			return result
+		}
+	}
+
 	if err := s.purgeTurns(ctx, session.ID, turns); err != nil {
 		result.Error = fmt.Sprintf("释放正文失败: %v", err)
 		return result
 	}
-	if err := s.archiveSession(ctx, session.ID); err != nil {
+	if err := s.archiveSession(ctx, session.ID, summary); err != nil {
 		result.Error = fmt.Sprintf("标记归档失败: %v", err)
 		return result
 	}
 	result.Archived = true
 	return result
 }
+
+// archiveSummary asks for the summary and writes the candidates it produced.
+// It fills result.SummaryLen and result.Candidates as it goes, so a failure
+// still reports how far it got.
+func (s *Store) archiveSummary(ctx context.Context, summarizer ArchiveSummarizer, session Session, turns []Turn, result *PruneResult) (string, error) {
+	summary, candidates, err := summarizer.ArchiveSummary(ctx, turns)
+	if err != nil {
+		return "", err
+	}
+	result.SummaryLen = utf8.RuneCountInString(summary)
+
+	// The last turn is the anchor: a candidate's source should be the end of the
+	// conversation it came from, which is also where a reader lands.
+	lastTurn := ""
+	if len(turns) > 0 {
+		lastTurn = turns[len(turns)-1].ID
+	}
+	for _, candidate := range candidates {
+		candidate.SourceTurn = lastTurn
+		candidate.Tags = append(candidate.Tags, archivedSessionTag)
+		if _, err := summarizer.Propose(ctx, candidate); err != nil {
+			return "", fmt.Errorf("写入候选失败: %w", err)
+		}
+		result.Candidates++
+	}
+	return summary, nil
+}
+
+// archivedSessionTag marks a memory that came from a released session. It is how
+// /memo and a query tell these apart from what a live turn proposed.
+const archivedSessionTag = "archived-session"
 
 // purgeTurns replaces every turn's content with a placeholder that keeps the
 // original length. purged_at IS NONE makes the statement idempotent: a second
@@ -415,12 +479,18 @@ func (s *Store) purgeTurns(ctx context.Context, sessionID string, turns []Turn) 
 	return nil
 }
 
-// archiveSession flips the session to archived. The filter in PruneSessions
-// already excluded archived rows, so this is a plain write.
-func (s *Store) archiveSession(ctx context.Context, sessionID string) error {
-	rows, err := list[sessionRow](ctx, s.db,
-		`UPDATE type::record($sid) SET archived = true, archived_at = time::now() RETURN AFTER;`,
-		map[string]any{"sid": sessionID})
+// archiveSession flips the session to archived and records the summary that
+// replaces what the content used to say. The filter in PruneSessions already
+// excluded archived rows, so this is a plain write.
+func (s *Store) archiveSession(ctx context.Context, sessionID, summary string) error {
+	query := `UPDATE type::record($sid) SET archived = true, archived_at = time::now() RETURN AFTER;`
+	vars := map[string]any{"sid": sessionID}
+	if summary != "" {
+		query = `UPDATE type::record($sid) SET archived = true, archived_at = time::now(),
+			archived_summary = $summary RETURN AFTER;`
+		vars["summary"] = summary
+	}
+	rows, err := list[sessionRow](ctx, s.db, query, vars)
 	if err != nil {
 		return err
 	}
@@ -626,19 +696,21 @@ type sessionRow struct {
 	ID           *models.RecordID `json:"id,omitempty"`
 	Title        string           `json:"title"`
 	CreatedAt    time.Time        `json:"created_at"`
-	LastActiveAt *time.Time       `json:"last_active_at"`
-	Archived     bool             `json:"archived"`
-	ArchivedAt   *time.Time       `json:"archived_at"`
+	LastActiveAt    *time.Time       `json:"last_active_at"`
+	Archived        bool             `json:"archived"`
+	ArchivedAt      *time.Time       `json:"archived_at"`
+	ArchivedSummary *string          `json:"archived_summary"`
 }
 
 func (r sessionRow) session() Session {
 	return Session{
-		ID:           recordID(r.ID),
-		Title:        r.Title,
-		CreatedAt:    r.CreatedAt,
-		LastActiveAt: r.LastActiveAt,
-		Archived:     r.Archived,
-		ArchivedAt:   r.ArchivedAt,
+		ID:              recordID(r.ID),
+		Title:           r.Title,
+		CreatedAt:       r.CreatedAt,
+		LastActiveAt:    r.LastActiveAt,
+		Archived:        r.Archived,
+		ArchivedAt:      r.ArchivedAt,
+		ArchivedSummary: r.ArchivedSummary,
 	}
 }
 

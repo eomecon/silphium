@@ -126,6 +126,10 @@ type Candidate struct {
 	// candidates extracted from a conversation turn.
 	SourceTask string
 	Dedupe     string
+	// Tags label where a candidate came from when the origin is not a turn
+	// (archived-session) or when it spans more than one. They are stored with
+	// the row, not used for deduplication.
+	Tags []string
 }
 
 // EventType names a streamed event. The values match the run_event table.

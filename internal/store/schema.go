@@ -34,10 +34,11 @@ var requiredIndexes = map[string][]string{
 // later migration belong here too: a SCHEMAFULL table rejects writes to an
 // undefined field, so a missing one breaks the app, not just a query.
 var requiredFields = map[string][]string{
-	"turn": {"interrupted"},
-	// session is SCHEMAFULL: without these two, AppendTurn's best-effort
-	// last_active_at update fails silently and the list keeps created_at order.
-	"session": {"last_active_at", "archived_at"},
+	"turn": {"interrupted", "purged_at"},
+	// session is SCHEMAFULL: without these, AppendTurn's best-effort
+	// last_active_at update fails silently and the list keeps created_at order,
+	// and an archive cannot record what the session was about.
+	"session": {"last_active_at", "archived_at", "archived_summary"},
 	"memory": {"pinned", "importance", "valid_until", "deleted_at",
 		"use_count", "last_used_at", "tags", "valid_from", "source_task"},
 }

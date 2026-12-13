@@ -7,6 +7,7 @@ import (
 
 	"github.com/eomecon/silphium/internal/core"
 	"github.com/eomecon/silphium/internal/llm"
+	"github.com/eomecon/silphium/internal/store"
 )
 
 // fakeCompleter replays scripted answers.
@@ -158,7 +159,9 @@ func TestParseRules(t *testing.T) {
 				t.Fatalf("got %+v, want %+v", got, tc.want)
 			}
 			for i := range tc.want {
-				if got[i] != tc.want[i] {
+				// core.Candidate now carries a slice (Tags), so it is not
+				// comparable; the parsed fields are what this test pins.
+				if got[i].Scope != tc.want[i].Scope || got[i].Type != tc.want[i].Type || got[i].Content != tc.want[i].Content {
 					t.Fatalf("item %d = %+v, want %+v", i, got[i], tc.want[i])
 				}
 			}
@@ -188,5 +191,134 @@ func TestFromTexts(t *testing.T) {
 	}
 	if client.calls != 0 {
 		t.Fatalf("an empty transcript still hit the model: %d calls", client.calls)
+	}
+}
+
+// archiveTurns is the transcript an archive request is built from.
+func archiveTurns() []store.Turn {
+	return []store.Turn{
+		{ID: "turn:1", Seq: 1, Role: "user", Content: "会话要能按 id 回去"},
+		{ID: "turn:2", Seq: 2, Role: "assistant", Content: "分三批：身份、可见、回收"},
+	}
+}
+
+// TestArchiveSummaryParsesJSON: the ordinary answer, one paragraph plus a
+// candidate.
+func TestArchiveSummaryParsesJSON(t *testing.T) {
+	client := &fakeCompleter{replies: []llm.Reply{{Text: `{
+		"summary": "讨论会话设计，确定了身份、可见、回收三批的划分。",
+		"candidates": [{"scope":"project","type":"decision","content":"会话按 id 恢复，退出时打印恢复命令"}]
+	}`}}}
+	summary, candidates, err := New(client, "").ArchiveSummary(context.Background(), archiveTurns())
+	if err != nil {
+		t.Fatalf("ArchiveSummary: %v", err)
+	}
+	if !strings.Contains(summary, "三批") {
+		t.Fatalf("summary = %q", summary)
+	}
+	if len(candidates) != 1 || candidates[0].Type != "decision" || !strings.Contains(candidates[0].Content, "恢复命令") {
+		t.Fatalf("candidates = %+v", candidates)
+	}
+	if client.calls != 1 {
+		t.Fatalf("calls = %d, want 1", client.calls)
+	}
+}
+
+// TestArchiveSummaryToleratesFence: models wrap JSON in a code block; the parse
+// must not need a retry for that.
+func TestArchiveSummaryToleratesFence(t *testing.T) {
+	client := &fakeCompleter{replies: []llm.Reply{{Text: "```json\n" + `{
+		"summary": "讨论分层是否合理。",
+		"candidates": []
+	}` + "\n```"}}}
+	summary, candidates, err := New(client, "").ArchiveSummary(context.Background(), archiveTurns())
+	if err != nil {
+		t.Fatalf("ArchiveSummary: %v", err)
+	}
+	if !strings.Contains(summary, "分层") {
+		t.Fatalf("summary = %q", summary)
+	}
+	if len(candidates) != 0 {
+		t.Fatalf("candidates = %+v, want none", candidates)
+	}
+	if client.calls != 1 {
+		t.Fatalf("a fenced answer was retried: %d calls", client.calls)
+	}
+}
+
+// TestArchiveSummaryRetriesOnce: an unparseable first answer gets one retry,
+// same discipline as the per-turn path.
+func TestArchiveSummaryRetriesOnce(t *testing.T) {
+	client := &fakeCompleter{replies: []llm.Reply{
+		{Text: "这个会话主要讲了会话设计。"},
+		{Text: `{"summary":"会话设计讨论。","candidates":[]}`},
+	}}
+	summary, _, err := New(client, "").ArchiveSummary(context.Background(), archiveTurns())
+	if err != nil {
+		t.Fatalf("ArchiveSummary: %v", err)
+	}
+	if !strings.Contains(summary, "会话设计") {
+		t.Fatalf("summary = %q", summary)
+	}
+	if client.calls != 2 {
+		t.Fatalf("calls = %d, want 2", client.calls)
+	}
+}
+
+// TestArchiveSummaryReportsFailure: unlike per-turn extraction, a failed archive
+// is an error, because the caller has to skip the session rather than release it
+// unlabelled.
+func TestArchiveSummaryReportsFailure(t *testing.T) {
+	client := &fakeCompleter{replies: []llm.Reply{
+		{Code: "upstream", Message: "连接被重置"},
+		{Code: "upstream", Message: "连接被重置"},
+	}}
+	summary, candidates, err := New(client, "").ArchiveSummary(context.Background(), archiveTurns())
+	if err == nil {
+		t.Fatalf("error = nil, summary = %q, candidates = %+v", summary, candidates)
+	}
+	if !strings.Contains(err.Error(), "连接被重置") {
+		t.Fatalf("error = %v", err)
+	}
+	if summary != "" || candidates != nil {
+		t.Fatalf("a failed archive returned data: %q %+v", summary, candidates)
+	}
+
+	// Two prose answers exhaust the retry and are reported, not swallowed.
+	prose := &fakeCompleter{replies: []llm.Reply{{Text: "不是 JSON"}, {Text: "还不是 JSON"}}}
+	if _, _, err := New(prose, "").ArchiveSummary(context.Background(), archiveTurns()); err == nil {
+		t.Fatal("two unparseable answers were accepted")
+	}
+	if prose.calls != 2 {
+		t.Fatalf("calls = %d, want the one retry to have happened", prose.calls)
+	}
+}
+
+// TestArchiveSummaryRejectsEmptySession: nothing to summarise is an error, not an
+// empty string a caller could mistake for a short summary.
+func TestArchiveSummaryRejectsEmptySession(t *testing.T) {
+	client := &fakeCompleter{replies: []llm.Reply{{Text: "{}"}}}
+	_, _, err := New(client, "").ArchiveSummary(context.Background(), nil)
+	if err == nil {
+		t.Fatal("an empty session was archived")
+	}
+	if client.calls != 0 {
+		t.Fatalf("an empty session still hit the model: %d calls", client.calls)
+	}
+}
+
+// TestArchiveTranscriptSkipsPurgedTurns: a released turn's placeholder is not
+// content, so it must not be fed back to the model.
+func TestArchiveTranscriptSkipsPurgedTurns(t *testing.T) {
+	turns := []store.Turn{
+		{Seq: 1, Role: "user", Content: "真话"},
+		{Seq: 2, Role: "assistant", Content: "[已释放 2026-12-13，原 12 字]"},
+	}
+	got := archiveTranscript(turns)
+	if !strings.Contains(got, "用户：真话") {
+		t.Fatalf("transcript = %q", got)
+	}
+	if strings.Contains(got, "已释放") {
+		t.Fatalf("placeholder leaked into the transcript: %q", got)
 	}
 }

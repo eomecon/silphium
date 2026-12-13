@@ -97,6 +97,26 @@ const selectFields = `id, scope, type, content, status, created_at, superseded_b
 	source_task, pinned, importance, valid_from, valid_until, deleted_at,
 	use_count, last_used_at, tags`
 
+// normalizeTags trims, lowercases, drops empties and repeats, and keeps the
+// order the caller wrote. A tag is a filter key, so the same label spelled two
+// ways would split a query in two.
+func normalizeTags(tags []string) []string {
+	out := make([]string, 0, len(tags))
+	seen := make(map[string]struct{}, len(tags))
+	for _, tag := range tags {
+		tag = strings.ToLower(strings.TrimSpace(tag))
+		if tag == "" {
+			continue
+		}
+		if _, dup := seen[tag]; dup {
+			continue
+		}
+		seen[tag] = struct{}{}
+		out = append(out, tag)
+	}
+	return out
+}
+
 // Propose writes a candidate and returns its id. The dedupe hash makes this
 // idempotent: proposing the same content twice returns the existing row instead
 // of creating a second one.
@@ -160,6 +180,10 @@ func (m *Memory) Propose(ctx context.Context, c core.Candidate) (string, error) 
 		create = `CREATE memory SET scope = $scope, type = $type, content = $content,
 			status = 'candidate', dedupe = $dedupe, created_at = time::now(), ` +
 			strings.Join(sets, ", ")
+	}
+	if tags := normalizeTags(c.Tags); len(tags) > 0 {
+		vars["tags"] = tags
+		create = strings.TrimSuffix(create, ";") + `, tags = $tags`
 	}
 
 	rows, err := store.QueryMany[row](ctx, m.store, create+` RETURN `+selectFields+`;`, vars)

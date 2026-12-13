@@ -13,8 +13,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	root "github.com/eomecon/silphium"
+	"github.com/eomecon/silphium/internal/core"
 	surrealdb "github.com/surrealdb/surrealdb.go/v2"
 )
 
@@ -397,7 +399,7 @@ func TestPruneSessionsDryRunChangesNothing(t *testing.T) {
 
 	session := oldSessionFixture(t, s, ctx, "prune dry-run", 2)
 
-	results, err := s.PruneSessions(ctx, 30*24*time.Hour, false, true)
+	results, err := s.PruneSessions(ctx, 30*24*time.Hour, false, true, nil)
 	if err != nil {
 		t.Fatalf("PruneSessions: %v", err)
 	}
@@ -439,7 +441,7 @@ func TestPruneSessionsApplyPurgesAndArchives(t *testing.T) {
 
 	session := oldSessionFixture(t, s, ctx, "prune apply", 2)
 
-	results, err := s.PruneSessions(ctx, 30*24*time.Hour, true, true)
+	results, err := s.PruneSessions(ctx, 30*24*time.Hour, true, true, nil)
 	if err != nil {
 		t.Fatalf("PruneSessions: %v", err)
 	}
@@ -496,7 +498,7 @@ func TestPruneSessionsApplyPurgesAndArchives(t *testing.T) {
 	}
 
 	// A second pass must not find it again: archived rows are out of scope.
-	results, err = s.PruneSessions(ctx, 30*24*time.Hour, true, true)
+	results, err = s.PruneSessions(ctx, 30*24*time.Hour, true, true, nil)
 	if err != nil {
 		t.Fatalf("second PruneSessions: %v", err)
 	}
@@ -518,7 +520,7 @@ func TestPruneSessionsSkipsWhenExportFails(t *testing.T) {
 
 	session := oldSessionFixture(t, s, ctx, "prune export failure", 1)
 
-	results, err := s.PruneSessions(ctx, 30*24*time.Hour, true, true)
+	results, err := s.PruneSessions(ctx, 30*24*time.Hour, true, true, nil)
 	if err != nil {
 		t.Fatalf("PruneSessions: %v", err)
 	}
@@ -554,13 +556,200 @@ func TestPruneSessionsSkipsWhenExportFails(t *testing.T) {
 // TestPruneSessionsDisabled pins --older-than 0: no query, no work.
 func TestPruneSessionsDisabled(t *testing.T) {
 	s, ctx := pruneTestStore(t)
-	results, err := s.PruneSessions(ctx, 0, true, true)
+	results, err := s.PruneSessions(ctx, 0, true, true, nil)
 	if err != nil {
 		t.Fatalf("PruneSessions: %v", err)
 	}
 	if len(results) != 0 {
 		t.Fatalf("results = %+v, want none", results)
 	}
+}
+
+// fakeArchiver records what the store asked for and answers with a scripted
+// archive. It has no database behind it: the point is the store's orchestration
+// around the summary, not the memory write.
+type fakeArchiver struct {
+	summary    string
+	candidates []core.Candidate
+	err        error
+	proposeErr error
+
+	// seenTurns keeps every call: a pass also picks up old rows other tests
+	// left behind, so one archive call is not necessarily this session's.
+	seenTurns [][]Turn
+	proposed  []core.Candidate
+}
+
+func (f *fakeArchiver) ArchiveSummary(_ context.Context, turns []Turn) (string, []core.Candidate, error) {
+	f.seenTurns = append(f.seenTurns, turns)
+	if f.err != nil {
+		return "", nil, f.err
+	}
+	return f.summary, f.candidates, nil
+}
+
+func (f *fakeArchiver) Propose(_ context.Context, c core.Candidate) (string, error) {
+	if f.proposeErr != nil {
+		return "", f.proposeErr
+	}
+	f.proposed = append(f.proposed, c)
+	return "memory:" + c.Content, nil
+}
+
+// TestPruneSessionsWritesArchivedSummary: with a summarizer, the session row
+// keeps one paragraph about what it was, and the candidates it produced carry the
+// archived-session tag and the last turn as their source.
+func TestPruneSessionsWritesArchivedSummary(t *testing.T) {
+	s, ctx := pruneTestStore(t)
+	t.Chdir(t.TempDir())
+
+	session := oldSessionFixture(t, s, ctx, "prune summary", 2)
+	turns, err := s.Turns(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("Turns: %v", err)
+	}
+
+	archiver := &fakeArchiver{
+		summary: "讨论了会话设计，做到第一批：身份与恢复命令。",
+		candidates: []core.Candidate{
+			{Scope: "project", Type: "decision", Content: "会话按 id 恢复，退出时打印恢复命令"},
+			{Scope: "person", Type: "preference", Content: "回复要短，结论先行"},
+		},
+	}
+
+	results, err := s.PruneSessions(ctx, 30*24*time.Hour, true, true, archiver)
+	if err != nil {
+		t.Fatalf("PruneSessions: %v", err)
+	}
+	result, ok := findResult(results, session.ID)
+	if !ok {
+		t.Fatalf("session not reported: %+v", results)
+	}
+	if result.Error != "" || !result.Archived {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.SummaryLen != utf8.RuneCountInString(archiver.summary) {
+		t.Fatalf("SummaryLen = %d, want %d", result.SummaryLen, utf8.RuneCountInString(archiver.summary))
+	}
+	if result.Candidates != 2 {
+		t.Fatalf("Candidates = %d, want 2", result.Candidates)
+	}
+	sawFullSession := false
+	for _, seen := range archiver.seenTurns {
+		if len(seen) == len(turns) {
+			sawFullSession = true
+		}
+	}
+	if !sawFullSession {
+		t.Fatalf("summarizer never saw the %d-turn session: %+v", len(turns), archiver.seenTurns)
+	}
+
+	loaded, err := s.Session(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("Session: %v", err)
+	}
+	if loaded.ArchivedSummary == nil || *loaded.ArchivedSummary != archiver.summary {
+		t.Fatalf("archived_summary = %v", loaded.ArchivedSummary)
+	}
+	if !loaded.Archived || loaded.ArchivedAt == nil {
+		t.Fatalf("session = %+v, want archived", loaded)
+	}
+
+	// The pass may also pick up old rows other tests left behind, so the
+	// assertions are scoped to this session by its last turn.
+	lastTurn := turns[len(turns)-1].ID
+	mine := 0
+	for _, candidate := range archiver.proposed {
+		if candidate.SourceTurn != lastTurn {
+			continue
+		}
+		mine++
+		if !containsTag(candidate.Tags, archivedSessionTag) {
+			t.Fatalf("tags = %v, want %q", candidate.Tags, archivedSessionTag)
+		}
+	}
+	if mine != 2 {
+		t.Fatalf("candidates anchored to %s = %d, want 2 (all proposals: %+v)", lastTurn, mine, archiver.proposed)
+	}
+}
+
+// TestPruneSessionsSkipsWhenTheSummaryFails: a release without its summary would
+// lose the only record of what the session was about, so the session stays.
+func TestPruneSessionsSkipsWhenTheSummaryFails(t *testing.T) {
+	s, ctx := pruneTestStore(t)
+	t.Chdir(t.TempDir())
+
+	session := oldSessionFixture(t, s, ctx, "prune summary failure", 1)
+	archiver := &fakeArchiver{err: errors.New("模型拒绝: upstream: 连接被重置")}
+
+	results, err := s.PruneSessions(ctx, 30*24*time.Hour, true, true, archiver)
+	if err != nil {
+		t.Fatalf("PruneSessions: %v", err)
+	}
+	result, ok := findResult(results, session.ID)
+	if !ok {
+		t.Fatalf("session not reported: %+v", results)
+	}
+	if !strings.Contains(result.Error, "归档摘要失败") || !strings.Contains(result.Error, "连接被重置") {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.Archived {
+		t.Fatal("a session was released without its summary")
+	}
+
+	loaded, err := s.Session(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("Session: %v", err)
+	}
+	if loaded.Archived || loaded.ArchivedSummary != nil {
+		t.Fatalf("session = %+v, want it untouched", loaded)
+	}
+	turns, err := s.Turns(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("Turns: %v", err)
+	}
+	for _, turn := range turns {
+		if strings.HasPrefix(turn.Content, "[已释放") {
+			t.Fatalf("content was released anyway: %+v", turn)
+		}
+	}
+}
+
+// TestPruneSessionsWithoutSummarizerLeavesNoSummary: nil is the documented
+// "no model" shape, and it must not invent a summary or a candidate.
+func TestPruneSessionsWithoutSummarizerLeavesNoSummary(t *testing.T) {
+	s, ctx := pruneTestStore(t)
+	t.Chdir(t.TempDir())
+
+	session := oldSessionFixture(t, s, ctx, "prune no model", 1)
+	results, err := s.PruneSessions(ctx, 30*24*time.Hour, true, true, nil)
+	if err != nil {
+		t.Fatalf("PruneSessions: %v", err)
+	}
+	result, ok := findResult(results, session.ID)
+	if !ok || !result.Archived || result.Error != "" {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.SummaryLen != 0 || result.Candidates != 0 {
+		t.Fatalf("result = %+v, want no summary", result)
+	}
+	loaded, err := s.Session(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("Session: %v", err)
+	}
+	if loaded.ArchivedSummary != nil {
+		t.Fatalf("archived_summary = %v, want nil", loaded.ArchivedSummary)
+	}
+}
+
+// containsTag reports whether the tag list holds want.
+func containsTag(tags []string, want string) bool {
+	for _, tag := range tags {
+		if tag == want {
+			return true
+		}
+	}
+	return false
 }
 
 // TestWriteArchive pins the file name and the JSONL shape.
