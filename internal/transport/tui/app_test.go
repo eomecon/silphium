@@ -199,7 +199,8 @@ func (h *harness) dispatch(msg tea.Msg) {
 }
 
 // TestTurnPrintsOnceAndThrottles is the streaming contract: 2000 deltas become
-// at most 40 frames, the text arrives complete, and the whole turn reaches the
+// at most one frame per flush window (measured, not a fixed count), the text
+// arrives complete, and the whole turn reaches the
 // scrollback in exactly one print.
 func TestTurnPrintsOnceAndThrottles(t *testing.T) {
 	st := &fakeStore{}
@@ -211,14 +212,17 @@ func TestTurnPrintsOnceAndThrottles(t *testing.T) {
 
 	answer := strings.Repeat("字", 2000)
 	cmd := h.submit(answer)
+	start := time.Now()
 	h.run(cmd)
+	elapsed := time.Since(start)
 
-	t.Logf("2000 个 delta → %d 帧 streamFlushMsg", h.streams)
+	maxFrames := int(elapsed/flushInterval) + 2 // 每窗口最多一帧，末尾 Flush 再补一帧
+	t.Logf("2000 个 delta → %d 帧 streamFlushMsg（耗时 %s，上限 %d）", h.streams, elapsed, maxFrames)
 	if h.streams == 0 {
 		t.Fatal("一次回答没有任何 streamFlushMsg")
 	}
-	if h.streams > 40 {
-		t.Fatalf("2000 个 delta 触发了 %d 帧，超过 40 帧上限", h.streams)
+	if h.streams > maxFrames {
+		t.Fatalf("2000 个 delta 触发了 %d 帧，超过上限 %d（耗时 %s）", h.streams, maxFrames, elapsed)
 	}
 	if h.model.runText.Len() != 0 {
 		t.Fatalf("轮结束之后流式缓冲区没有清空，还剩 %d 字节", h.model.runText.Len())

@@ -48,17 +48,19 @@ func TestWriterMergesDeltas(t *testing.T) {
 		if _, err := w.Write([]byte("字")); err != nil {
 			t.Fatalf("write %d: %v", i, err)
 		}
-		// 200µs between writes: the whole answer takes ~0.4s, so the 50 ms
-		// window is exercised for real rather than collapsing into one flush.
+		// 每次写入之间留一点间隔，让 50 ms 窗口真正被跨过，而不是塌成一次 flush。
+		// time.Sleep 的实际粒度约 1 ms（不是 200µs），所以总耗时会到 2 s 上下——
+		// 帧数上限按实测耗时算，不写死。
 		time.Sleep(200 * time.Microsecond)
 	}
 	w.Flush()
 	elapsed := time.Since(start)
 
 	msgs := rec.take(t)
-	t.Logf("2000 次写入（200µs 间隔，总耗时 %s）→ %d 条 streamFlushMsg", elapsed, len(msgs))
-	if len(msgs) > 40 {
-		t.Fatalf("%d 次写入产生了 %d 条 streamFlushMsg，超过 40 条上限（耗时 %s）", deltas, len(msgs), elapsed)
+	maxFrames := int(elapsed/flushInterval) + 2 // 每窗口最多一条，末尾 Flush 再补一条
+	t.Logf("2000 次写入（200µs 间隔，总耗时 %s）→ %d 条 streamFlushMsg（上限 %d）", elapsed, len(msgs), maxFrames)
+	if len(msgs) > maxFrames {
+		t.Fatalf("%d 次写入产生了 %d 条 streamFlushMsg，超过上限 %d（耗时 %s）", deltas, len(msgs), maxFrames, elapsed)
 	}
 
 	var got strings.Builder
