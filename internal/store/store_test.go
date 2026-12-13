@@ -50,14 +50,22 @@ func TestSchemaDefinesWhatPlanRequires(t *testing.T) {
 			t.Errorf("%s produced no statements", migration.Name)
 		}
 		for _, stmt := range statements {
-			if strings.HasPrefix(strings.ToUpper(stmt), "USE ") {
+			upper := strings.ToUpper(stmt)
+			if strings.HasPrefix(upper, "USE ") {
 				continue // selecting ns/db is idempotent on its own
 			}
 			// Idempotent means IF NOT EXISTS or OVERWRITE: the first skips
 			// what exists, the second rewrites it to the same definition.
-			if !strings.Contains(stmt, "IF NOT EXISTS") && !strings.Contains(stmt, "OVERWRITE") {
-				t.Errorf("%s: statement is not idempotent: %s", migration.Name, stmt)
+			if strings.Contains(stmt, "IF NOT EXISTS") || strings.Contains(stmt, "OVERWRITE") {
+				continue
 			}
+			// A guarded backfill is idempotent for the same reason: WHERE ...
+			// IS NONE touches only rows that were never filled, so a second run
+			// changes nothing. It is the only UPDATE form allowed here.
+			if strings.HasPrefix(upper, "UPDATE ") && strings.Contains(stmt, "IS NONE") {
+				continue
+			}
+			t.Errorf("%s: statement is not idempotent: %s", migration.Name, stmt)
 		}
 		joined.WriteString(migration.SQL)
 		joined.WriteString("\n")

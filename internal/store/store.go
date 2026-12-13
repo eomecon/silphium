@@ -56,7 +56,25 @@ type Session struct {
 	ID        string
 	Title     string
 	CreatedAt time.Time
-	Archived  bool
+	// LastActiveAt is when the conversation last moved: the newest turn, or
+	// creation when nobody spoke. It is what the session list sorts by, because
+	// created_at only says when the row was born.
+	LastActiveAt *time.Time
+	Archived     bool
+	// ArchivedAt is when the session was released. nil while it is live.
+	ArchivedAt *time.Time
+}
+
+// SessionSummary is one row of the session list: identity, size, and when it
+// was last spoken in. Turns is what tells an empty shell from a session worth
+// reopening.
+type SessionSummary struct {
+	ID           string
+	Title        string
+	CreatedAt    time.Time
+	LastActiveAt time.Time
+	Turns        int
+	Archived     bool
 }
 
 // Turn is one appended message. It is never updated.
@@ -134,7 +152,7 @@ func (s *Store) CreateSession(ctx context.Context, title string) (Session, error
 		title = "新会话"
 	}
 	rows, err := list[sessionRow](ctx, s.db,
-		`CREATE session SET title = $title, created_at = time::now(), archived = false;`,
+		`CREATE session SET title = $title, created_at = time::now(), last_active_at = time::now(), archived = false;`,
 		map[string]any{"title": title})
 	if err != nil {
 		return Session{}, err
@@ -148,7 +166,7 @@ func (s *Store) CreateSession(ctx context.Context, title string) (Session, error
 // Session loads one session by record id (for example "session:abc").
 func (s *Store) Session(ctx context.Context, id string) (Session, error) {
 	rows, err := list[sessionRow](ctx, s.db,
-		`SELECT id, title, created_at, archived FROM type::record($sid);`,
+		`SELECT id, title, created_at, last_active_at, archived, archived_at FROM type::record($sid);`,
 		map[string]any{"sid": id})
 	if err != nil {
 		return Session{}, err
@@ -179,7 +197,7 @@ func (s *Store) SessionByRef(ctx context.Context, ref string) (Session, error) {
 	}
 
 	rows, err := list[sessionRow](ctx, s.db,
-		`SELECT id, title, created_at, archived FROM session WHERE string::starts_with(meta::id(id), $prefix) ORDER BY created_at DESC;`,
+		`SELECT id, title, created_at, last_active_at, archived, archived_at FROM session WHERE string::starts_with(meta::id(id), $prefix) ORDER BY created_at DESC;`,
 		map[string]any{"prefix": key})
 	if err != nil {
 		return Session{}, err
@@ -239,10 +257,13 @@ func (s *Store) DeleteSession(ctx context.Context, id string) error {
 	return nil
 }
 
-// LatestSession returns the most recently created session.
+// LatestSession returns the session spoken in most recently. The order is
+// last_active_at, not created_at: "resume the last one" means the conversation
+// that moved last, and a session started days ago and used a minute ago is the
+// one the user means.
 func (s *Store) LatestSession(ctx context.Context) (Session, error) {
 	rows, err := list[sessionRow](ctx, s.db,
-		`SELECT id, title, created_at, archived FROM session WHERE archived = false ORDER BY created_at DESC LIMIT 1;`,
+		`SELECT id, title, created_at, last_active_at, archived, archived_at FROM session WHERE archived = false ORDER BY last_active_at DESC LIMIT 1;`,
 		nil)
 	if err != nil {
 		return Session{}, err
@@ -253,15 +274,59 @@ func (s *Store) LatestSession(ctx context.Context) (Session, error) {
 	return rows[0].session(), nil
 }
 
+// DefaultSessionListLimit is how many sessions Sessions returns when the caller
+// has no opinion. A list is read on one screen; anything past that is a search.
+const DefaultSessionListLimit = 20
+
+// Sessions returns the session list, most recently active first. The turn count
+// comes back with each row in the same statement: a list of titles with no size
+// cannot tell an empty shell from a conversation worth reopening, and a second
+// query per row would make the list O(n) round trips.
+func (s *Store) Sessions(ctx context.Context, limit int) ([]SessionSummary, error) {
+	if limit <= 0 {
+		limit = DefaultSessionListLimit
+	}
+	rows, err := list[sessionListRow](ctx, s.db, `
+		SELECT id, title, created_at, last_active_at, archived,
+		       (SELECT count() FROM turn WHERE session = $parent.id GROUP ALL)[0].count AS turns
+		FROM session ORDER BY last_active_at DESC LIMIT $limit;`,
+		map[string]any{"limit": limit})
+	if err != nil {
+		return nil, err
+	}
+	sessions := make([]SessionSummary, 0, len(rows))
+	for _, row := range rows {
+		sessions = append(sessions, row.summary())
+	}
+	return sessions, nil
+}
+
 // AppendTurn adds one turn and returns it. seq comes from a read-then-write in
 // the database, so two writers can pick the same value; then the unique index on
 // (session, seq) rejects the loser and one retry settles it. Any other failure
 // is reported as is, so callers can tell a race from a real error with
 // errors.Is(err, ErrSeqConflict).
 func (s *Store) AppendTurn(ctx context.Context, sessionID, role, content string, interrupted bool) (Turn, error) {
-	return appendWithRetry(func() (Turn, error) {
+	turn, err := appendWithRetry(func() (Turn, error) {
 		return s.appendTurn(ctx, sessionID, role, content, interrupted)
 	})
+	if err != nil {
+		return turn, err
+	}
+	// Best effort, and after the turn is already stored: the list sorts by this
+	// field, so a missed update sorts one session early, while failing the
+	// append would throw away a turn the user watched arrive.
+	_ = s.touchSession(ctx, sessionID)
+	return turn, nil
+}
+
+// touchSession marks the session as active now. It is deliberately unexported:
+// activity is a side effect of writing a turn, not an operation of its own.
+func (s *Store) touchSession(ctx context.Context, sessionID string) error {
+	_, err := list[sessionRow](ctx, s.db,
+		`UPDATE type::record($sid) SET last_active_at = time::now();`,
+		map[string]any{"sid": sessionID})
+	return err
 }
 
 // appendWithRetry tolerates one lost race on (session, seq): the loser re-reads
@@ -381,19 +446,56 @@ func (s *Store) turns(ctx context.Context, sessionID string, limit int, replayOn
 // row types mirror the schema and are decoded straight from SurrealDB.
 
 type sessionRow struct {
-	ID        *models.RecordID `json:"id,omitempty"`
-	Title     string           `json:"title"`
-	CreatedAt time.Time        `json:"created_at"`
-	Archived  bool             `json:"archived"`
+	ID           *models.RecordID `json:"id,omitempty"`
+	Title        string           `json:"title"`
+	CreatedAt    time.Time        `json:"created_at"`
+	LastActiveAt *time.Time       `json:"last_active_at"`
+	Archived     bool             `json:"archived"`
+	ArchivedAt   *time.Time       `json:"archived_at"`
 }
 
 func (r sessionRow) session() Session {
 	return Session{
+		ID:           recordID(r.ID),
+		Title:        r.Title,
+		CreatedAt:    r.CreatedAt,
+		LastActiveAt: r.LastActiveAt,
+		Archived:     r.Archived,
+		ArchivedAt:   r.ArchivedAt,
+	}
+}
+
+// sessionListRow is one row of the list query: a session plus its turn count,
+// which the database computes per row.
+type sessionListRow struct {
+	ID           *models.RecordID `json:"id,omitempty"`
+	Title        string           `json:"title"`
+	CreatedAt    time.Time        `json:"created_at"`
+	LastActiveAt *time.Time       `json:"last_active_at"`
+	Archived     bool             `json:"archived"`
+	// Turns is a pointer because a session with no turn counts to null in the
+	// subquery, and null must read as zero rather than as a decode failure.
+	Turns *int `json:"turns"`
+}
+
+func (r sessionListRow) summary() SessionSummary {
+	summary := SessionSummary{
 		ID:        recordID(r.ID),
 		Title:     r.Title,
 		CreatedAt: r.CreatedAt,
 		Archived:  r.Archived,
 	}
+	// A row that predates last_active_at still belongs in the list; its creation
+	// time is the honest fallback, matching the schema backfill.
+	if r.LastActiveAt != nil {
+		summary.LastActiveAt = *r.LastActiveAt
+	} else {
+		summary.LastActiveAt = r.CreatedAt
+	}
+	if r.Turns != nil {
+		summary.Turns = *r.Turns
+	}
+	return summary
 }
 
 type turnRow struct {

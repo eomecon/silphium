@@ -35,6 +35,9 @@ var requiredIndexes = map[string][]string{
 // undefined field, so a missing one breaks the app, not just a query.
 var requiredFields = map[string][]string{
 	"turn": {"interrupted"},
+	// session is SCHEMAFULL: without these two, AppendTurn's best-effort
+	// last_active_at update fails silently and the list keeps created_at order.
+	"session": {"last_active_at", "archived_at"},
 	"memory": {"pinned", "importance", "valid_until", "deleted_at",
 		"use_count", "last_used_at", "tags", "valid_from", "source_task"},
 }
