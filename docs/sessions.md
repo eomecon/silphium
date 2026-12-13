@@ -41,6 +41,8 @@
   ```
   排序按最后活动倒序，默认 20 条。TUI 里走 alt-screen 覆盖层（M7b 的形态），行模式直接打印。
 - **`last_active_at` 字段**（`schema/0008`）：`AppendTurn` 时顺手 `UPDATE session SET last_active_at = time::now()`。每轮一次 UPDATE，可以接受；不这么做的话，每次列表和回收都要 `SELECT session, math::max(created_at) FROM turn GROUP BY session`，反而更贵。
+- **`--resume` 改成按 `last_active_at` 排序**，不再按 `created_at`。这是「续最近那个会话」的本意——按创建时间排，用户昨天开的会话今天就续不到了。`LatestSession` 改 `ORDER BY last_active_at DESC`。
+- **迁移要回填老数据**（`schema/0008`）：`last_active_at IS NONE` 的行按各自 turn 的最大 `created_at` 填，没有 turn 的用 `created_at`。SurrealQL 的写法（`UPDATE session SET ... = (SELECT math::max(created_at) FROM turn WHERE session = $parent.id)` 或 Go 侧遍历）**先实测一条再落笔**，不能想当然——`$parent` 在 UPDATE 里的可用性和子查询返回类型都值得验一次。
 - **`/sessions <n>`** 选中即恢复？不做。切换会话意味着换 sessionID、清空上下文、重建压缩状态，行模式里等于退出重开，TUI 里要重置整个 model。**退出重启比会话内切换干净**，且用户只要复制那条命令就行。
 
 ### 2.3 回收（第三批）
@@ -49,10 +51,15 @@
 
 动作顺序（顺序本身是设计）：
 
-1. **先导出**：把该会话的 turns 写成 `var/archive/<session-id>.jsonl.gz`（逐行 `{seq, role, content, created_at}`）。默认开，`--no-export` 关。不可逆操作要有后路，gzip 后一个会话通常几十 KB。
-2. **再提炼**：调一次抽取模型，产出**一条归档摘要**记忆（`scope=project, type=fact, tags=[archived-session]`），内容是这个会话讲了什么、留下了什么约定。**不逐轮抽候选**——7 天前的会话逐轮抽会往 `/memo` 里灌几十条「第 N 轮记录进度」这类噪声（M6 的抽取质量本来就不过关），一个人工确认入口被噪声淹掉就没人看了。
+1. **先导出**：把该会话的 turns 写成 `var/archive/<session-id>.jsonl.gz`（逐行 `{seq, role, content, created_at}`）。默认开，`--no-export` 关。不可逆操作要有后路，gzip 后一个会话通常几十 KB。目录可用 `SILPHIUM_ARCHIVE_DIR` 改。
+2. **再提炼两样东西**（一次模型调用，硬性约束输出）：
+   - **一条会话摘要**写回 session（新字段 `archived_summary`）：这个会话讲了什么、做到了哪一步。
+   - **最多 3 条长期事实候选**进 `memory`（`tags=[archived-session]`，`source` 指向该会话最后一个 turn）：只收**长期有效的**偏好、约定、决定，明确禁止「第 N 轮记录进度」这类过程记录。
+   
+   **不逐轮抽候选**：7 天前的会话逐轮抽会往 `/memo` 灌几十条过程噪声（M6 的抽取质量本来就不过关），人工确认入口被淹掉就没人看了。但也不能只留一句摘要——摘要进不了召回，用户真正要的是「有用信息」，那必须落进记忆候选池才有被采纳的机会。所以：**摘要给会话，候选给记忆，候选封顶 3 条**。
 3. **再释放**：`turn.content` 换成 `[已释放 2026-12-13，原 1234 字]`，加 `purged_at`。**不删行**：id / seq / role / created_at 全留着，`memory.source_turn`、`conversation_summary.to_seq`、`/history` 的引用都不破，点进去看到占位符而不是报错。
 4. **最后标记**：`session.archived = true`、`archived_at = time::now()`。
+5. **顺手清空壳**：`0 轮且 created_at < now - 24h` 的会话直接删。B1 只在正常退出时删空会话，崩溃或 `kill -9` 会留下空壳，回收这一步是兜底。
 
 幂等性：处理过的会话 `archived=true`，下次不会再进来，所以**不需要额外的节流表**。启动时只跑一条索引查询（`archived=false AND last_active_at < ...`），有结果才动，没有就零开销。
 
@@ -69,11 +76,13 @@
 
 | 问题 | 选择 | 为什么 |
 |---|---|---|
-| 回收时逐轮抽候选，还是每会话一条摘要 | **每会话一条** | 7 天前的会话逐轮抽噪声远大于价值，会把 `/memo` 淹掉；一条摘要保留了「这个会话讲过什么」的可检索性，人工还能合并/删 |
+| 回收时逐轮抽候选，还是每会话一条摘要 | **摘要给会话 + 最多 3 条长期候选给记忆** | 逐轮抽会往 `/memo` 灌几十条过程噪声，把人工确认入口淹掉；只留摘要又进不了召回，用户要的「有用信息」必须落进候选池 |
 | 释放是删 turn 还是清 content | **清 content 留行** | `source_turn`、`from_seq/to_seq`、`/history` 都按 seq 引用，删行会造悬空引用；留着行才能让 `/mem show` 说「原文已释放」而不是报错 |
 | 自动还是手动触发回收 | **启动时自动 + `prune` 手动** | 用户要的是自动；但不可逆操作要能看到清单，所以手动 dry-run 也必须存在 |
+| `--resume` 按创建时间还是最后活动 | **最后活动** | 按创建时间排，用户昨天开的会话今天就续不到；`last_active_at` 本来就要为回收而加，顺手修掉这个语义错误 |
 | 会话内切换会话 | **不做** | 要清空上下文、重建压缩状态，等于退出重开；复制那条 `--session` 命令更干净 |
 | 标题用模型生成还是取首轮输入 | **取首轮输入** | 零成本、离线可测；模型生成要一轮调用，且列表里 40 列就够读了 |
+| 回收后摘要存哪 | **session 上 `archived_summary` 字段** | 存进 memory 就进了召回池，一条「某天聊过 X」的事实会被无差别注入；摘要属于会话，跟着会话走，`/sessions` 里看得见 |
 
 ## 四、批次
 
