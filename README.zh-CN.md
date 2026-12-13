@@ -1,8 +1,7 @@
 # silphium
 
 <p align="right">
-  <img alt="简体中文" src="https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-%E2%9C%93-2f81f7?style=flat-square">
-  <a href="docs/en/README.md"><img alt="English" src="https://img.shields.io/badge/English-%E2%86%92-6e7781?style=flat-square"></a>
+  <strong>简体中文</strong> | <a href="README.md">English</a>
 </p>
 
 [![go](https://img.shields.io/badge/go-1.27%2B-blue)](go.mod)
@@ -30,10 +29,9 @@ curl -fsSL https://eomecon.com/silphium/install.sh | sh
 ```
 
 脚本按 `uname` 选平台，下载同目录的 `checksums.txt` 校验 SHA-256，装到 `/usr/local/bin`
-（不可写时退回 `~/.local/bin`）。交互式运行时会提示选择下载源（GitHub 或 Gitee）；
-管道输入时默认 GitHub。GitHub 与 Gitee 仓库同源，GitCode 上的是同一份代码的镜像。
+（不可写时退回 `~/.local/bin`）。
 
-指定下载源或版本：
+指定版本：
 
 ```sh
 curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- --repo gitee

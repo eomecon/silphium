@@ -1,0 +1,26 @@
+{
+  "label": "github",
+  "forbid_cross": false,
+  "outputs": [
+    {
+      "src": "en",
+      "file": "README.md",
+      "lang_switch": "<p align=\"right\">\n  <a href=\"README.zh-CN.md\">简体中文</a> | <strong>English</strong>\n</p>",
+      "source_note": ""
+    },
+    {
+      "src": "zh",
+      "file": "README.zh-CN.md",
+      "lang_switch": "<p align=\"right\">\n  <strong>简体中文</strong> | <a href=\"README.md\">English</a>\n</p>",
+      "source_note": ""
+    }
+  ],
+  "vars": {
+    "repo_url": "https://github.com/eomecon/silphium",
+    "clone_url": "https://github.com/eomecon/silphium.git",
+    "owner_url": "https://github.com/eomecon",
+    "badges": "[![go](https://img.shields.io/badge/go-1.27%2B-blue)](go.mod)\n[![license](https://img.shields.io/github/license/eomecon/silphium)](LICENSE)",
+    "source_note": "交互式运行时会提示选择下载源（GitHub 或 Gitee）；管道输入时默认 GitHub。GitHub 与 Gitee 仓库同源，GitCode 上的是同一份代码的镜像。",
+    "repo_examples": "curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- --repo gitee\ncurl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- --repo gitcode\ncurl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- v0.1.0"
+  }
+}
