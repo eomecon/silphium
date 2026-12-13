@@ -89,7 +89,7 @@ Ctrl+J 换行，Ctrl+C 中断当前一轮（连按两次退出）。任一侧不
 
 ```sh
 SILPHIUM_BASE_URL=http://127.0.0.1:10178/v1   # 默认值
-SILPHIUM_MODEL=xylem-auto-1.1                 # 默认值
+SILPHIUM_MODEL=xylem-auto-1.1                 # 默认值，推荐用 [xylem](https://eomecon.com/zh/projects/xylem/) 管理多模型
 SILPHIUM_API_KEY=                             # 可选，有就发 Bearer
 SILPHIUM_TIMEOUT=120s
 SILPHIUM_MAX_TURNS=20                         # 按轮数截断的上限（压缩兜底时用）
