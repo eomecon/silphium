@@ -20,6 +20,9 @@ var (
 	ErrSessionNotFound = errors.New("会话不存在")
 	// ErrNoSession is returned when no session has been created yet.
 	ErrNoSession = errors.New("还没有任何会话")
+	// ErrSessionAmbiguous is returned when a session reference matches more
+	// than one session: a prefix is a convenience, not an identity.
+	ErrSessionAmbiguous = errors.New("会话前缀不唯一")
 	// ErrSeqConflict is returned when two writers picked the same (session, seq)
 	// and the retry did not settle it either.
 	ErrSeqConflict = errors.New("会话内 seq 冲突")
@@ -154,6 +157,86 @@ func (s *Store) Session(ctx context.Context, id string) (Session, error) {
 		return Session{}, ErrSessionNotFound
 	}
 	return rows[0].session(), nil
+}
+
+// SessionByRef loads a session from what a human would type: a full record id
+// ("session:abc"), the bare id ("abc"), or a unique prefix ("ab"). An exact id
+// wins over a prefix, so "session:abc" keeps meaning that one session even when
+// "session:abcdef" also exists; a prefix that matches several sessions is
+// ErrSessionAmbiguous rather than a guess.
+func (s *Store) SessionByRef(ctx context.Context, ref string) (Session, error) {
+	key := strings.TrimPrefix(strings.TrimSpace(ref), "session:")
+	if key == "" {
+		return Session{}, fmt.Errorf("会话引用为空")
+	}
+
+	exact, err := s.Session(ctx, "session:"+key)
+	switch {
+	case err == nil:
+		return exact, nil
+	case !errors.Is(err, ErrSessionNotFound):
+		return Session{}, err
+	}
+
+	rows, err := list[sessionRow](ctx, s.db,
+		`SELECT id, title, created_at, archived FROM session WHERE string::starts_with(meta::id(id), $prefix) ORDER BY created_at DESC;`,
+		map[string]any{"prefix": key})
+	if err != nil {
+		return Session{}, err
+	}
+	switch len(rows) {
+	case 0:
+		return Session{}, fmt.Errorf("没有会话匹配 %q", ref)
+	case 1:
+		return rows[0].session(), nil
+	}
+
+	// Name the candidates, capped: a two-letter prefix can match the whole
+	// table, and a wall of ids reads as a crash.
+	const shown = 5
+	ids := make([]string, 0, shown)
+	for _, row := range rows {
+		if len(ids) == shown {
+			break
+		}
+		ids = append(ids, row.session().ID)
+	}
+	return Session{}, fmt.Errorf("%w：%q 匹配到 %d 个会话（%s），请写完整 id",
+		ErrSessionAmbiguous, ref, len(rows), strings.Join(ids, "、"))
+}
+
+// SetSessionTitle renames a session. Callers check the current title
+// themselves: this is the unconditional setter.
+func (s *Store) SetSessionTitle(ctx context.Context, id, title string) error {
+	if title == "" {
+		title = "新会话"
+	}
+	rows, err := list[sessionRow](ctx, s.db,
+		`UPDATE type::record($sid) SET title = $title RETURN AFTER;`,
+		map[string]any{"sid": id, "title": title})
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return ErrSessionNotFound
+	}
+	return nil
+}
+
+// DeleteSession removes one session row. Turns are not touched: the only caller
+// deletes a session that never had a turn, and history is append-only on
+// purpose.
+func (s *Store) DeleteSession(ctx context.Context, id string) error {
+	rows, err := list[sessionRow](ctx, s.db,
+		`DELETE type::record($sid) RETURN BEFORE;`,
+		map[string]any{"sid": id})
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return ErrSessionNotFound
+	}
+	return nil
 }
 
 // LatestSession returns the most recently created session.

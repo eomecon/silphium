@@ -39,6 +39,15 @@ func (s *fakeStore) LatestSession(context.Context) (store.Session, error) {
 	return store.Session{ID: "session:1"}, nil
 }
 
+// The session-identity methods are stubs: this round the TUI never renames or
+// deletes a session, and the fake only has to satisfy cli.Store.
+func (s *fakeStore) SessionByRef(context.Context, string) (store.Session, error) {
+	return store.Session{ID: "session:1"}, nil
+}
+
+func (s *fakeStore) SetSessionTitle(context.Context, string, string) error { return nil }
+func (s *fakeStore) DeleteSession(context.Context, string) error          { return nil }
+
 func (s *fakeStore) Turns(_ context.Context, sessionID string) ([]store.Turn, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

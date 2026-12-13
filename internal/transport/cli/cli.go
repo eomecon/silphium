@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/eomecon/silphium/internal/compact"
 	"github.com/eomecon/silphium/internal/core"
 	"github.com/eomecon/silphium/internal/store"
@@ -53,6 +55,13 @@ type Store interface {
 	// turns, not the newest N, because they are what a rolling summary absorbs.
 	ReplayTurns(ctx context.Context, sessionID string) ([]store.Turn, error)
 	AppendTurn(ctx context.Context, sessionID, role, content string, interrupted bool) (store.Turn, error)
+	// SessionByRef resolves what a human types (id, "session:id", or a unique
+	// prefix) to one session.
+	SessionByRef(ctx context.Context, ref string) (store.Session, error)
+	SetSessionTitle(ctx context.Context, id, title string) error
+	// DeleteSession removes a session row. Only a session that never had a
+	// turn is deleted: history is append-only.
+	DeleteSession(ctx context.Context, id string) error
 }
 
 // Memories is the slice of the memory layer the terminal needs: listing,
@@ -124,6 +133,10 @@ type App struct {
 	// sessionID is the session Chat is running in, so a slash command such as
 	// /compact can act on the same conversation.
 	sessionID string
+	// sessionTitle is the title openSession loaded. It is what decides whether
+	// the first user turn may name the session, so the check never costs a
+	// second read.
+	sessionTitle string
 
 	// lastCandidates is the list /memo printed, so /adopt <n> means the row the
 	// user just read.
@@ -165,6 +178,7 @@ func (a *App) OpenSession(ctx context.Context, opts ChatOptions) (store.Session,
 		return session, resumed, err
 	}
 	a.sessionID = session.ID
+	a.sessionTitle = session.Title
 	return session, resumed, nil
 }
 
@@ -211,12 +225,29 @@ func (a *App) Doctor(ctx context.Context) error {
 type ChatOptions struct {
 	Resume bool
 	New    bool
+	// Session continues a named session instead of starting a new one: a full
+	// record id ("session:abc"), the bare id, or a unique prefix.
+	Session string
+}
+
+// Validate rejects start options that contradict each other. Naming both
+// flags is what makes the message actionable: the user typed two.
+func (o ChatOptions) Validate() error {
+	switch {
+	case o.Resume && o.New:
+		return errors.New("--resume 和 --new 只能选一个：--resume 续最近一个会话，--new 明确要开新会话")
+	case o.Resume && o.Session != "":
+		return errors.New("--resume 和 --session 只能选一个：--resume 续最近一个会话，--session 续你指定的那个")
+	case o.New && o.Session != "":
+		return errors.New("--new 和 --session 只能选一个：--new 要开新会话，--session 要回到已有会话")
+	}
+	return nil
 }
 
 // Chat runs the interactive loop until EOF or /exit.
 func (a *App) Chat(ctx context.Context, opts ChatOptions) error {
-	if opts.Resume && opts.New {
-		return errors.New("--resume 和 --new 只能选一个")
+	if err := opts.Validate(); err != nil {
+		return err
 	}
 
 	session, resumed, err := a.openSession(ctx, opts)
@@ -224,15 +255,21 @@ func (a *App) Chat(ctx context.Context, opts ChatOptions) error {
 		return err
 	}
 	a.sessionID = session.ID
+	a.sessionTitle = session.Title
 
 	if resumed {
 		turns, err := a.Store.Turns(ctx, session.ID)
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(a.Out, "续会话 %s，已存 %d 轮，最近几条：\n", session.ID, len(turns))
-		for _, turn := range tail(turns, 6) {
-			fmt.Fprintf(a.Out, "%s: %s%s\n", roleLabel(turn.Role), ellipsis(turn.Content, 200), interruptedMark(turn))
+		if len(turns) == 0 {
+			fmt.Fprintf(a.Out, "续会话 %s「%s」，还没有内容。\n", session.ID, DisplayTitle(session.Title))
+		} else {
+			fmt.Fprintf(a.Out, "续会话 %s「%s」，已存 %d 轮，最近几条：\n",
+				session.ID, DisplayTitle(session.Title), len(turns))
+			for _, turn := range tail(turns, 6) {
+				fmt.Fprintf(a.Out, "%s: %s%s\n", roleLabel(turn.Role), ellipsis(turn.Content, 200), interruptedMark(turn))
+			}
 		}
 		a.printSummaryBanner(ctx)
 	} else {
@@ -258,12 +295,15 @@ func (a *App) Chat(ctx context.Context, opts ChatOptions) error {
 		case <-ctx.Done():
 			fmt.Fprintln(a.Out)
 			a.interruptedHint()
+			a.printFarewell(ctx)
 			return ErrInterrupted
 
 		case line, ok := <-lines:
 			if !ok {
 				fmt.Fprintln(a.Out)
-				if err := <-readErr; err != nil {
+				err := <-readErr
+				a.printFarewell(ctx)
+				if err != nil {
 					return fmt.Errorf("读取输入失败: %w", err)
 				}
 				return nil
@@ -274,6 +314,7 @@ func (a *App) Chat(ctx context.Context, opts ChatOptions) error {
 			case "":
 				continue
 			case "/exit", "/quit":
+				a.printFarewell(ctx)
 				return nil
 			}
 			if strings.HasPrefix(line, "/") {
@@ -290,16 +331,112 @@ func (a *App) Chat(ctx context.Context, opts ChatOptions) error {
 				// turn can run; the partial reply is already stored. Leave with a
 				// non-zero code and say how to continue.
 				a.interruptedHint()
+				a.printFarewell(ctx)
 				return ErrInterrupted
 			}
 		}
 	}
 }
 
-// interruptedHint tells the user what happened to the half-saved reply and how
-// to pick the conversation up again.
+// defaultSessionTitle is what a fresh session is called until its first user
+// turn names it. Only that value is replaced: a title the user set later stays.
+const defaultSessionTitle = "新会话"
+
+// titleWidth is the display-column budget of an auto title: wide enough to tell
+// two conversations apart in a list, short enough to read in one line.
+const titleWidth = 40
+
+// DisplayTitle never shows an empty title; a session with no title reads as a
+// fresh one rather than as「」.
+func DisplayTitle(title string) string {
+	if strings.TrimSpace(title) == "" {
+		return defaultSessionTitle
+	}
+	return title
+}
+
+// nameFromFirstTurn titles the session with what the user actually asked, the
+// cheapest label there is: no model call, and it works offline. A failure is a
+// warning, never an error: a missing label must not cost a conversation.
+func (a *App) nameFromFirstTurn(ctx context.Context, sessionID, text string) {
+	if a.sessionTitle != "" && a.sessionTitle != defaultSessionTitle {
+		return
+	}
+	title := titleFromInput(text)
+	if title == "" {
+		return
+	}
+	// The turn this follows may already be running on a cancelled context.
+	if err := a.Store.SetSessionTitle(context.WithoutCancel(ctx), sessionID, title); err != nil {
+		fmt.Fprintf(a.Out, "警告: 会话标题没写入（%v），不影响对话。\n", err)
+		return
+	}
+	a.sessionTitle = title
+}
+
+// titleFromInput flattens the first user line into a single-line title of at
+// most titleWidth display columns, CJK counted as two. Overlong input keeps
+// titleWidth-1 columns and an ellipsis, so the title itself never exceeds the
+// budget.
+func titleFromInput(text string) string {
+	flat := strings.Join(strings.Fields(text), " ")
+	if flat == "" {
+		return ""
+	}
+	if ansi.StringWidth(flat) <= titleWidth {
+		return flat
+	}
+	var b strings.Builder
+	width := 0
+	for _, r := range flat {
+		w := ansi.StringWidth(string(r))
+		if width+w > titleWidth-1 {
+			break
+		}
+		b.WriteRune(r)
+		width += w
+	}
+	return b.String() + "…"
+}
+
+// Farewell settles the session as a transport exits. A session that never got a
+// turn was not a conversation, so it is deleted and no hint is returned.
+// Otherwise the two lines that lead back into it are returned for the transport
+// to print where its own output lives (the line mode here, scrollback in the
+// TUI).
+//
+// The context is detached: the interrupt path exits precisely because it was
+// cancelled, and both the count and the delete still have to happen.
+func (a *App) Farewell(ctx context.Context) []string {
+	if a.sessionID == "" {
+		return nil
+	}
+	ctx = context.WithoutCancel(ctx)
+	turns, err := a.Store.Turns(ctx, a.sessionID)
+	if err != nil {
+		return nil // a label is not worth failing the exit over
+	}
+	if len(turns) == 0 {
+		_ = a.Store.DeleteSession(ctx, a.sessionID)
+		return nil
+	}
+	return []string{
+		fmt.Sprintf("会话 %s「%s」· %d 轮", a.sessionID, DisplayTitle(a.sessionTitle), len(turns)),
+		fmt.Sprintf("续这次会话：silphium chat --session %s", a.sessionID),
+	}
+}
+
+// printFarewell writes the exit hint to this transport's output.
+func (a *App) printFarewell(ctx context.Context) {
+	for _, line := range a.Farewell(ctx) {
+		fmt.Fprintln(a.Out, line)
+	}
+}
+
+// interruptedHint tells the user what happened to the half-saved reply; where to
+// continue from is the farewell's job, so the two lines never disagree.
 func (a *App) interruptedHint() {
-	fmt.Fprintln(a.Out, "已中断，退出。半截回复按中断态存下了；用 --resume 续这次会话。")
+	fmt.Fprintln(a.Out, "已中断，退出。半截回复按中断态存下了。")
 }
 
 // reachabilityHint names the endpoint when a failure already mentions it, which
@@ -335,6 +472,12 @@ func (a *App) readLines(ctx context.Context) (<-chan string, <-chan error) {
 }
 
 func (a *App) openSession(ctx context.Context, opts ChatOptions) (store.Session, bool, error) {
+	if opts.Session != "" {
+		// An existing conversation, named by the user: always a resume, even
+		// when it has no turn yet.
+		session, err := a.Store.SessionByRef(ctx, opts.Session)
+		return session, err == nil, err
+	}
 	if opts.Resume {
 		session, err := a.Store.LatestSession(ctx)
 		if errors.Is(err, store.ErrNoSession) {
@@ -358,6 +501,9 @@ func (a *App) turn(ctx context.Context, sessionID, text string) error {
 	userTurn, err := a.Store.AppendTurn(ctx, sessionID, "user", text, false)
 	if err != nil {
 		return err
+	}
+	if userTurn.Seq == 1 {
+		a.nameFromFirstTurn(ctx, sessionID, text)
 	}
 
 	history, digest, err := a.context(ctx, sessionID, userTurn.ID)

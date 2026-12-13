@@ -55,6 +55,42 @@ func (s *fakeStore) LatestSession(context.Context) (store.Session, error) {
 	return s.sessions[len(s.sessions)-1], nil
 }
 
+func (s *fakeStore) SessionByRef(_ context.Context, ref string) (store.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	want := "session:" + strings.TrimPrefix(ref, "session:")
+	for _, session := range s.sessions {
+		if session.ID == want {
+			return session, nil
+		}
+	}
+	return store.Session{}, fmt.Errorf("没有会话匹配 %q", ref)
+}
+
+func (s *fakeStore) SetSessionTitle(_ context.Context, id, title string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.sessions {
+		if s.sessions[i].ID == id {
+			s.sessions[i].Title = title
+			return nil
+		}
+	}
+	return store.ErrSessionNotFound
+}
+
+func (s *fakeStore) DeleteSession(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.sessions {
+		if s.sessions[i].ID == id {
+			s.sessions = append(s.sessions[:i], s.sessions[i+1:]...)
+			return nil
+		}
+	}
+	return store.ErrSessionNotFound
+}
+
 func (s *fakeStore) Turns(_ context.Context, sessionID string) ([]store.Turn, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

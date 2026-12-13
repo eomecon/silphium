@@ -77,6 +77,7 @@ func usage() {
 
 chat 参数:
   --resume   续最近一个会话
+  --session  按 id 或唯一前缀续指定会话（如 session:abc123、abc123、abc）
   --new      开新会话（默认）
   --plain    强制行模式（真终端下也不进 TUI，便于排查）
   --echo     不调用模型，把输入原样回显（排查用，不花钱；走行模式）
@@ -183,6 +184,7 @@ func runChat(args []string) error {
 	db := registerDBFlags(fs)
 	resume := fs.Bool("resume", false, "续最近一个会话")
 	fresh := fs.Bool("new", false, "开一个新会话（默认行为）")
+	sessionRef := fs.String("session", "", "按 id 或唯一前缀续指定会话（如 session:abc123、abc123、abc）")
 	plain := fs.Bool("plain", false, "强制行模式（真终端下也不进 TUI，便于排查）")
 	echoOnly := fs.Bool("echo", false, "不调用模型，把输入原样回显（排查用，不花钱；走行模式）")
 	echoDelay := fs.Duration("echo-delay", 0, "echo core 每块之间的延迟，仅配合 --echo")
@@ -200,8 +202,12 @@ func runChat(args []string) error {
 	if *maxTurns <= 0 {
 		return errors.New("--max-turns 必须是正整数")
 	}
-	if *resume && *fresh {
-		return errors.New("--resume 和 --new 只能选一个")
+	// One place decides what a valid start looks like: --resume, --new and
+	// --session contradict each other, and naming the pair is what tells the
+	// user which flag to drop.
+	opts := cli.ChatOptions{Resume: *resume, New: *fresh, Session: *sessionRef}
+	if err := opts.Validate(); err != nil {
+		return err
 	}
 
 	// The interface is chosen before anything touches the database: it is a
@@ -227,7 +233,6 @@ func runChat(args []string) error {
 	}
 
 	memories := memory.New(s)
-	opts := cli.ChatOptions{Resume: *resume, New: *fresh}
 
 	if *echoOnly {
 		// Echo never calls the model, so it has no use for a live area: it
@@ -294,7 +299,7 @@ func runTUI(ctx context.Context, s *store.Store, memories *memory.Memory, opts c
 		return err
 	}
 
-	model := tui.New(tui.Options{App: app, Writer: w, Session: session.ID})
+	model := tui.New(tui.Options{App: app, Writer: w, Session: session.ID, Farewell: app.Farewell})
 	var approve func(context.Context, tools.Approval) (tools.Decision, error)
 	if !yes {
 		approve = model.Approver()
@@ -308,7 +313,8 @@ func runTUI(ctx context.Context, s *store.Store, memories *memory.Memory, opts c
 	// The banner goes straight to stdout: the program has not drawn yet, so
 	// this is exactly where the first line of scrollback belongs.
 	if resumed {
-		fmt.Fprintf(os.Stdout, "续会话 %s，已存 %d 轮\n", session.ID, turnCount(ctx, s, session.ID))
+		fmt.Fprintf(os.Stdout, "续会话 %s「%s」，已存 %d 轮\n",
+			session.ID, cli.DisplayTitle(session.Title), turnCount(ctx, s, session.ID))
 	} else {
 		fmt.Fprintf(os.Stdout, "新会话 %s\n", session.ID)
 	}
