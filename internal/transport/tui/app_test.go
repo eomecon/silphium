@@ -48,6 +48,32 @@ func (s *fakeStore) SessionByRef(context.Context, string) (store.Session, error)
 func (s *fakeStore) SetSessionTitle(context.Context, string, string) error { return nil }
 func (s *fakeStore) DeleteSession(context.Context, string) error          { return nil }
 
+func (s *fakeStore) Sessions(_ context.Context, limit int) ([]store.SessionSummary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if limit <= 0 {
+		limit = 20
+	}
+	out := make([]store.SessionSummary, 0, len(s.turns))
+	// Group turns by session
+	bySession := make(map[string]int)
+	for _, turn := range s.turns {
+		bySession[turn.SessionID]++
+	}
+	for id, turns := range bySession {
+		out = append(out, store.SessionSummary{
+			ID:           id,
+			Title:        "测试会话",
+			LastActiveAt: time.Now(),
+			Turns:        turns,
+		})
+	}
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
 func (s *fakeStore) Turns(_ context.Context, sessionID string) ([]store.Turn, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

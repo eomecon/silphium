@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/eomecon/silphium/internal/core"
+	"github.com/eomecon/silphium/internal/store"
 )
 
 // fakeMemories records what the commands asked for.
@@ -462,5 +463,149 @@ func TestProvenanceNamesTheTaskRun(t *testing.T) {
 	taskOnly.SourceTask = "task_run:def"
 	if got := provenance(taskOnly); got != "来自 task_run:def" {
 		t.Fatalf("provenance = %q", got)
+	}
+}
+
+func TestPrintSessions(t *testing.T) {
+	now := time.Now()
+	sessions := []store.SessionSummary{
+		{
+			ID:           "session:abc123",
+			Title:        "docs 分层与 Makefile",
+			CreatedAt:    now.Add(-2 * time.Hour),
+			LastActiveAt: now.Add(-2 * time.Hour),
+			Turns:        12,
+			Archived:     false,
+		},
+		{
+			ID:           "session:def456",
+			Title:        "向量检索调研",
+			CreatedAt:    now.Add(-9 * 24 * time.Hour),
+			LastActiveAt: now.Add(-9 * 24 * time.Hour),
+			Turns:        3,
+			Archived:     true,
+		},
+	}
+
+	var buf strings.Builder
+	PrintSessions(&buf, sessions)
+	output := buf.String()
+
+	// Check header
+	if !strings.Contains(output, " #  会话") {
+		t.Errorf("missing header: %s", output)
+	}
+
+	// Check first session
+	if !strings.Contains(output, "session:abc123") {
+		t.Errorf("missing session ID: %s", output)
+	}
+	if !strings.Contains(output, "docs 分层与 Makefile") {
+		t.Errorf("missing title: %s", output)
+	}
+	if !strings.Contains(output, "12") {
+		t.Errorf("missing turn count: %s", output)
+	}
+	if !strings.Contains(output, "2 小时前") {
+		t.Errorf("missing relative time: %s", output)
+	}
+	if !strings.Contains(output, "活跃") {
+		t.Errorf("missing status: %s", output)
+	}
+
+	// Check second session (archived)
+	if !strings.Contains(output, "session:def456") {
+		t.Errorf("missing second session ID: %s", output)
+	}
+	if !strings.Contains(output, "9 天前") {
+		t.Errorf("missing relative time for second session: %s", output)
+	}
+	if !strings.Contains(output, "已归档") {
+		t.Errorf("missing archived status: %s", output)
+	}
+}
+
+func TestPrintSessionsEmpty(t *testing.T) {
+	var buf strings.Builder
+	PrintSessions(&buf, []store.SessionSummary{})
+	output := buf.String()
+
+	if !strings.Contains(output, "还没有任何会话") {
+		t.Errorf("expected empty message, got: %s", output)
+	}
+}
+
+func TestTruncateDisplay(t *testing.T) {
+	tests := []struct {
+		input    string
+		maxCols  int
+		expected string
+	}{
+		{"short", 10, "short"},
+		{"exactly10c", 10, "exactly10c"},
+		{"this is longer than 10", 10, "this is l…"},
+		{"中文测试标题超过二十列", 10, "中文测试…"}, // 4 Chinese chars = 8 cols + "…" = 9 cols
+		{"混合 mixed 标题", 10, "混合 mixe…"},   // "混合 " = 4 cols + "mixed" = 5 cols = 9 cols + "…" = 10 cols
+	}
+
+	for _, tt := range tests {
+		result := truncateDisplay(tt.input, tt.maxCols)
+		if result != tt.expected {
+			t.Errorf("truncateDisplay(%q, %d) = %q, want %q", tt.input, tt.maxCols, result, tt.expected)
+		}
+	}
+}
+
+func TestRelativeTime(t *testing.T) {
+	now := time.Now()
+	tests := []struct {
+		time     time.Time
+		expected string
+	}{
+		{now.Add(-30 * time.Second), "刚刚"},
+		{now.Add(-5 * time.Minute), "5 分钟前"},
+		{now.Add(-2 * time.Hour), "2 小时前"},
+		{now.Add(-3 * 24 * time.Hour), "3 天前"},
+	}
+
+	for _, tt := range tests {
+		result := relativeTime(tt.time)
+		if result != tt.expected {
+			t.Errorf("relativeTime(%v) = %q, want %q", tt.time, result, tt.expected)
+		}
+	}
+}
+
+func TestListSessionsCommand(t *testing.T) {
+	app, st, out, _ := newTestApp(t)
+
+	// Create a few sessions with turns
+	s1, _ := st.CreateSession(context.Background(), "会话一")
+	st.AppendTurn(context.Background(), s1.ID, "user", "问题一", false)
+	st.AppendTurn(context.Background(), s1.ID, "assistant", "回答一", false)
+
+	s2, _ := st.CreateSession(context.Background(), "会话二")
+	st.AppendTurn(context.Background(), s2.ID, "user", "问题二", false)
+
+	// Run /sessions command
+	app.Command(context.Background(), "/sessions")
+
+	output := out.String()
+
+	// Check that output contains session info
+	if !strings.Contains(output, " #  会话") {
+		t.Errorf("missing header: %s", output)
+	}
+	if !strings.Contains(output, s1.ID) {
+		t.Errorf("missing first session: %s", output)
+	}
+	if !strings.Contains(output, s2.ID) {
+		t.Errorf("missing second session: %s", output)
+	}
+	if !strings.Contains(output, "2") {
+		t.Errorf("missing turn count for first session: %s", output)
+	}
+	if !strings.Contains(output, "1") {
+		t.Errorf("missing turn count for second session: %s", output)
 	}
 }

@@ -8,8 +8,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/eomecon/silphium/internal/core"
 	"github.com/eomecon/silphium/internal/memory"
+	"github.com/eomecon/silphium/internal/store"
 )
 
 // extractTimeout bounds one background extraction. It is generous for a small
@@ -56,6 +59,8 @@ func (a *App) command(ctx context.Context, line string) {
 		a.forceCompact(ctx, focusFromLine(line))
 	case "/history":
 		a.showHistory(ctx, fields)
+	case "/sessions":
+		a.listSessions(ctx)
 	case "/mem":
 		if len(fields) < 2 {
 			a.showAdopted(ctx)
@@ -591,5 +596,82 @@ func (a *App) showHistory(ctx context.Context, fields []string) {
 	}
 	if summaryToSeq > 0 {
 		fmt.Fprintf(a.Out, "\nseq ≤ %d 的轮次已被压缩进摘要，原文仍可用 search_turns 检索。\n", summaryToSeq)
+	}
+}
+
+// listSessions prints the session list.
+func (a *App) listSessions(ctx context.Context) {
+	sessions, err := a.Store.Sessions(ctx, 20)
+	if err != nil {
+		fmt.Fprintf(a.Out, "查询会话列表失败: %v\n", err)
+		return
+	}
+	PrintSessions(a.Out, sessions)
+}
+
+// PrintSessions formats and prints the session list to the given writer.
+func PrintSessions(out io.Writer, sessions []store.SessionSummary) {
+	if len(sessions) == 0 {
+		fmt.Fprintln(out, "还没有任何会话。")
+		return
+	}
+
+	fmt.Fprintln(out, " #  会话                            轮数  最后活动      状态")
+	for i, s := range sessions {
+		title := truncateDisplay(s.Title, 20)
+		sessionCol := fmt.Sprintf("%s %s", s.ID, title)
+		// Pad to 32 columns for alignment
+		if pad := 32 - ansi.StringWidth(sessionCol); pad > 0 {
+			sessionCol += strings.Repeat(" ", pad)
+		}
+		turns := fmt.Sprintf("%d", s.Turns)
+		if pad := 4 - len(turns); pad > 0 {
+			turns = strings.Repeat(" ", pad) + turns
+		}
+		activity := relativeTime(s.LastActiveAt)
+		if pad := 12 - ansi.StringWidth(activity); pad > 0 {
+			activity += strings.Repeat(" ", pad)
+		}
+		status := "活跃"
+		if s.Archived {
+			status = "已归档"
+		}
+		fmt.Fprintf(out, "%2d  %s  %s  %s  %s\n", i+1, sessionCol, turns, activity, status)
+	}
+}
+
+// truncateDisplay truncates a string to fit within maxCols display columns,
+// appending "…" if truncated.
+func truncateDisplay(s string, maxCols int) string {
+	if ansi.StringWidth(s) <= maxCols {
+		return s
+	}
+	// Reserve 1 column for the ellipsis
+	target := maxCols - 1
+	var b strings.Builder
+	width := 0
+	for _, r := range s {
+		w := ansi.StringWidth(string(r))
+		if width+w > target {
+			break
+		}
+		b.WriteRune(r)
+		width += w
+	}
+	return b.String() + "…"
+}
+
+// relativeTime formats a time as "N 分钟前", "N 小时前", or "N 天前".
+func relativeTime(t time.Time) string {
+	d := time.Since(t)
+	switch {
+	case d < time.Minute:
+		return "刚刚"
+	case d < time.Hour:
+		return fmt.Sprintf("%d 分钟前", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%d 小时前", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%d 天前", int(d.Hours()/24))
 	}
 }
