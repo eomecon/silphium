@@ -70,6 +70,19 @@ Type a line and press Enter to send in `chat`, `/exit` to quit. Resume the last 
 ./bin/silphium chat --resume
 ```
 
+`chat` picks its interface from the environment: with both stdin and stdout on a real terminal it
+starts the TUI — inline mode, each finished turn is written into the terminal's own scrollback
+(scrollable, copyable, searchable) and only the status row, the stream tail and the input box are
+redrawn; Enter sends, Ctrl+J inserts a newline, Ctrl+C interrupts the running turn (press twice to
+quit). When either side is not a terminal (a pipe, a redirect, CI) it falls back to line mode, one
+line per turn; `--plain` forces line mode even on a terminal.
+
+```sh
+./bin/silphium chat            # TUI on a terminal, line mode through a pipe
+./bin/silphium chat --resume   # resume the last session
+./bin/silphium chat --plain    # force line mode
+```
+
 Connection parameters via flags or environment variables (`--endpoint`, `--user`, `--pass`, `--ns`, `--db`,
 corresponding to `SILPHIUM_ENDPOINT`, `SILPHIUM_USER`, `SILPHIUM_PASS`, `SILPHIUM_NAMESPACE`,
 `SILPHIUM_DATABASE`). Defaults to local `ws://127.0.0.1:8000`, ns `silphium`, db `main`.
@@ -87,7 +100,8 @@ SILPHIUM_EXTRACT_MODEL=deepseek-v4.1-flash    # small model for extraction and s
 SILPHIUM_EXEC_ROOT=/path/to/project          # directory scope for exec_task, defaults to cwd
 ```
 
-Use `./bin/silphium chat --echo` to echo input back without calling the model, for debugging.
+Use `./bin/silphium chat --echo` to echo input back without calling the model, for debugging; it
+always runs in line mode.
 
 ## Memory
 

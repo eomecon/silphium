@@ -69,13 +69,15 @@ make build
 ./bin/silphium chat --resume
 ```
 
-`silphium tui` 是同一个会话、同一套记忆与压缩的终端界面版本：inline 模式，完成的一轮写进
-终端 scrollback（可滚动、可复制、可搜索），只有状态行、流式尾巴和输入框重绘。Enter 发送，
-Ctrl+J 换行，Ctrl+C 中断当前一轮（连按两次退出）。
+`chat` 按环境自动选界面：stdin 与 stdout 都是真终端时进 TUI——inline 模式，完成的一轮写进
+终端 scrollback（可滚动、可复制、可搜索），只有状态行、流式尾巴和输入框重绘；Enter 发送，
+Ctrl+J 换行，Ctrl+C 中断当前一轮（连按两次退出）。任一侧不是终端（管道、重定向、CI）走行
+模式，一行一答；`--plain` 在真终端下也强制行模式。
 
 ```sh
-./bin/silphium tui            # 开新会话
-./bin/silphium tui --resume   # 续最近一个会话
+./bin/silphium chat            # 真终端进 TUI，管道走行模式
+./bin/silphium chat --resume   # 续最近一个会话
+./bin/silphium chat --plain    # 强制行模式
 ```
 
 连接参数用 flag 或环境变量给（`--endpoint`、`--user`、`--pass`、`--ns`、`--db`，
@@ -95,7 +97,7 @@ SILPHIUM_EXTRACT_MODEL=deepseek-v4.1-flash    # 抽取记忆与写摘要用的�
 SILPHIUM_EXEC_ROOT=/path/to/project          # exec_task 能操作的目录范围，默认当前目录
 ```
 
-不接模型、只排查输入输出时用 `./bin/silphium chat --echo`，它把输入原样回显。
+不接模型、只排查输入输出时用 `./bin/silphium chat --echo`，它把输入原样回显（走行模式）。
 
 ## 记忆
 

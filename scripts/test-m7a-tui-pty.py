@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive `silphium tui` in a real pty (tmux) and check what the terminal keeps.
+"""Drive `silphium chat` in a real pty (tmux) and check what the terminal keeps.
 
 M7a acceptance, the parts a unit test cannot prove:
 
@@ -71,7 +71,9 @@ def start(binary, db, env_extra):
     prefix += [f"{k}={v}" for k, v in env_extra.items()]
     # The program gets a 90x30 pane: wide enough for the status row, short
     # enough that finished turns are forced into the scrollback.
-    cmd = " ".join(prefix + ["exec", binary, "tui", "--db", db])
+    # A pty is a real terminal on both sides, which is exactly the condition
+    # `silphium chat` uses to start the TUI.
+    cmd = " ".join(prefix + ["exec", binary, "chat", "--db", db])
     out = tmux("new-session", "-d", "-s", SESSION, "-x", "90", "-y", "30", cmd)
     if out.returncode != 0:
         sys.exit(f"启动 tmux 失败: {out.stderr.strip()}")
