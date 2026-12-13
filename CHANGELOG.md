@@ -16,6 +16,20 @@
 - **输入法**：输入框改用终端真实光标（textarea 关掉虚拟光标，`View()` 交出 `v.Cursor`，
   形状与闪烁沿用 textarea 的配置），中文候选框不再停在原处——之前光标藏在字符样式里，
   真实光标不动，候选框也就跟着不动。
+- **会话身份**：`--session <id>` 按 id 或唯一前缀回到指定会话（`--resume` 保持「最近一个」）；
+  退出时打印 `会话 session:xxx「标题」· N 轮` 与可复制的 `silphium chat --session …` 两行，
+  行模式与 TUI 都有，Ctrl-C 中断退出也打；首轮用户输入按 40 显示列截断成会话标题；一句话
+  都没说的会话在退出时删掉，不留空壳。
+- **会话列表**：`silphium sessions`（命令行）与 `/sessions`（对话中）列出最近的会话，带轮数、
+  最后活动时间与状态。新增 `session.last_active_at`（`AppendTurn` 顺手更新），`--resume`
+  改为按最后活动排序——按创建时间排，昨天开的会话今天就续不到。
+- **会话回收**：超过 `SILPHIUM_PRUNE_AFTER`（默认 168h，`0` 关闭）没有活动、且从未归档的会话，
+  启动时自动释放：先导出 `var/archive/<id>.jsonl.gz`，再让模型写一条会话摘要（存
+  `session.archived_summary`）和最多 3 条长期候选（进记忆，带 `archived-session` 标签），
+  最后把 turn 正文换成 `[已释放 …]` 占位并标记 `archived`。`silphium prune` 可手动跑，
+  默认 dry-run，`--apply` 才执行，`--no-summary` 跳过模型。**不删 turn 行**——`memory.source_turn`、
+  `conversation_summary` 与 `/history` 都按 seq 引用，删行会造悬空引用；归档会话仍能打开，
+  `/history` 显示占位符而不是报错。
 
 ## 0.1.0 - 2026-12-12
 

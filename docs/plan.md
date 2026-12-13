@@ -181,6 +181,7 @@ M4 起记忆层展开：增删改查、常驻核心、按需检索、自动沉�
 | M5b 沉淀与整理 | 执行结论沉淀（`source_task` 出处）、`/mem tidy`（默认 dry-run，`--apply` 才合并）、跨 scope/type 的近义兜底 | `同一句说两遍只留一条` 转通过；dry-run 列出簇、`--apply` 并排显示旧 3 条 → 新 1 条；exec_task 完成后出现结论候选（已完成） |
 | M6 会话压缩 | `conversation_summary`、token 预算触发、先剪工具输出、滚动摘要、`search_turns`、`/compact`（已完成 M6a+M6b） | 40 轮压到预算内且能答出第 3 轮的约定；摘要不够时模型用 `search_turns` 取回原文；压缩失败退回截断不中断 |
 | M7 TUI | 终端界面（bubbletea），复用同一 core；主界面 inline，浏览类界面用 alt-screen 覆盖层（设计见 [tui-design.md](tui-design.md)） | 换界面时 core 一行不改 |
+| M8 会话生命周期 | 按 id 恢复、退出给恢复命令、`silphium sessions` 列表、7 天未活动自动回收（导出 + 摘要 + 候选 + 正文占位） | 开三个会话能用任一 id 回去；`--resume` 回到最后活动的那个；回收后归档会话仍可打开且 `/history` 显示占位符不报错（设计见 [sessions.md](sessions.md)） |
 
 编排与远端 runtime 在 M7 之后另立计划。执行层的现状、缺口与接入细节在 [heron-runtime.md](heron-runtime.md)，记忆与上下文的展开（调研、数据模型变更、预算、基准）在 [memory-redesign.md](memory-redesign.md)，本文只定顺序与验收。
 
