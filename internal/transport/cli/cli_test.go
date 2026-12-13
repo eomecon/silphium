@@ -91,6 +91,35 @@ func (s *fakeStore) DeleteSession(_ context.Context, id string) error {
 	return store.ErrSessionNotFound
 }
 
+func (s *fakeStore) Sessions(_ context.Context, limit int) ([]store.SessionSummary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if limit <= 0 {
+		limit = 20
+	}
+	out := make([]store.SessionSummary, 0, len(s.sessions))
+	for _, session := range s.sessions {
+		turns := 0
+		for _, turn := range s.turns {
+			if turn.SessionID == session.ID {
+				turns++
+			}
+		}
+		out = append(out, store.SessionSummary{
+			ID:           session.ID,
+			Title:        session.Title,
+			CreatedAt:    session.CreatedAt,
+			LastActiveAt: session.CreatedAt,
+			Turns:        turns,
+			Archived:     session.Archived,
+		})
+	}
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
 func (s *fakeStore) Turns(_ context.Context, sessionID string) ([]store.Turn, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

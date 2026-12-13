@@ -62,6 +62,8 @@ type Store interface {
 	// DeleteSession removes a session row. Only a session that never had a
 	// turn is deleted: history is append-only.
 	DeleteSession(ctx context.Context, id string) error
+	// Sessions returns the session list, most recently active first.
+	Sessions(ctx context.Context, limit int) ([]store.SessionSummary, error)
 }
 
 // Memories is the slice of the memory layer the terminal needs: listing,

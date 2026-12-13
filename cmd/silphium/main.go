@@ -56,6 +56,8 @@ func run(args []string) error {
 		return runDoctor(args[1:])
 	case "chat":
 		return runChat(args[1:])
+	case "sessions":
+		return runSessions(args[1:])
 	case "version", "-v", "--version":
 		fmt.Println(version)
 		return nil
@@ -173,6 +175,33 @@ func runDoctor(args []string) error {
 
 	app := &cli.App{Store: s, In: os.Stdin, Out: os.Stdout}
 	return app.Doctor(ctx)
+}
+
+// runSessions lists recent sessions with their activity.
+func runSessions(args []string) error {
+	fs := newFlagSet("sessions")
+	db := registerDBFlags(fs)
+	limit := fs.Int("limit", 20, "最多显示多少条会话")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	s, err := store.Open(ctx, db.config())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = s.Close(ctx) }()
+
+	sessions, err := s.Sessions(ctx, *limit)
+	if err != nil {
+		return fmt.Errorf("查询会话列表失败: %w", err)
+	}
+
+	cli.PrintSessions(os.Stdout, sessions)
+	return nil
 }
 
 // runChat is the one interactive entry point. Which interface it starts is a
