@@ -9,11 +9,13 @@ package extract
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/eomecon/silphium/internal/core"
 	"github.com/eomecon/silphium/internal/llm"
+	"github.com/eomecon/silphium/internal/store"
 )
 
 // DefaultModel is a fast, cheap model that the local gateway serves. Extraction
@@ -142,6 +144,18 @@ func (e *Extractor) candidatesFrom(ctx context.Context, messages []llm.Message) 
 
 // ask performs one completion and reports whether a usable body came back.
 func (e *Extractor) ask(ctx context.Context, messages []llm.Message) (string, bool) {
+	reply, err := e.askErr(ctx, messages)
+	if err != nil {
+		e.logf("抽取请求失败: %v", err)
+		return "", false
+	}
+	return reply, true
+}
+
+// askErr is ask with the reason kept. The per-turn path only needs to know that
+// it failed (extraction is opportunistic), while archiving has to report why a
+// session was skipped.
+func (e *Extractor) askErr(ctx context.Context, messages []llm.Message) (string, error) {
 	temperature := 0.0
 	reply, err := e.Client.Complete(ctx, llm.Request{
 		Model:       e.Model,
@@ -149,14 +163,12 @@ func (e *Extractor) ask(ctx context.Context, messages []llm.Message) (string, bo
 		Temperature: &temperature,
 	})
 	if err != nil {
-		e.logf("抽取请求失败: %v", err)
-		return "", false
+		return "", fmt.Errorf("模型请求失败: %w", err)
 	}
 	if reply.Code != "" {
-		e.logf("抽取被上游拒绝: %s: %s", reply.Code, reply.Message)
-		return "", false
+		return "", fmt.Errorf("模型拒绝: %s: %s", reply.Code, reply.Message)
 	}
-	return reply.Text, true
+	return reply.Text, nil
 }
 
 // parse turns the model's answer into candidates. It is strict about the shape
@@ -198,6 +210,167 @@ func parse(text string) ([]core.Candidate, error) {
 		out = append(out, core.Candidate{Scope: scope, Type: typ, Content: content})
 	}
 	return out, nil
+}
+
+// archivePrompt asks for one paragraph about the whole session plus at most
+// three long-lived facts. It is deliberately not per-turn extraction: a
+// week-old session mined turn by turn fills the candidate list with progress
+// chatter, which is what buries the memories worth confirming.
+const archivePrompt = `你是一个会话归档器。下面是一个即将被释放的对话的完整内容。请输出 JSON：
+
+{
+  "summary": "一段话总结这个会话讲了什么、做到了哪一步，不超过 200 字",
+  "candidates": [
+    {"scope": "person|project", "type": "preference|fact|decision|rule", "content": "一条长期有效的事实"}
+  ]
+}
+
+要求：
+- summary 必须写清「这个会话在做什么、进展到哪」，不要复述对话
+- candidates 最多 3 条，只收长期有效的偏好、约定、决定
+- 明确禁止收录「第 N 轮记录进度」「当前进行到第 X 步」这类过程记录
+- 没有值得长期保留的就给空数组，不要凑数`
+
+// archiveRetryPrompt is the one retry after an unparseable answer, same as the
+// per-turn path: the failure mode is a wrapper, not a wrong idea.
+const archiveRetryPrompt = "上面的输出不是合法的 JSON 对象。只输出 JSON 对象本身，不要任何解释。"
+
+// rawArchive is the wire shape of the archive answer.
+type rawArchive struct {
+	Summary    string         `json:"summary"`
+	Candidates []rawCandidate `json:"candidates"`
+}
+
+// ArchiveSummary condenses a whole session before its turns are released: one
+// paragraph of what it was about, and at most three long-lived facts worth
+// keeping.
+//
+// Unlike Candidates and FromTexts, a failure here is an error rather than an
+// empty result: releasing a session without its summary and without saying so
+// would lose the only record of what it was about.
+func (e *Extractor) ArchiveSummary(ctx context.Context, turns []store.Turn) (string, []core.Candidate, error) {
+	if e.Client == nil {
+		return "", nil, errors.New("没有配置模型")
+	}
+	body := archiveTranscript(turns)
+	if body == "" {
+		return "", nil, errors.New("会话没有可归档的内容")
+	}
+
+	messages := []llm.Message{
+		{Role: "system", Content: archivePrompt},
+		{Role: "user", Content: body},
+	}
+	first, err := e.askErr(ctx, messages)
+	if err != nil {
+		return "", nil, err
+	}
+	summary, candidates, err := parseArchive(first)
+	if err == nil {
+		return summary, candidates, nil
+	}
+	e.logf("归档结果不是合法 JSON，重试一次: %v", err)
+
+	retry := append(append([]llm.Message{}, messages...),
+		llm.Message{Role: "assistant", Content: first},
+		llm.Message{Role: "user", Content: archiveRetryPrompt})
+	second, err := e.askErr(ctx, retry)
+	if err != nil {
+		return "", nil, err
+	}
+	summary, candidates, err = parseArchive(second)
+	if err != nil {
+		return "", nil, fmt.Errorf("归档结果解析失败: %w", err)
+	}
+	return summary, candidates, nil
+}
+
+// archiveTranscript renders the session the way a reader would: role, then what
+// was said. Released turns are skipped — their placeholder is not content — and
+// the whole body is capped so a huge session cannot blow the archive model's
+// window (the export on disk keeps the full text).
+func archiveTranscript(turns []store.Turn) string {
+	var b strings.Builder
+	for _, turn := range turns {
+		content := strings.TrimSpace(turn.Content)
+		if content == "" || strings.HasPrefix(content, "[已释放") {
+			continue
+		}
+		role := turn.Role
+		switch role {
+		case "user":
+			role = "用户"
+		case "assistant":
+			role = "助手"
+		}
+		fmt.Fprintf(&b, "%s：%s\n", role, content)
+	}
+	return truncate(b.String(), maxArchiveRunes)
+}
+
+// maxArchiveRunes bounds the transcript handed to the archive model. A session
+// long enough to pass this is summarised from its head, which is where the
+// intent is; the export keeps everything.
+const maxArchiveRunes = 20000
+
+// parseArchive decodes the object shape, tolerating the fence models add. An
+// object with neither a summary nor candidates is a failure: something came back,
+// but not an archive.
+func parseArchive(text string) (string, []core.Candidate, error) {
+	body := stripFence(text)
+	if body == "" {
+		return "", nil, errors.New("空回复")
+	}
+	var raw rawArchive
+	if err := json.Unmarshal([]byte(body), &raw); err != nil {
+		return "", nil, err
+	}
+	summary := strings.TrimSpace(raw.Summary)
+	candidates := normalizeCandidates(raw.Candidates)
+	if summary == "" && len(candidates) == 0 {
+		return "", nil, errors.New("回复里既没有 summary 也没有 candidates")
+	}
+	return truncate(summary, maxSummaryRunes), candidates, nil
+}
+
+// maxSummaryRunes caps the archived summary; the prompt asks for 200 characters
+// and a model that ignores it should not be able to write a page into the row.
+const maxSummaryRunes = 400
+
+// normalizeCandidates shares the validation of the per-turn path: unknown scopes
+// are dropped, unknown types fall back to fact, duplicates collapse. An archive
+// may ask for at most three.
+func normalizeCandidates(raw []rawCandidate) []core.Candidate {
+	const maxArchiveCandidates = 3
+	out := make([]core.Candidate, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, item := range raw {
+		scope := strings.ToLower(strings.TrimSpace(item.Scope))
+		typ := strings.ToLower(strings.TrimSpace(item.Type))
+		content := strings.TrimSpace(item.Content)
+		if content == "" {
+			continue
+		}
+		if scope != "person" && scope != "project" {
+			continue
+		}
+		switch typ {
+		case "preference", "fact", "decision", "rule":
+		default:
+			typ = "fact"
+		}
+		content = truncate(content, maxContentRunes)
+		key := scope + "|" + typ + "|" + content
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, core.Candidate{Scope: scope, Type: typ, Content: content})
+		if len(out) == maxArchiveCandidates {
+			break
+		}
+	}
+	return out
 }
 
 // stripFence removes a ```...``` wrapper, which models add despite the prompt.

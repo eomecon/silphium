@@ -699,6 +699,10 @@ func PrintPruneResults(out io.Writer, results []store.PruneResult, apply bool) {
 		if result.Exported != "" {
 			fmt.Fprintf(out, "     导出: %s\n", result.Exported)
 		}
+		if result.SummaryLen > 0 || result.Candidates > 0 {
+			fmt.Fprintf(out, "     摘要: %d 字 · 候选 %d 条（标签 %s）\n",
+				result.SummaryLen, result.Candidates, "archived-session")
+		}
 		switch {
 		case result.Archived:
 			fmt.Fprintln(out, "     状态: 已释放（正文换成占位符，会话标记归档）")

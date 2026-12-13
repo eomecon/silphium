@@ -647,11 +647,13 @@ func TestPrintPruneResultsDryRun(t *testing.T) {
 func TestPrintPruneResultsApply(t *testing.T) {
 	results := []store.PruneResult{
 		{
-			SessionID: "session:abc123",
-			Title:     "docs 分层与 Makefile",
-			Turns:     12,
-			Exported:  "var/archive/session:abc123.jsonl.gz",
-			Archived:  true,
+			SessionID:  "session:abc123",
+			Title:      "docs 分层与 Makefile",
+			Turns:      12,
+			Exported:   "var/archive/session:abc123.jsonl.gz",
+			Archived:   true,
+			SummaryLen: 84,
+			Candidates: 2,
 		},
 		{
 			SessionID: "session:def456",
@@ -668,6 +670,7 @@ func TestPrintPruneResultsApply(t *testing.T) {
 		"释放 2 个会话",
 		"session:abc123",
 		"var/archive/session:abc123.jsonl.gz",
+		"摘要: 84 字 · 候选 2 条",
 		"已释放",
 		"session:def456",
 		"跳过: 导出失败: 无权限",

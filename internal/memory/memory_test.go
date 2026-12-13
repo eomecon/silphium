@@ -190,8 +190,17 @@ func setMemory(t *testing.T, s *store.Store, id, assignment string) {
 // pinnedRow proposes, adopts, pins and weighs one memory.
 func pinnedRow(t *testing.T, m *Memory, s *store.Store, content, turn string, importance float64) string {
 	t.Helper()
+	return pinnedRowOf(t, m, s, "person", "rule", content, turn, importance)
+}
+
+// pinnedRowOf is pinnedRow with the scope and type spelled out. A test that
+// needs two rows to coexist has to separate them this way: Adopt supersedes
+// same-scope same-type rows whose text reads as a restatement, and two sentences
+// built from the same keywords are one restatement by the layer's own measure.
+func pinnedRowOf(t *testing.T, m *Memory, s *store.Store, scope, typ, content, turn string, importance float64) string {
+	t.Helper()
 	ctx := context.Background()
-	id, err := m.Propose(ctx, core.Candidate{Scope: "person", Type: "rule", Content: content, SourceTurn: turn})
+	id, err := m.Propose(ctx, core.Candidate{Scope: scope, Type: typ, Content: content, SourceTurn: turn})
 	if err != nil {
 		t.Fatalf("Propose: %v", err)
 	}
@@ -375,8 +384,11 @@ func TestRecallRanksImportantRowFirst(t *testing.T) {
 	// Same shape, same term frequency: BM25 cannot separate them, so the fused
 	// order has to come from importance. Make the content different enough that
 	// they don't supersede each other.
-	important := pinnedRow(t, m, s, unique("RRF 排序甲：中文文档用全角标点符号"), turn, 1.0)
-	ordinary := pinnedRow(t, m, s, unique("RRF 排序乙：英文文档用半角标点符号"), turn, 0.1)
+	// Different types, so adopting one cannot supersede the other: the two
+	// sentences share the query's keywords by construction, and Adopt would read
+	// that as a restatement.
+	important := pinnedRowOf(t, m, s, "person", "rule", unique("RRF 排序甲：中文文档用全角标点符号"), turn, 1.0)
+	ordinary := pinnedRowOf(t, m, s, "person", "preference", unique("RRF 排序乙：英文文档用半角标点符号"), turn, 0.1)
 	for _, id := range []string{important, ordinary} {
 		if err := m.Unpin(ctx, id); err != nil {
 			t.Fatalf("Unpin %s: %v", id, err)

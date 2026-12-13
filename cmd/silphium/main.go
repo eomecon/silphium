@@ -225,6 +225,7 @@ func runPrune(args []string) error {
 	db := registerDBFlags(fs)
 	apply := fs.Bool("apply", false, "真正执行：清空正文、标记归档；默认只列出")
 	noExport := fs.Bool("no-export", false, "不导出 JSONL 备份（默认导出到 var/archive/）")
+	noSummary := fs.Bool("no-summary", false, "不抽归档摘要、不写候选（不调模型）")
 	olderThan := fs.Duration("older-than", store.DefaultPruneAfter, "只处理最后活动早于这个时长的会话（如 168h；0 关闭回收）")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -246,12 +247,44 @@ func runPrune(args []string) error {
 	}
 	defer func() { _ = s.Close(ctx) }()
 
-	results, err := s.PruneSessions(ctx, *olderThan, *apply, !*noExport)
+	// The archive summary is one small-model call per released session. It is
+	// skipped on a dry run (nothing is released, nothing to summarise) and when
+	// --no-summary is given, which is also the way to release without a model.
+	var summarizer store.ArchiveSummarizer
+	if *apply && !*noSummary {
+		cfg, err := llm.FromEnv()
+		if err != nil {
+			return err
+		}
+		summarizer = archiveSummary{
+			extractor: extract.New(llm.NewOpenAI(cfg), envOr(extractEnvModel, extract.DefaultModel)),
+			memories:  memory.New(s),
+		}
+	}
+
+	results, err := s.PruneSessions(ctx, *olderThan, *apply, !*noExport, summarizer)
 	if err != nil {
 		return err
 	}
 	cli.PrintPruneResults(os.Stdout, results, *apply)
 	return nil
+}
+
+// archiveSummary joins the two halves a prune needs: the model that condenses a
+// session, and the memory layer that keeps what it produced. It exists so the
+// store depends on one interface instead of on the model and the memory package
+// both.
+type archiveSummary struct {
+	extractor *extract.Extractor
+	memories  *memory.Memory
+}
+
+func (a archiveSummary) ArchiveSummary(ctx context.Context, turns []store.Turn) (string, []core.Candidate, error) {
+	return a.extractor.ArchiveSummary(ctx, turns)
+}
+
+func (a archiveSummary) Propose(ctx context.Context, c core.Candidate) (string, error) {
+	return a.memories.Propose(ctx, c)
 }
 
 // runChat is the one interactive entry point. Which interface it starts is a
