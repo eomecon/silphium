@@ -5,11 +5,16 @@
 package store
 
 import (
+	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	surrealdb "github.com/surrealdb/surrealdb.go/v2"
 	"github.com/surrealdb/surrealdb.go/v2/pkg/models"
@@ -299,6 +304,178 @@ func (s *Store) Sessions(ctx context.Context, limit int) ([]SessionSummary, erro
 		sessions = append(sessions, row.summary())
 	}
 	return sessions, nil
+}
+
+// PruneResult is what happened to one session during a prune pass. Error is set
+// when that session was skipped; the rest of the pass still runs.
+type PruneResult struct {
+	SessionID string
+	Title     string
+	Turns     int
+	Exported  string // path of the JSONL backup, empty when nothing was written
+	Archived  bool   // whether the session was marked archived
+	Error     string // why this session was skipped, empty on success
+}
+
+// DefaultPruneAfter is the release threshold the plan settled on: a session
+// untouched for a week is not remembered by anyone.
+const DefaultPruneAfter = 168 * time.Hour
+
+// archiveDir is where a prune writes its JSONL backups, relative to the working
+// directory. gzip keeps a conversation to tens of KB.
+const archiveDir = "var/archive"
+
+// PruneSessions releases sessions whose last activity is older than olderThan.
+//
+// Turns are never deleted: their content is replaced by a placeholder and
+// purged_at is stamped, so memory.source_turn, conversation_summary.to_seq and
+// /history keep pointing at a row that still exists. A dry run (apply=false)
+// changes nothing and writes nothing — including no export, because a dry run
+// that leaves files behind is not dry.
+//
+// One session failing does not stop the pass, so a single unreadable session
+// cannot hold the other ninety-nine in the database.
+func (s *Store) PruneSessions(ctx context.Context, olderThan time.Duration, apply, export bool) ([]PruneResult, error) {
+	if olderThan <= 0 {
+		return nil, nil
+	}
+	cutoff := time.Now().Add(-olderThan)
+	rows, err := list[sessionRow](ctx, s.db, `
+		SELECT id, title, created_at, last_active_at, archived, archived_at FROM session
+		WHERE archived = false AND (last_active_at ?? created_at) < $cutoff
+		ORDER BY last_active_at ASC;`,
+		map[string]any{"cutoff": cutoff})
+	if err != nil {
+		return nil, fmt.Errorf("查询待释放会话失败: %w", err)
+	}
+
+	results := make([]PruneResult, 0, len(rows))
+	for _, row := range rows {
+		result := s.pruneSession(ctx, row.session(), apply, export)
+		results = append(results, result)
+	}
+	return results, nil
+}
+
+// pruneSession is one row of the pass: export first, then release. Order is the
+// safety property — a session is only rewritten after its content is on disk.
+func (s *Store) pruneSession(ctx context.Context, session Session, apply, export bool) PruneResult {
+	result := PruneResult{SessionID: session.ID, Title: session.Title}
+
+	turns, err := s.Turns(ctx, session.ID)
+	if err != nil {
+		result.Error = fmt.Sprintf("读取轮次失败: %v", err)
+		return result
+	}
+	result.Turns = len(turns)
+	if !apply {
+		return result
+	}
+
+	if export && len(turns) > 0 {
+		path, err := writeArchive(session.ID, turns)
+		if err != nil {
+			// Nothing is released without a backup: that is the whole point of
+			// exporting first.
+			result.Error = fmt.Sprintf("导出失败: %v", err)
+			return result
+		}
+		result.Exported = path
+	}
+
+	if err := s.purgeTurns(ctx, session.ID, turns); err != nil {
+		result.Error = fmt.Sprintf("释放正文失败: %v", err)
+		return result
+	}
+	if err := s.archiveSession(ctx, session.ID); err != nil {
+		result.Error = fmt.Sprintf("标记归档失败: %v", err)
+		return result
+	}
+	result.Archived = true
+	return result
+}
+
+// purgeTurns replaces every turn's content with a placeholder that keeps the
+// original length. purged_at IS NONE makes the statement idempotent: a second
+// pass finds nothing to rewrite, so the length is never counted twice.
+//
+// One statement per turn because the placeholder carries that turn's own size;
+// a session is a handful of rows, and this runs once, when it is released.
+func (s *Store) purgeTurns(ctx context.Context, sessionID string, turns []Turn) error {
+	today := time.Now().Format("2006-01-02")
+	for _, turn := range turns {
+		placeholder := fmt.Sprintf("[已释放 %s，原 %d 字]", today, utf8.RuneCountInString(turn.Content))
+		if _, err := list[turnRow](ctx, s.db,
+			`UPDATE type::record($tid) SET content = $content, purged_at = time::now()
+			 WHERE purged_at IS NONE RETURN AFTER;`,
+			map[string]any{"tid": turn.ID, "content": placeholder}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// archiveSession flips the session to archived. The filter in PruneSessions
+// already excluded archived rows, so this is a plain write.
+func (s *Store) archiveSession(ctx context.Context, sessionID string) error {
+	rows, err := list[sessionRow](ctx, s.db,
+		`UPDATE type::record($sid) SET archived = true, archived_at = time::now() RETURN AFTER;`,
+		map[string]any{"sid": sessionID})
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return ErrSessionNotFound
+	}
+	return nil
+}
+
+// writeArchive stores one session's turns as gzipped JSONL and returns the path.
+// One line per turn, the four fields a reader needs to rebuild the transcript.
+func writeArchive(sessionID string, turns []Turn) (string, error) {
+	if err := os.MkdirAll(archiveDir, 0o755); err != nil {
+		return "", err
+	}
+	path := filepath.Join(archiveDir, archiveFile(sessionID))
+	file, err := os.Create(path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = file.Close() }()
+
+	gz := gzip.NewWriter(file)
+	encoder := json.NewEncoder(gz)
+	for _, turn := range turns {
+		line := archivedTurn{
+			Seq:       turn.Seq,
+			Role:      turn.Role,
+			Content:   turn.Content,
+			CreatedAt: turn.CreatedAt,
+		}
+		if err := encoder.Encode(line); err != nil {
+			_ = gz.Close()
+			return "", err
+		}
+	}
+	if err := gz.Close(); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// archiveFile turns a record id into a file name. The colon stays: it is legal
+// on every platform silphium ships to, and keeping the id verbatim is what makes
+// the file findable from the session row.
+func archiveFile(sessionID string) string {
+	return sessionID + ".jsonl.gz"
+}
+
+// archivedTurn is one exported line.
+type archivedTurn struct {
+	Seq       int       `json:"seq"`
+	Role      string    `json:"role"`
+	Content   string    `json:"content"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // AppendTurn adds one turn and returns it. seq comes from a read-then-write in

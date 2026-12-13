@@ -675,3 +675,41 @@ func relativeTime(t time.Time) string {
 		return fmt.Sprintf("%d 天前", int(d.Hours()/24))
 	}
 }
+
+// PrintPruneResults renders one prune pass. A dry run and a real run share the
+// rows; only the header and the last line of each entry differ, because the
+// reader has to be able to tell what already happened from what is about to.
+func PrintPruneResults(out io.Writer, results []store.PruneResult, apply bool) {
+	if len(results) == 0 {
+		fmt.Fprintln(out, "没有需要释放的会话。")
+		return
+	}
+	if apply {
+		fmt.Fprintf(out, "释放 %d 个会话：\n", len(results))
+	} else {
+		fmt.Fprintf(out, "准备释放 %d 个会话（dry-run：只看不改，加 --apply 才执行）：\n", len(results))
+	}
+
+	for i, result := range results {
+		fmt.Fprintf(out, "  %d  %s「%s」· %d 轮\n", i+1, result.SessionID, DisplayTitle(result.Title), result.Turns)
+		if result.Error != "" {
+			fmt.Fprintf(out, "     跳过: %s\n", result.Error)
+			continue
+		}
+		if result.Exported != "" {
+			fmt.Fprintf(out, "     导出: %s\n", result.Exported)
+		}
+		switch {
+		case result.Archived:
+			fmt.Fprintln(out, "     状态: 已释放（正文换成占位符，会话标记归档）")
+		case apply:
+			fmt.Fprintln(out, "     状态: 未释放")
+		default:
+			fmt.Fprintln(out, "     状态: 会释放")
+		}
+	}
+
+	if !apply {
+		fmt.Fprintln(out, "没有改库，也没有写文件。")
+	}
+}

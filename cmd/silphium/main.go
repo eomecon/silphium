@@ -58,6 +58,8 @@ func run(args []string) error {
 		return runChat(args[1:])
 	case "sessions":
 		return runSessions(args[1:])
+	case "prune":
+		return runPrune(args[1:])
 	case "version", "-v", "--version":
 		fmt.Println(version)
 		return nil
@@ -75,7 +77,17 @@ func usage() {
 
   silphium doctor   检查数据库连通性与 schema 是否已应用
   silphium chat     交互式对话：真终端进 TUI，管道或重定向走行模式
+  silphium sessions 列出会话（按最后活动倒序）
+  silphium prune    释放长期没用过的会话（默认 dry-run）
   silphium version  打印版本
+
+sessions 参数:
+  --limit    最多显示多少条，默认 20
+
+prune 参数:
+  --older-than  最后活动早于这个时长才处理，默认 168h（7 天）；0 关闭
+  --apply       真正执行：轮次正文换成占位符，会话标记归档；默认只列出
+  --no-export   不导出备份（默认写 var/archive/<session-id>.jsonl.gz）
 
 chat 参数:
   --resume   续最近一个会话
@@ -201,6 +213,44 @@ func runSessions(args []string) error {
 	}
 
 	cli.PrintSessions(os.Stdout, sessions)
+	return nil
+}
+
+// runPrune lists or releases sessions nobody has touched for a while. The
+// default is a dry run: releasing rewrites text and marks a conversation gone,
+// so the destructive form has to be asked for, and it always leaves a backup
+// behind unless the user says otherwise.
+func runPrune(args []string) error {
+	fs := newFlagSet("prune")
+	db := registerDBFlags(fs)
+	apply := fs.Bool("apply", false, "真正执行：清空正文、标记归档；默认只列出")
+	noExport := fs.Bool("no-export", false, "不导出 JSONL 备份（默认导出到 var/archive/）")
+	olderThan := fs.Duration("older-than", store.DefaultPruneAfter, "只处理最后活动早于这个时长的会话（如 168h；0 关闭回收）")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *olderThan < 0 {
+		return errors.New("--older-than 不能是负数（0 表示关闭回收）")
+	}
+	if *olderThan == 0 {
+		fmt.Fprintln(os.Stdout, "回收已关闭（--older-than 0）。")
+		return nil
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	s, err := store.Open(ctx, db.config())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = s.Close(ctx) }()
+
+	results, err := s.PruneSessions(ctx, *olderThan, *apply, !*noExport)
+	if err != nil {
+		return err
+	}
+	cli.PrintPruneResults(os.Stdout, results, *apply)
 	return nil
 }
 

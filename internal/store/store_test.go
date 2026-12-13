@@ -1,12 +1,18 @@
 package store
 
 import (
+	"bufio"
+	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	root "github.com/eomecon/silphium"
 	surrealdb "github.com/surrealdb/surrealdb.go/v2"
@@ -323,4 +329,277 @@ func envOrTest(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// pruneTestStore opens the integration store and applies the schema, or skips.
+func pruneTestStore(t *testing.T) (*Store, context.Context) {
+	t.Helper()
+	endpoint := os.Getenv("SILPHIUM_TEST_ENDPOINT")
+	if endpoint == "" {
+		t.Skip("SILPHIUM_TEST_ENDPOINT 未设置，跳过集成测试")
+	}
+	ctx := context.Background()
+	s, err := Open(ctx, Config{
+		Endpoint:  endpoint,
+		Username:  envOrTest("SILPHIUM_TEST_USER", "root"),
+		Password:  envOrTest("SILPHIUM_TEST_PASS", "root"),
+		Namespace: "silphium_test",
+		Database:  "main",
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	if _, err := s.ApplySchema(ctx); err != nil {
+		t.Fatalf("ApplySchema: %v", err)
+	}
+	return s, ctx
+}
+
+// oldSessionFixture creates a session with turns and backdates its last
+// activity, so prune sees it as abandoned without waiting a week.
+func oldSessionFixture(t *testing.T, s *Store, ctx context.Context, title string, turns int) Session {
+	t.Helper()
+	session, err := s.CreateSession(ctx, title)
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	for i := 0; i < turns; i++ {
+		if _, err := s.AppendTurn(ctx, session.ID, "user", fmt.Sprintf("第 %d 句", i+1), false); err != nil {
+			t.Fatalf("AppendTurn: %v", err)
+		}
+	}
+	// 2020 is older than any cutoff a test uses, and older than every real row
+	// in the shared test database.
+	if _, err := surrealdb.Query[any](ctx, s.db,
+		`UPDATE type::record($sid) SET last_active_at = d'2020-01-01T00:00:00Z';`,
+		map[string]any{"sid": session.ID}); err != nil {
+		t.Fatalf("backdate: %v", err)
+	}
+	return session
+}
+
+// findResult picks one session out of a pass.
+func findResult(results []PruneResult, sessionID string) (PruneResult, bool) {
+	for _, result := range results {
+		if result.SessionID == sessionID {
+			return result, true
+		}
+	}
+	return PruneResult{}, false
+}
+
+// TestPruneSessionsDryRunChangesNothing: the default pass lists what would go;
+// the turns and the session must be untouched, and no file may appear.
+func TestPruneSessionsDryRunChangesNothing(t *testing.T) {
+	s, ctx := pruneTestStore(t)
+	t.Chdir(t.TempDir())
+
+	session := oldSessionFixture(t, s, ctx, "prune dry-run", 2)
+
+	results, err := s.PruneSessions(ctx, 30*24*time.Hour, false, true)
+	if err != nil {
+		t.Fatalf("PruneSessions: %v", err)
+	}
+	result, ok := findResult(results, session.ID)
+	if !ok {
+		t.Fatalf("dry run did not list %s: %+v", session.ID, results)
+	}
+	if result.Turns != 2 || result.Archived || result.Exported != "" || result.Error != "" {
+		t.Fatalf("dry-run result = %+v", result)
+	}
+
+	turns, err := s.Turns(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("Turns: %v", err)
+	}
+	for _, turn := range turns {
+		if turn.Content == "" || strings.HasPrefix(turn.Content, "[已释放") {
+			t.Fatalf("dry run rewrote a turn: %+v", turn)
+		}
+	}
+	loaded, err := s.Session(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("Session: %v", err)
+	}
+	if loaded.Archived {
+		t.Fatal("dry run archived the session")
+	}
+	if _, err := os.Stat(filepath.Join(archiveDir, archiveFile(session.ID))); !os.IsNotExist(err) {
+		t.Fatalf("dry run wrote an archive file: %v", err)
+	}
+}
+
+// TestPruneSessionsApplyPurgesAndArchives: the real pass exports first, then
+// replaces the content with a placeholder and marks the session archived. The
+// rows themselves survive, so references stay valid.
+func TestPruneSessionsApplyPurgesAndArchives(t *testing.T) {
+	s, ctx := pruneTestStore(t)
+	t.Chdir(t.TempDir())
+
+	session := oldSessionFixture(t, s, ctx, "prune apply", 2)
+
+	results, err := s.PruneSessions(ctx, 30*24*time.Hour, true, true)
+	if err != nil {
+		t.Fatalf("PruneSessions: %v", err)
+	}
+	result, ok := findResult(results, session.ID)
+	if !ok {
+		t.Fatalf("apply did not touch %s: %+v", session.ID, results)
+	}
+	if result.Error != "" || !result.Archived || result.Exported == "" {
+		t.Fatalf("apply result = %+v", result)
+	}
+
+	// The backup exists and holds the original text.
+	file, err := os.Open(result.Exported)
+	if err != nil {
+		t.Fatalf("open archive: %v", err)
+	}
+	defer func() { _ = file.Close() }()
+	gz, err := gzip.NewReader(file)
+	if err != nil {
+		t.Fatalf("gzip: %v", err)
+	}
+	defer func() { _ = gz.Close() }()
+	body, err := io.ReadAll(gz)
+	if err != nil {
+		t.Fatalf("read archive: %v", err)
+	}
+	if !strings.Contains(string(body), "第 1 句") || !strings.Contains(string(body), `"created_at"`) {
+		t.Fatalf("archive body = %q", body)
+	}
+
+	// Rows survive with a placeholder that keeps the original length.
+	turns, err := s.Turns(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("Turns: %v", err)
+	}
+	if len(turns) != 2 {
+		t.Fatalf("turns = %d, want the rows kept", len(turns))
+	}
+	for _, turn := range turns {
+		if !strings.HasPrefix(turn.Content, "[已释放 ") || !strings.HasSuffix(turn.Content, "字]") {
+			t.Fatalf("turn content = %q, want the placeholder", turn.Content)
+		}
+	}
+	if turns[0].Seq != 1 || turns[0].Role != "user" || turns[0].CreatedAt.IsZero() {
+		t.Fatalf("turn identity fields were lost: %+v", turns[0])
+	}
+
+	loaded, err := s.Session(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("Session: %v", err)
+	}
+	if !loaded.Archived || loaded.ArchivedAt == nil {
+		t.Fatalf("session = %+v, want archived with a timestamp", loaded)
+	}
+
+	// A second pass must not find it again: archived rows are out of scope.
+	results, err = s.PruneSessions(ctx, 30*24*time.Hour, true, true)
+	if err != nil {
+		t.Fatalf("second PruneSessions: %v", err)
+	}
+	if _, found := findResult(results, session.ID); found {
+		t.Fatalf("an archived session came back: %+v", results)
+	}
+}
+
+// TestPruneSessionsSkipsWhenExportFails: without a backup nothing is released —
+// the session is reported and left alone, and the pass keeps going.
+func TestPruneSessionsSkipsWhenExportFails(t *testing.T) {
+	s, ctx := pruneTestStore(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	// A regular file named "var" makes MkdirAll("var/archive") fail.
+	if err := os.WriteFile(filepath.Join(dir, "var"), []byte("not a directory"), 0o644); err != nil {
+		t.Fatalf("seed file: %v", err)
+	}
+
+	session := oldSessionFixture(t, s, ctx, "prune export failure", 1)
+
+	results, err := s.PruneSessions(ctx, 30*24*time.Hour, true, true)
+	if err != nil {
+		t.Fatalf("PruneSessions: %v", err)
+	}
+	result, ok := findResult(results, session.ID)
+	if !ok {
+		t.Fatalf("session not reported: %+v", results)
+	}
+	if !strings.Contains(result.Error, "导出失败") {
+		t.Fatalf("result = %+v, want an export failure", result)
+	}
+	if result.Archived {
+		t.Fatal("a session was released without its backup")
+	}
+
+	turns, err := s.Turns(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("Turns: %v", err)
+	}
+	for _, turn := range turns {
+		if !strings.HasPrefix(turn.Content, "第 ") {
+			t.Fatalf("content was released anyway: %+v", turn)
+		}
+	}
+	loaded, err := s.Session(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("Session: %v", err)
+	}
+	if loaded.Archived {
+		t.Fatal("the session was archived without its backup")
+	}
+}
+
+// TestPruneSessionsDisabled pins --older-than 0: no query, no work.
+func TestPruneSessionsDisabled(t *testing.T) {
+	s, ctx := pruneTestStore(t)
+	results, err := s.PruneSessions(ctx, 0, true, true)
+	if err != nil {
+		t.Fatalf("PruneSessions: %v", err)
+	}
+	if len(results) != 0 {
+		t.Fatalf("results = %+v, want none", results)
+	}
+}
+
+// TestWriteArchive pins the file name and the JSONL shape.
+func TestWriteArchive(t *testing.T) {
+	t.Chdir(t.TempDir())
+	turns := []Turn{
+		{Seq: 1, Role: "user", Content: "问题", CreatedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)},
+		{Seq: 2, Role: "assistant", Content: "回答", CreatedAt: time.Date(2026, 1, 2, 3, 4, 6, 0, time.UTC)},
+	}
+	path, err := writeArchive("session:abc", turns)
+	if err != nil {
+		t.Fatalf("writeArchive: %v", err)
+	}
+	if path != filepath.Join(archiveDir, "session:abc.jsonl.gz") {
+		t.Fatalf("path = %q", path)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = file.Close() }()
+	gz, err := gzip.NewReader(file)
+	if err != nil {
+		t.Fatalf("gzip: %v", err)
+	}
+	defer func() { _ = gz.Close() }()
+	scanner := bufio.NewScanner(gz)
+	var lines []archivedTurn
+	for scanner.Scan() {
+		var line archivedTurn
+		if err := json.Unmarshal(scanner.Bytes(), &line); err != nil {
+			t.Fatalf("line %q: %v", scanner.Text(), err)
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) != 2 || lines[0].Content != "问题" || lines[1].Seq != 2 {
+		t.Fatalf("lines = %+v", lines)
+	}
+	if lines[0].CreatedAt.IsZero() {
+		t.Fatalf("created_at missing: %+v", lines[0])
+	}
 }
