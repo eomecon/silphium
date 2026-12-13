@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布
+## 0.2.0 - 2026-12-13
 
 - **TUI**：inline 终端界面（bubbletea v2 + lipgloss v2）并入 `silphium chat`，不再有单独的
   `tui` 子命令：stdin 与 stdout 都是真终端就起 TUI，管道、重定向、CI 走行模式，`--plain`

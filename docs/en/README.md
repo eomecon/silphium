@@ -188,8 +188,10 @@ The model can call `exec_task` in conversation, heron runs a subtask. At dispatc
 
 ## Status
 
-M0–M6b are done: skeleton, model integration, memory extraction and CRUD, the always-on
-channel, tidy/merge, context compaction, the `search_turns` tool, and pre-compaction extraction.
+M0–M8 are done: skeleton, model integration, memory extraction and CRUD, the always-on
+channel, tidy/merge, context compaction, the `search_turns` tool, pre-compaction extraction,
+the TUI (inline mode + layout flip + command completion + IME cursor fix), and the session
+lifecycle (restore by id, list, 7-day auto-recycle).
 
 When the model errors or Ctrl-C interrupts, the half-finished reply already on screen is stored as interrupted (`turn.interrupted`):
 kept in the database for inspection but does not enter the next turn's context, not treated as a complete answer.
