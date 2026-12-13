@@ -27,8 +27,10 @@ func TestViewCursorFollowsTheCaret(t *testing.T) {
 		if v.Cursor == nil {
 			t.Fatalf("输入 %q 后 View().Cursor 为 nil，终端光标不会跟随", typed)
 		}
+		// The input box is at the top of the live area, so the cursor Y is
+		// the textarea's own row offset (0 for a single-line input).
 		if want := m.linesAboveInput(); v.Cursor.Y != want {
-			t.Fatalf("输入 %q 后光标 Y=%d，期望 %d（输入框所在行）", typed, v.Cursor.Y, want)
+			t.Fatalf("输入 %q 后光标 Y=%d，期望 %d（输入框在顶部，偏移为 0）", typed, v.Cursor.Y, want)
 		}
 		// Display width, not len: two Chinese characters are four columns.
 		want := ansi.StringWidth(m.input.Prompt) + ansi.StringWidth(typed)
@@ -67,7 +69,7 @@ func TestStreamTailKeepsLastLinesAndColumns(t *testing.T) {
 		}
 	}
 
-	// Status follows the stream: text means thinking, a tool line means
+	// Status following the stream: text means thinking, a tool line means
 	// executing.
 	if m.status != statusThinking {
 		t.Fatalf("状态是 %v，期望思考中", m.status)
@@ -75,5 +77,29 @@ func TestStreamTailKeepsLastLinesAndColumns(t *testing.T) {
 	m.appendStream("\n[工具 recall_memory {\"q\":\"x\"}]\n")
 	if m.status != statusTool {
 		t.Fatalf("工具行之后状态是 %v，期望执行任务", m.status)
+	}
+}
+
+// TestLayoutInputOnTop: the input box is the first line of the live area, the
+// status row follows. This is the layout flip from the original design where
+// the status row sat above the input.
+func TestLayoutInputOnTop(t *testing.T) {
+	m := New(Options{})
+	m.Init()
+	m.SetHeader("test-model", 1000)
+	m.input.SetValue("hello")
+
+	view := m.liveView()
+	lines := strings.Split(view, "\n")
+	if len(lines) < 2 {
+		t.Fatalf("liveView 只有 %d 行，期望至少 2 行（输入框 + 状态行）", len(lines))
+	}
+	// The first line must contain the input prompt.
+	if !strings.Contains(lines[0], "你>") {
+		t.Fatalf("第一行 %q 不包含输入框 prompt '你>'", lines[0])
+	}
+	// The second line must be the status row (contains the model name).
+	if !strings.Contains(lines[1], "test-model") {
+		t.Fatalf("第二行 %q 不包含状态行模型名 'test-model'", lines[1])
 	}
 }

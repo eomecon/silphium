@@ -87,6 +87,14 @@ type Model struct {
 	// reason is what the user has typed as a refusal reason.
 	reason strings.Builder
 
+	// completions is the filtered command list shown when the input starts
+	// with "/". completionIndex is the selected row; completionScroll is the
+	// first visible row when the list overflows completionMaxVisible.
+	completions       []string
+	completionIndex   int
+	completionScroll  int
+	showCompletions   bool
+
 	// send is the program's Send, used by the approver from the core's
 	// goroutine. Guarded because it is read off the Update goroutine.
 	mu   sync.Mutex
@@ -170,6 +178,29 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.handleApprovalKey(msg) {
 			return m, nil
 		}
+		// The completion popup owns the keys while it is showing: arrows
+		// navigate, Tab/Enter accept, Esc closes. Only then does the key
+		// fall through to the textarea.
+		if m.showCompletions {
+			switch msg.String() {
+			case "up":
+				if m.completionIndex > 0 {
+					m.completionIndex--
+				}
+				return m, nil
+			case "down":
+				if m.completionIndex < len(m.completions)-1 {
+					m.completionIndex++
+				}
+				return m, nil
+			case "tab", keySend:
+				m.acceptCompletion()
+				return m, nil
+			case "esc":
+				m.closeCompletions()
+				return m, nil
+			}
+		}
 		switch msg.String() {
 		case keyInterrupt:
 			return m, m.interrupt()
@@ -187,6 +218,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
 	m.syncInputHeight()
+	m.updateCompletions()
 	return m, cmd
 }
 
@@ -267,6 +299,7 @@ func (m *Model) submit() tea.Cmd {
 		// stays in the box and the user is told, so nothing is lost silently.
 		return m.print(dimStyle.Render("这一轮还没结束，这条没有发出；等它结束后再回车。"))
 	}
+	m.closeCompletions()
 	m.input.Reset()
 	m.syncInputHeight()
 	switch {

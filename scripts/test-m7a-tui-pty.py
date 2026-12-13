@@ -96,10 +96,25 @@ def send(text, settle=1.0):
 
 
 def status_row(pane):
-    """The live status row: the last one, since older frames can leave copies
-    further up in the scrollback."""
+    """The live status row: the first match after the input box.
+
+    The input box is now at the top of the live area, and the status row sits
+    right below it. Searching for the first status-line match after the input
+    box is more precise than taking the last match in the whole pane, which
+    could pick up a stale frame from scrollback.
+    """
+    lines = pane.splitlines()
+    found_input = False
+    for line in lines:
+        if "你> " in line or "输入内容，Enter 发送" in line:
+            found_input = True
+            continue
+        if found_input and ("· 预算" in line or "· 空闲" in line):
+            return line
+    # Fallback: if no input box was found (e.g. during startup), take the last
+    # matching line as before.
     found = ""
-    for line in pane.splitlines():
+    for line in lines:
         if "· 预算" in line or "· 空闲" in line:
             found = line
     return found
