@@ -92,7 +92,7 @@ corresponding to `SILPHIUM_ENDPOINT`, `SILPHIUM_USER`, `SILPHIUM_PASS`, `SILPHIU
 
 ```sh
 SILPHIUM_BASE_URL=http://127.0.0.1:10178/v1   # default
-SILPHIUM_MODEL=xylem-auto-1.1                 # default
+SILPHIUM_MODEL=xylem-auto-1.1                 # default, use [xylem](https://eomecon.com/en/projects/xylem/) to manage multiple models
 SILPHIUM_API_KEY=                             # optional, sends Bearer if set
 SILPHIUM_TIMEOUT=120s
 SILPHIUM_MAX_TURNS=20                         # turn-count cap used when compaction degrades
