@@ -92,7 +92,7 @@ corresponding to `SILPHIUM_ENDPOINT`, `SILPHIUM_USER`, `SILPHIUM_PASS`, `SILPHIU
 
 ```sh
 SILPHIUM_BASE_URL=http://127.0.0.1:10178/v1   # default
-SILPHIUM_MODEL=xylem-auto-1.1                 # default, use [xylem](https://eomecon.com/en/projects/xylem/) to manage multiple models
+SILPHIUM_MODEL=xylem-auto-1.1                 # default, use xylem to manage multiple models
 SILPHIUM_API_KEY=                             # optional, sends Bearer if set
 SILPHIUM_TIMEOUT=120s
 SILPHIUM_MAX_TURNS=20                         # turn-count cap used when compaction degrades
@@ -101,6 +101,8 @@ SILPHIUM_EXTRACT_MODEL=deepseek-v4.1-flash    # small model for extraction and s
 SILPHIUM_EXEC_ROOT=/path/to/project          # directory scope for exec_task, defaults to cwd
 SILPHIUM_PRUNE_AFTER=168h                     # release sessions idle this long at startup; 0 disables
 ```
+
+For model management, use [xylem](https://eomecon.com/en/projects/xylem/) (unified local access layer for multiple clients).
 
 Use `./bin/silphium chat --echo` to echo input back without calling the model, for debugging; it
 always runs in line mode.
