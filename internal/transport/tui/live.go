@@ -7,14 +7,23 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// liveView is the only thing redrawn each frame: the status row, the tail of
-// the stream, the approval prompt, and the input box. Everything finished is in
-// scrollback already.
+// liveView is the only thing redrawn each frame: the input box on top, then the
+// status row, the tail of the stream, and the approval prompt below. Everything
+// finished is in scrollback already.
 func (m *Model) liveView() string {
-	return m.liveHead() + "\n" + m.input.View()
+	var b strings.Builder
+	b.WriteString(m.input.View())
+	if comp := m.completionView(); comp != "" {
+		b.WriteString("\n")
+		b.WriteString(comp)
+	}
+	b.WriteString("\n")
+	b.WriteString(m.liveHead())
+	return b.String()
 }
 
-// liveHead is everything drawn above the input box.
+// liveHead is everything drawn below the input box: status row, stream tail,
+// and approval prompt.
 func (m *Model) liveHead() string {
 	var b strings.Builder
 	b.WriteString(m.statusLine())
@@ -29,11 +38,12 @@ func (m *Model) liveHead() string {
 	return b.String()
 }
 
-// linesAboveInput is where the input box starts inside the view. The textarea
-// reports its cursor inside its own box, so a real terminal cursor would be
-// drawn on the wrong line without this offset.
+// linesAboveInput is where the input box starts inside the view. The input box
+// is now at the top, so the offset is zero. The textarea reports its cursor
+// inside its own box, and with nothing above it the terminal cursor lands on
+// the right line without any adjustment.
 func (m *Model) linesAboveInput() int {
-	return strings.Count(m.liveHead(), "\n") + 1
+	return 0
 }
 
 // liveTailLines bounds the redrawn part of the answer. A long reply keeps

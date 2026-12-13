@@ -70,7 +70,9 @@ v2 里 alt-screen 是 `View` 的字段，**不设它就是 inline**——同一�
 ### 3.1 渲染
 
 - 主界面 **inline**：`tea` 程序不设 `AltScreen`。一轮结束时把整轮（用户行 + 助手全文 + 工具行）用 `tea.Println` 一次性写进 scrollback；滚动、复制、搜索、窗口缩放全部交给终端。
-- 活区（只有这几行重绘）：流式尾巴、输入框、状态行（模型、token 估算、压缩状态）。
+- **布局策略**：输入框在顶部，状态行、流式尾巴、审批提示依次在下方。光标 Y 偏移为零——输入框在活区第一行，textarea 报告的 cursor 直接就是终端光标位置，不需要额外偏移。
+- 活区（只有这几行重绘）：输入框、状态行（模型、token 估算、压缩状态）、流式尾巴（最多 12 行）、审批提示。
+- **命令补全**：输入 `/` 开头时弹出补全列表（在输入框与状态行之间），上下箭头选择、Tab/Enter 补全、Esc 关闭。前缀匹配，最多显示 10 条，超出滚动。
 - **alt-screen 只给三个界面**：`/history` 分页浏览、`/mem` 列表、`/compact` 报告。退出覆盖层回到主界面，scrollback 不受影响。
 - 颜色、边框用 lipgloss，不做整屏背景——inline 模式下刷背景色会和终端已有内容打架。
 
@@ -78,14 +80,15 @@ v2 里 alt-screen 是 `View` 的字段，**不设它就是 inline**——同一�
 
 ```
 internal/transport/tui/
-  app.go        单一 tea.Model：状态、布局、消息路由（照 Crush 的做法，不嵌套）
-  writer.go     io.Writer → tea.Msg：把 core 的 delta 按 50 ms 合并成一条流式消息
-  live.go       活区：状态行 + 流式尾巴（最多 12 行）+ 输入框
-  history.go    已完成轮的排版：一轮只渲染一次，整块 Println 进 scrollback
-  approval.go   派发确认：ApprovalRequest 往返，Update 只入栈不等待
-  keys.go       快捷键表（一处定义）
-  status.go     状态词：空闲 / 思考中 / 执行任务 / 等确认 / 压缩中
-  style.go      lipgloss 样式（只上色，不铺背景）
+  app.go           单一 tea.Model：状态、布局、消息路由（照 Crush 的做法，不嵌套）
+  writer.go        io.Writer → tea.Msg：把 core 的 delta 按 50 ms 合并成一条流式消息
+  live.go          活区：输入框（顶部）+ 状态行 + 流式尾巴（最多 12 行）+ 审批提示
+  completions.go   斜杠命令补全：前缀匹配、上下选择、Tab/Enter 补全、Esc 关闭
+  history.go       已完成轮的排版：一轮只渲染一次，整块 Println 进 scrollback
+  approval.go      派发确认：ApprovalRequest 往返，Update 只入栈不等待
+  keys.go          快捷键表（一处定义）
+  status.go        状态词：空闲 / 思考中 / 执行任务 / 等确认 / 压缩中
+  style.go         lipgloss 样式（只上色，不铺背景）
 ```
 
 `cli` 包保留，行模式仍走它；TUI 是 `silphium chat` 在真终端下的那个分支，两个界面共用一个 `core`。M7 的验收本来就是"换界面时 core 一行不改"，`core.Chat` 现在只吐 `<-chan core.Event`，这一点已经成立。
