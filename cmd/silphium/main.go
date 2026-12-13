@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strconv"
@@ -252,13 +253,9 @@ func runPrune(args []string) error {
 	// --no-summary is given, which is also the way to release without a model.
 	var summarizer store.ArchiveSummarizer
 	if *apply && !*noSummary {
-		cfg, err := llm.FromEnv()
+		summarizer, err = archiveSummarizer(s, memory.New(s))
 		if err != nil {
 			return err
-		}
-		summarizer = archiveSummary{
-			extractor: extract.New(llm.NewOpenAI(cfg), envOr(extractEnvModel, extract.DefaultModel)),
-			memories:  memory.New(s),
 		}
 	}
 
@@ -268,6 +265,118 @@ func runPrune(args []string) error {
 	}
 	cli.PrintPruneResults(os.Stdout, results, *apply)
 	return nil
+}
+
+// pruneAfterEnv names the switch that decides when startup releases a session.
+const pruneAfterEnv = "SILPHIUM_PRUNE_AFTER"
+
+// pruneAfterFromEnv reads how old a session must be before startup releases it.
+//
+// A value that cannot be parsed is an error rather than a silent fallback: a
+// typo would otherwise look exactly like "turned off", and the user would keep
+// believing the setting works. "0" is the supported way to disable it.
+func pruneAfterFromEnv() (time.Duration, error) {
+	raw := strings.TrimSpace(os.Getenv(pruneAfterEnv))
+	if raw == "" {
+		return store.DefaultPruneAfter, nil
+	}
+	after, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s=%q 不是合法的时长（例如 168h、24h；0 表示关闭）: %w", pruneAfterEnv, raw, err)
+	}
+	if after < 0 {
+		return 0, fmt.Errorf("%s=%q 不能是负数（0 表示关闭）", pruneAfterEnv, raw)
+	}
+	return after, nil
+}
+
+// pruneStore is the slice of the store startup needs. An interface here keeps
+// the printing and the failure handling testable without a database.
+type pruneStore interface {
+	PruneSessions(ctx context.Context, olderThan time.Duration, apply, export bool, summarizer store.ArchiveSummarizer) ([]store.PruneResult, error)
+}
+
+// autoPrune releases abandoned sessions once, before the conversation starts.
+//
+// It asks first and only then reports and acts: "正在释放 N 个…" is printed only
+// when something is about to happen, and a quiet startup stays quiet — a line on
+// every launch saying nothing needs doing is noise. Nothing here can stop the
+// chat: a failure is one line, and a session that failed individually is one
+// summary line.
+func autoPrune(ctx context.Context, s pruneStore, after time.Duration, summarizer store.ArchiveSummarizer, out io.Writer) {
+	if after <= 0 {
+		return
+	}
+	preview, err := s.PruneSessions(ctx, after, false, false, nil)
+	if err != nil {
+		fmt.Fprintf(out, "自动回收失败：%v（对话照常开始）\n", err)
+		return
+	}
+	if len(preview) == 0 {
+		return
+	}
+	fmt.Fprintf(out, "正在释放 %d 个 %s未使用的会话…\n", len(preview), humanWindow(after))
+
+	results, err := s.PruneSessions(ctx, after, true, true, summarizer)
+	if err != nil {
+		fmt.Fprintf(out, "自动回收失败：%v（对话照常开始）\n", err)
+		return
+	}
+
+	released, summaries, candidates := 0, 0, 0
+	skipped, firstErr := 0, ""
+	for _, result := range results {
+		if result.Error != "" {
+			skipped++
+			if firstErr == "" {
+				firstErr = result.Error
+			}
+			continue
+		}
+		released++
+		if result.SummaryLen > 0 {
+			summaries++
+		}
+		candidates += result.Candidates
+	}
+	fmt.Fprintf(out, "已释放 %d 个会话（导出在 %s/，摘要 %d 条，候选 %d 条）\n",
+		released, "var/archive", summaries, candidates)
+	if skipped > 0 {
+		fmt.Fprintf(out, "有 %d 个会话没释放：%s\n", skipped, firstErr)
+	}
+}
+
+// humanWindow spells a duration the way the release line reads it: days for the
+// default week, hours or minutes for a shorter window, and the raw duration when
+// nothing round fits.
+func humanWindow(d time.Duration) string {
+	switch {
+	case d >= 24*time.Hour && d%(24*time.Hour) == 0:
+		return fmt.Sprintf("%d 天", int(d.Hours()/24))
+	case d >= time.Hour && d%time.Hour == 0:
+		return fmt.Sprintf("%d 小时", int(d.Hours()))
+	case d >= time.Minute && d%time.Minute == 0:
+		return fmt.Sprintf("%d 分钟", int(d.Minutes()))
+	case d >= time.Second && d%time.Second == 0:
+		return fmt.Sprintf("%d 秒", int(d.Seconds()))
+	default:
+		// The line reads "<window>未使用", so any unit here needs a space of its
+		// own; a bare duration does not have one.
+		return d.String() + " "
+	}
+}
+
+// archiveSummarizer builds the model half a prune needs. One constructor so the
+// startup pass and the manual subcommand cannot drift apart.
+func archiveSummarizer(s *store.Store, memories *memory.Memory) (store.ArchiveSummarizer, error) {
+	cfg, err := llm.FromEnv()
+	if err != nil {
+		return nil, err
+	}
+	return archiveSummary{
+		extractor: extract.New(llm.NewOpenAI(cfg), envOr(extractEnvModel, extract.DefaultModel)),
+		memories:  memories,
+	}, nil
 }
 
 // archiveSummary joins the two halves a prune needs: the model that condenses a
@@ -345,6 +454,22 @@ func runChat(args []string) error {
 	}
 
 	memories := memory.New(s)
+
+	// Release abandoned sessions before the conversation starts. It runs on the
+	// same signal-aware context as the chat: Ctrl-C during it is allowed to cut
+	// it short, and a failure is reported as a line rather than as a reason not
+	// to start.
+	pruneAfter, err := pruneAfterFromEnv()
+	if err != nil {
+		return err
+	}
+	var summarizer store.ArchiveSummarizer
+	if !*echoOnly {
+		if summarizer, err = archiveSummarizer(s, memories); err != nil {
+			return err
+		}
+	}
+	autoPrune(ctx, s, pruneAfter, summarizer, os.Stdout)
 
 	if *echoOnly {
 		// Echo never calls the model, so it has no use for a live area: it
