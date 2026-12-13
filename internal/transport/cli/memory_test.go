@@ -609,3 +609,83 @@ func TestListSessionsCommand(t *testing.T) {
 		t.Errorf("missing turn count for second session: %s", output)
 	}
 }
+
+// TestPrintPruneResultsDryRun: a dry run names what would go, says nothing was
+// written, and never claims a session was released.
+func TestPrintPruneResultsDryRun(t *testing.T) {
+	results := []store.PruneResult{
+		{SessionID: "session:abc123", Title: "docs 分层与 Makefile", Turns: 12},
+		{SessionID: "session:def456", Title: "向量检索调研", Turns: 3},
+	}
+	var buf strings.Builder
+	PrintPruneResults(&buf, results, false)
+	got := buf.String()
+
+	for _, want := range []string{
+		"准备释放 2 个会话",
+		"dry-run",
+		"session:abc123",
+		"docs 分层与 Makefile",
+		"12 轮",
+		"session:def456",
+		"会释放",
+		"没有改库，也没有写文件",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("dry-run output missing %q:\n%s", want, got)
+		}
+	}
+	for _, unwanted := range []string{"已释放（", "导出:"} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("dry-run output claims %q:\n%s", unwanted, got)
+		}
+	}
+}
+
+// TestPrintPruneResultsApply: a real pass shows the export path, the release
+// state, and the reason a session was skipped.
+func TestPrintPruneResultsApply(t *testing.T) {
+	results := []store.PruneResult{
+		{
+			SessionID: "session:abc123",
+			Title:     "docs 分层与 Makefile",
+			Turns:     12,
+			Exported:  "var/archive/session:abc123.jsonl.gz",
+			Archived:  true,
+		},
+		{
+			SessionID: "session:def456",
+			Title:     "向量检索调研",
+			Turns:     3,
+			Error:     "导出失败: 无权限",
+		},
+	}
+	var buf strings.Builder
+	PrintPruneResults(&buf, results, true)
+	got := buf.String()
+
+	for _, want := range []string{
+		"释放 2 个会话",
+		"session:abc123",
+		"var/archive/session:abc123.jsonl.gz",
+		"已释放",
+		"session:def456",
+		"跳过: 导出失败: 无权限",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("apply output missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "没有改库") {
+		t.Fatalf("apply output claims nothing changed:\n%s", got)
+	}
+}
+
+// TestPrintPruneResultsEmpty: nothing to do is a sentence, not an empty table.
+func TestPrintPruneResultsEmpty(t *testing.T) {
+	var buf strings.Builder
+	PrintPruneResults(&buf, nil, true)
+	if !strings.Contains(buf.String(), "没有需要释放的会话") {
+		t.Fatalf("output = %q", buf.String())
+	}
+}
