@@ -16,6 +16,7 @@
 - **记忆**：每轮抽候选，人工确认后入册；常驻条目每轮注入，其余按全文检索召回；每条可回溯到原始 turn
 - **整理**：`/mem tidy` 把近义候选合并成一条（默认只看不改），`stale-suggest` 列出长期没用过的
 - **工具**：模型在对话里调用 `exec_task`，由外部执行器（heron）跑一个子任务，派发时确认一次
+- **会话**：退出时给出可复制的恢复命令；`silphium sessions` 列出最近的会话；7 天没动过的会话在启动时自动回收——先导出原文，再留一条摘要与几条长期候选，正文换成占位符
 - **可观测**：`task_run` 记执行终态，`run_event` 按 seq 记事件流，`conversation_summary` 记每次压缩的区间与焦点
 
 ## 安装
@@ -95,9 +96,43 @@ SILPHIUM_MAX_TURNS=20                         # 按轮数截断的上限（压�
 SILPHIUM_CONTEXT_BUDGET=8000                  # 历史 token 预算，超了自动压缩
 SILPHIUM_EXTRACT_MODEL=deepseek-v4.1-flash    # 抽取记忆与写摘要用的小模型
 SILPHIUM_EXEC_ROOT=/path/to/project          # exec_task 能操作的目录范围，默认当前目录
+SILPHIUM_PRUNE_AFTER=168h                     # 多久没动过的会话在启动时回收，0 关闭
 ```
 
 不接模型、只排查输入输出时用 `./bin/silphium chat --echo`，它把输入原样回显（走行模式）。
+
+## 会话
+
+`--resume` 续最近活动过的那个会话；`--session <id>` 按 id（或唯一前缀）回到指定的那个。退出时
+终端末尾会留两行：
+
+```
+会话 session:abc123「docs 分层与 Makefile」· 12 轮
+续这次会话：silphium chat --session session:abc123
+```
+
+第二条可以直接复制。会话标题取第一轮用户输入的前 40 显示列；一句话都没说的会话在退出时删掉。
+
+`silphium sessions`（或对话里的 `/sessions`）列出最近的会话：
+
+```
+ #  会话                            轮数  最后活动      状态
+ 1  session:abc123 docs 分层与…      12   2 小时前      活跃
+ 2  session:def456 向量检索调研        3   9 天前        可释放
+```
+
+超过 `SILPHIUM_PRUNE_AFTER`（默认 168h，`0` 关闭）没有活动、且从未归档的会话，在启动时自动回收：
+
+1. 原文导出到 `var/archive/<id>.jsonl.gz`（JSONL，逐行 `seq/role/content/created_at`）
+2. 让模型写一条会话摘要（存 `session.archived_summary`）与最多 3 条长期候选（进记忆，带
+   `archived-session` 标签，在 `/memo` 里照常确认或作废）
+3. turn 正文换成 `[已释放 2026-12-13，原 1234 字]`，会话标记归档
+
+**turn 行不删**：`memory.source_turn`、`conversation_summary` 与 `/history` 都按 seq 引用，删行
+会造悬空引用。归档后的会话仍能 `--session` 打开，`/history` 显示占位符而不是报错。
+
+手动跑：`silphium prune`（默认 dry-run，只列不改）、`silphium prune --apply`、加
+`--older-than 24h` 改窗口、`--no-summary` 跳过模型调用。
 
 ## 记忆
 

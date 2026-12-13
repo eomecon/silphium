@@ -84,10 +84,18 @@
 | 标题用模型生成还是取首轮输入 | **取首轮输入** | 零成本、离线可测；模型生成要一轮调用，且列表里 40 列就够读了 |
 | 回收后摘要存哪 | **session 上 `archived_summary` 字段** | 存进 memory 就进了召回池，一条「某天聊过 X」的事实会被无差别注入；摘要属于会话，跟着会话走，`/sessions` 里看得见 |
 
-## 四、批次
+## 四、批次（全部完成）
 
-- **B1（先做）**：`--session <id>`、退出打印恢复命令、标题取首轮输入、空会话删掉。验收：开三个会话后能用第一条的 id 回去；退出提示能直接复制粘贴；0 轮会话不在库里。
-- **B2**：`last_active_at` + `silphium sessions` + `/sessions`。
-- **B3**：`prune`（dry-run 默认）+ 启动自动回收 + 导出 + 归档摘要 + content 占位。
+- **B1**：`--session <id>`、退出打印恢复命令、标题取首轮输入、空会话删掉。commit `b6bade5`。
+- **B2**：`last_active_at`（`schema/0008`）+ `silphium sessions` + `/sessions`，`--resume` 改按最后活动。commit `b5bc20c`、`a194f63`。
+- **B3**：`prune`（dry-run 默认）+ 导出 + 归档摘要与候选（`schema/0009`）+ 启动自动回收。commit `1fc905f`、`116e466`、`1e81c9a`。
 
-B1 不依赖 schema 变更，可以立刻做；B2、B3 各带一条 `schema/0008`、`0009` 迁移。
+### 实现与设计的偏差
+
+- **回填必须带守卫**。B2 的回填一开始是无条件 `UPDATE ... SET last_active_at = array::max(...)`，`make schema` 重放会把已经被 `AppendTurn` 推到 `now()` 的活跃时间改回最后一个 turn 的时间——**一次 schema 重放就能把活跃时间往回拨**。改法是加 `WHERE last_active_at IS NONE`，第二遍跑零行受影响，才是真幂等。schema 幂等测试因此多了一种判据：`UPDATE` 开头且带 `IS NONE` 守卫的算幂等。
+- **`math::max` 不能用于 datetime**：SurrealDB 4.0 报 `Expected array<number>`，要用 `array::max`。
+- **`purged_at` 是 `turn` 表的字段**，不在原设计里：`turn` 是 SCHEMAFULL，没有这个字段时释放正文的 UPDATE 直接失败。
+- **导出只在 `--apply` 时发生**。原设计把 export 与 apply 写成并列开关，但 dry-run 还留文件就不算 dry-run 了。
+- **候选带 `tags`**：`core.Candidate` 新增 `Tags`，`Propose` 写入并按小写去重。不加标签的话，归档挖出来的候选与每轮抽取的混在一起，`/memo` 里分不出哪条来自回收。
+- **摘要失败则整条跳过**：不释放、不标记，下一个会话继续。阶段顺序是导出 → 摘要 + 写候选 → 释放正文 → 归档，任何一步失败都不留半截。
+- **与 B3 同时修的一个 flaky**：`TestRecallRanksImportantRowFirst` 在 B2 的 HEAD 上十次真跑有四次红——它造的两句话在 `Similar()` 眼里是同一句的改写，Adopt 第二行会把第一行置 stale。修法是让两行 type 不同（Adopt 不跨 type 作废），**改的是测试夹具不是算法**。

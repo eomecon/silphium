@@ -16,6 +16,7 @@ A single-user personal agent running on your machine: chat in the terminal, ever
 - **Memory**: each turn extracts candidates, a human confirms before adoption; pinned entries go into every prompt, the rest are recalled by full-text search; every entry traces back to its original turn
 - **Tidy**: `/mem tidy` folds near-duplicate candidates into one (read-only by default); `stale-suggest` lists entries nobody uses
 - **Tools**: the model calls `exec_task` in conversation, an external executor (heron) runs a subtask, confirmed once at dispatch
+- **Sessions**: exit prints a resume command you can copy; `silphium sessions` lists them; a session untouched for 7 days is released at startup — original exported first, one summary and a few long-lived facts kept, the transcript replaced with placeholders
 - **Observable**: `task_run` records the terminal state, `run_event` records events by sequence, `conversation_summary` records each compaction's range and focus
 
 ## Installing
@@ -98,10 +99,42 @@ SILPHIUM_MAX_TURNS=20                         # turn-count cap used when compact
 SILPHIUM_CONTEXT_BUDGET=8000                  # history token budget; compaction above it
 SILPHIUM_EXTRACT_MODEL=deepseek-v4.1-flash    # small model for extraction and summaries
 SILPHIUM_EXEC_ROOT=/path/to/project          # directory scope for exec_task, defaults to cwd
+SILPHIUM_PRUNE_AFTER=168h                     # release sessions idle this long at startup; 0 disables
 ```
 
 Use `./bin/silphium chat --echo` to echo input back without calling the model, for debugging; it
 always runs in line mode.
+
+## Sessions
+
+`--resume` continues the most recently active session; `--session <id>` (full id or a unique prefix)
+opens a specific one. On exit the terminal keeps two lines:
+
+```
+会话 session:abc123「docs 分层与 Makefile」· 12 轮
+续这次会话：silphium chat --session session:abc123
+```
+
+The second line is meant to be copied. A session's title is the first 40 display columns of its first
+user message; a session nobody spoke in is deleted on exit.
+
+`silphium sessions` (or `/sessions` inside a conversation) lists recent sessions with turn count,
+last activity and status.
+
+A session idle for longer than `SILPHIUM_PRUNE_AFTER` (default 168h, `0` disables) that was never
+archived is released at startup:
+
+1. the transcript is exported to `var/archive/<id>.jsonl.gz` (JSONL: `seq/role/content/created_at`)
+2. the model writes one session summary (stored in `session.archived_summary`) and at most three
+   long-lived facts (into memory, tagged `archived-session`, confirmed or dropped through `/memo` as usual)
+3. turn bodies become `[已释放 2026-12-13，原 1234 字]` and the session is marked archived
+
+**Turn rows are not deleted**: `memory.source_turn`, `conversation_summary` and `/history` all refer to
+turns by seq, and removing rows would leave dangling references. An archived session still opens with
+`--session`, and `/history` shows the placeholder instead of failing.
+
+Manual runs: `silphium prune` (dry-run by default), `silphium prune --apply`, `--older-than 24h`,
+`--no-summary` to skip the model call.
 
 ## Memory
 
