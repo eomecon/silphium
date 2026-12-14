@@ -138,6 +138,70 @@ func TestChatSurvivesRecallFailure(t *testing.T) {
 	}
 }
 
+// TestChatReportsInjectedMemories: the run says which memories entered the
+// prompt, once, before the model answers. That event is what the transport
+// records on the turn and what the evaluation reads to tell "not recalled" from
+// "recalled but unused".
+func TestChatReportsInjectedMemories(t *testing.T) {
+	client := &fakeClient{run: func(ctx context.Context, out chan<- llm.Chunk) {
+		sendChunk(ctx, out, llm.Chunk{Text: "ok"})
+		sendChunk(ctx, out, llm.Chunk{Done: true})
+	}}
+	mem := &fakeMemory{
+		pinned: []Item{{ID: "memory:p", Scope: "person", Type: "rule", Status: "adopted", Pinned: true, Content: "常驻的一条"}},
+		items: []Item{
+			{ID: "memory:r", Scope: "person", Type: "fact", Status: "adopted", Content: "召回的一条"},
+			{ID: "memory:draft", Scope: "person", Type: "fact", Status: "candidate", Content: "候选不该算注入"},
+		},
+	}
+	chat := NewChat(client)
+	chat.Memory = mem
+
+	events := runChat(t, chat, Input{Text: "问题"})
+
+	var payload string
+	seen := 0
+	for _, ev := range events {
+		if ev.Type != EventMemoryInjected {
+			continue
+		}
+		seen++
+		payload = string(ev.Payload)
+	}
+	if seen != 1 {
+		t.Fatalf("memory.injected emitted %d times, want once: %+v", seen, events)
+	}
+	for _, want := range []string{"memory:p", "memory:r"} {
+		if !strings.Contains(payload, want) {
+			t.Fatalf("payload missing %q: %s", want, payload)
+		}
+	}
+	if strings.Contains(payload, "memory:draft") {
+		t.Fatalf("a candidate was reported as injected: %s", payload)
+	}
+	// It precedes the answer: the record is a snapshot of what the run sent,
+	// not something derived afterwards.
+	if events[0].Type == EventMemoryInjected {
+		t.Fatalf("injection reported before run.start: %+v", events[0])
+	}
+}
+
+// TestChatReportsNoInjectionWithNoMemory: the event is only emitted when
+// something entered the prompt; an empty prompt has nothing to record.
+func TestChatReportsNoInjectionWithNoMemory(t *testing.T) {
+	client := &fakeClient{run: func(ctx context.Context, out chan<- llm.Chunk) {
+		sendChunk(ctx, out, llm.Chunk{Done: true})
+	}}
+	chat := NewChat(client)
+	chat.Memory = &fakeMemory{}
+
+	for _, ev := range runChat(t, chat, Input{Text: "hi"}) {
+		if ev.Type == EventMemoryInjected {
+			t.Fatalf("unexpected memory.injected: %s", ev.Payload)
+		}
+	}
+}
+
 // TestChatUsesProvidedMemories: a caller that already recalled passes them in.
 func TestChatUsesProvidedMemories(t *testing.T) {
 	client := &fakeClient{run: func(ctx context.Context, out chan<- llm.Chunk) {

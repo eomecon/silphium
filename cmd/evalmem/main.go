@@ -48,9 +48,12 @@ type env struct {
 
 // result is one case's row in the score table.
 type result struct {
-	Name       string
-	Kind       string
-	Failure    string
+	Name    string
+	Kind    string
+	Failure string
+	// Outcome is the three-way verdict of a positive case: not_recalled,
+	// recalled_unused, or used. Empty for a negative case.
+	Outcome    string
 	Pass       bool
 	Note       string
 	Injected   int
@@ -202,12 +205,18 @@ func runCase(ctx context.Context, c Case, e *env) (result, error) {
 	}
 	pass, note := c.judge(after)
 
+	outcome := ""
+	if c.Kind == "positive" {
+		got, _ := classifyPositive(c, after)
+		outcome = string(got)
+	}
 	return result{
 		Name:       c.Name,
 		Kind:       c.Kind,
 		Failure:    c.Failure,
 		Pass:       pass,
 		Note:       note,
+		Outcome:    outcome,
 		Injected:   len([]rune(block)),
 		Candidates: len(candidates),
 		Recalled:   len(recalled),

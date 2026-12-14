@@ -120,6 +120,18 @@ func (s *fakeStore) AppendTurn(_ context.Context, sessionID, role, content strin
 	return turn, nil
 }
 
+func (s *fakeStore) SetTurnMemories(_ context.Context, turnID string, memories []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.turns {
+		if s.turns[i].ID == turnID {
+			s.turns[i].Memories = append([]string(nil), memories...)
+			return nil
+		}
+	}
+	return nil
+}
+
 // harness drives the model the way the program does: writer messages and the
 // run's settling message both arrive through one queue, in send order.
 type harness struct {
