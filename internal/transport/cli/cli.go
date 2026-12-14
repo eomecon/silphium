@@ -20,7 +20,40 @@ import (
 )
 
 // ErrSchemaMissing means the database is reachable but the schema is not there.
+// It is the sentinel for errors.Is; the error actually returned is
+// *SchemaMissingError, which also names what is missing and in which database.
 var ErrSchemaMissing = errors.New("schema 未应用，先运行 make schema")
+
+// SchemaMissingError is returned when the schema check fails. It keeps the
+// status and the connection it was read from, so the message can say both what
+// is missing and which endpoint/namespace/database lacks it: a `make schema`
+// that wrote to another database otherwise looks exactly like a successful one.
+type SchemaMissingError struct {
+	Endpoint  string
+	Namespace string
+	Database  string
+	Status    store.SchemaStatus
+}
+
+// NewSchemaMissingError pairs a failed status with the connection that produced
+// it. cfg is the resolved config, so empty fields never reach the message.
+func NewSchemaMissingError(cfg store.Config, status store.SchemaStatus) *SchemaMissingError {
+	return &SchemaMissingError{
+		Endpoint:  cfg.Endpoint,
+		Namespace: cfg.Namespace,
+		Database:  cfg.Database,
+		Status:    status,
+	}
+}
+
+// Error renders the shared description: missing items, database, repair command.
+func (e *SchemaMissingError) Error() string {
+	return e.Status.Describe(e.Endpoint, e.Namespace, e.Database)
+}
+
+// Is keeps errors.Is(err, ErrSchemaMissing) true for callers that only care
+// that the schema is the problem.
+func (e *SchemaMissingError) Is(target error) bool { return target == ErrSchemaMissing }
 
 // ErrInterrupted means the user pressed Ctrl-C. Whoever started the chat maps it
 // to a non-zero exit code; the transport has already told the user how to
@@ -207,23 +240,13 @@ func (a *App) Doctor(ctx context.Context) error {
 		return err
 	}
 	if !status.Ready() {
-		if len(status.MissingTables) > 0 {
-			fmt.Fprintf(a.Out, "缺少表: %s\n", strings.Join(status.MissingTables, ", "))
-		}
-		if len(status.MissingAnalyzers) > 0 {
-			fmt.Fprintf(a.Out, "缺少 analyzer: %s\n", strings.Join(status.MissingAnalyzers, ", "))
-		}
-		if len(status.MissingIndexes) > 0 {
-			fmt.Fprintf(a.Out, "缺少索引: %s\n", strings.Join(status.MissingIndexes, ", "))
-		}
-		if len(status.MissingFields) > 0 {
-			fmt.Fprintf(a.Out, "缺少字段: %s\n", strings.Join(status.MissingFields, ", "))
-		}
-		fmt.Fprintln(a.Out, "schema: 未应用")
-		return ErrSchemaMissing
+		// Return the failure instead of also printing it: main renders the error
+		// verbatim, so printing here would show the whole block twice. chat
+		// returns the same error type, which is why both commands read alike.
+		return NewSchemaMissingError(cfg, status)
 	}
 
-	fmt.Fprintln(a.Out, "schema: 已应用")
+	fmt.Fprintln(a.Out, status.Describe(cfg.Endpoint, cfg.Namespace, cfg.Database))
 	return nil
 }
 

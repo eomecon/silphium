@@ -25,15 +25,22 @@ type fakeStore struct {
 	turns     []store.Turn
 	summaries []compact.Summary
 	seq       int
+	// cfg and status are what Doctor reads. Tests that care about the schema
+	// verdict set them; the zero values keep every other test schema-ready on
+	// the default connection.
+	cfg    store.Config
+	status store.SchemaStatus
 }
 
-func newFakeStore() *fakeStore { return &fakeStore{} }
+func newFakeStore() *fakeStore {
+	return &fakeStore{cfg: store.Config{Endpoint: "ws://127.0.0.1:8000", Namespace: "silphium", Database: "main"}}
+}
 
-func (s *fakeStore) Config() store.Config                    { return store.Config{} }
+func (s *fakeStore) Config() store.Config                    { return s.cfg }
 func (s *fakeStore) Health(context.Context) error            { return nil }
 func (s *fakeStore) Version(context.Context) (string, error) { return "fake", nil }
 func (s *fakeStore) SchemaStatus(context.Context) (store.SchemaStatus, error) {
-	return store.SchemaStatus{}, nil
+	return s.status, nil
 }
 
 func (s *fakeStore) CreateSession(_ context.Context, title string) (store.Session, error) {
@@ -552,5 +559,56 @@ func TestSummarizeTerminalStates(t *testing.T) {
 				t.Fatalf("reason = %q, want it to contain %q", got.reason, tc.reason)
 			}
 		})
+	}
+}
+
+func TestDoctorNamesTheDatabaseAndMissingItems(t *testing.T) {
+	st := newFakeStore()
+	st.cfg = store.Config{Endpoint: "ws://10.0.0.5:9000", Namespace: "silphium_test", Database: "eval"}
+	st.status = store.SchemaStatus{
+		MissingIndexes: []string{"turn.turn_content_ft"},
+		MissingFields:  []string{"turn.memories"},
+	}
+	out := &bytes.Buffer{}
+	app := &App{Store: st, Out: out}
+
+	err := app.Doctor(context.Background())
+	if err == nil {
+		t.Fatal("Doctor should return an error when the schema is missing")
+	}
+	if !errors.Is(err, ErrSchemaMissing) {
+		t.Fatalf("errors.Is(err, ErrSchemaMissing) = false, err = %v", err)
+	}
+
+	// The error carries the shared description, and main prints it verbatim:
+	// doctor must not need a second format for the same facts.
+	want := st.status.Describe("ws://10.0.0.5:9000", "silphium_test", "eval")
+	if got := err.Error(); got != want {
+		t.Fatalf("error text differs from Describe:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+	for _, text := range []string{"turn.memories", "ws://10.0.0.5:9000", "ns=silphium_test db=eval"} {
+		if !strings.Contains(want, text) {
+			t.Fatalf("error text missing %q:\n%s", text, want)
+		}
+	}
+	// Doctor itself prints only the connection lines; the verdict goes out as
+	// the error, which main prints once.
+	if got := out.String(); strings.Contains(got, "缺少") || strings.Contains(got, "schema 未应用") {
+		t.Fatalf("doctor printed the verdict and returned it; it would be shown twice:\n%s", got)
+	}
+}
+
+func TestDoctorReadySaysAppliedWithDatabase(t *testing.T) {
+	st := newFakeStore()
+	st.cfg = store.Config{Endpoint: "ws://127.0.0.1:8000", Namespace: "silphium", Database: "main"}
+	out := &bytes.Buffer{}
+	app := &App{Store: st, Out: out}
+
+	if err := app.Doctor(context.Background()); err != nil {
+		t.Fatalf("Doctor: %v", err)
+	}
+	if !strings.Contains(out.String(), "schema: 已应用") ||
+		!strings.Contains(out.String(), "ns=silphium db=main") {
+		t.Fatalf("ready doctor output missing verdict or database:\n%s", out.String())
 	}
 }
