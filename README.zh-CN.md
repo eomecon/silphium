@@ -43,21 +43,6 @@ curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- v0.1.0
 可指向镜像（需同时给 `SILPHIUM_VERSION`），脚本只认
 `silphium_<version>_<os>_<arch>.tar.gz` 和 `checksums.txt` 两个文件名。
 
-### 升级
-
-```sh
-silphium update           # 换二进制，再用新二进制迁 schema
-silphium update --check   # 报告当前/最新版本、schema 差什么、将要做的事
-silphium update --binary  # 只换二进制
-silphium update --schema  # 只迁 schema
-```
-
-顺序是定的：先换二进制，再由旧进程 `exec` 新二进制去迁 schema。新迁移只存在于新二进制里，
-旧进程迁不了；反过来先迁，会得到一个当前程序用不了的库。`--repo` / `--base-url` 的选源逻辑
-与 `install.sh` 一致，`--version` 指定版本（比当前旧需配合 `--allow-downgrade`），`--json`
-输出一个结构化对象。校验不通过什么都不写；被替换的二进制留作 `<name>.bak-<旧版本>`。从源码
-编译的 `dev` 版本不参与版本比较，但仍可单独跑 `--schema`。
-
 ### 从源码
 
 ```sh
@@ -202,7 +187,7 @@ SILPHIUM_PRUNE_AFTER=168h                     # 多久没动过的会话在启�
 
 M0–M8 已完成：骨架、模型接入、记忆抽取与增删改查、常驻通道、整理合并、上下文压缩、`search_turns` 工具与压缩前记忆沉淀、TUI 主界面（inline 模式 + 布局翻转 + 命令补全 + 输入法光标修复）、会话生命周期（按 id 恢复、列表、7 天自动回收）。0.2.1 起每轮记录注入了哪些记忆（`turn.memories` / `task_run.memories`），评估据此分出「没召回到」「召回了没用上」「用上了」三类。
 
-> 0.2.1 起需要 `schema/0011`。未迁移的旧库会被拦下并列出缺失字段，先跑 `make schema` 再启动。
+> 需要 `schema/0011`。未迁移的旧库会被拦下并列出缺失字段与所在库；0.3.0 起用 `silphium update` 一条命令把二进制与 schema 一起升上去。
 
 中断（模型报错、Ctrl-C）时屏幕上已经出现的半截回复会存成中断态（`turn.interrupted`）：
 留在库里可查，但不进入下一轮上下文，不会被当成完整回答。Ctrl-C 会以 130 退出，并提示用 `--resume` 续会话。
