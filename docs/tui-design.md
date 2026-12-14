@@ -69,8 +69,9 @@ v2 里 alt-screen 是 `View` 的字段，**不设它就是 inline**——同一�
 
 ### 3.1 渲染
 
-- 主界面 **inline**：`tea` 程序不设 `AltScreen`。一轮结束时把整轮（用户行 + 助手全文 + 工具行）用 `tea.Println` 一次性写进 scrollback；滚动、复制、搜索、窗口缩放全部交给终端。
+- 主界面 **inline**：`tea` 程序不设 `AltScreen`。用户行在提交时写进 scrollback；一轮结束时把回答（助手全文 + 工具行）用 `tea.Println` 一次性写进 scrollback；滚动、复制、搜索、窗口缩放全部交给终端。
 - **布局策略**：输入框在顶部，状态行、流式尾巴、审批提示依次在下方。光标 Y 偏移为零——输入框在活区第一行，textarea 报告的 cursor 直接就是终端光标位置，不需要额外偏移。
+- **用户行立即进 scrollback**：按 Enter 时先 `tea.Println("你> …")`，再启动这一轮。等结算才打印会让「已发送、正在等回答」这段时间看起来像什么都没发生——模型慢或卡住时尤其明显。回答块在结算时单独打印一次，不重复用户行。
 - 活区（只有这几行重绘）：输入框、状态行（模型、token 估算、压缩状态）、流式尾巴（最多 12 行）、审批提示。
 - **命令补全**：输入 `/` 开头时弹出补全列表（在输入框与状态行之间），上下箭头选择、Tab/Enter 补全、Esc 关闭。前缀匹配，最多显示 10 条，超出滚动。
 - **alt-screen 只给三个界面**：`/history` 分页浏览、`/mem` 列表、`/compact` 报告。退出覆盖层回到主界面，scrollback 不受影响。
@@ -108,7 +109,8 @@ M7a 已按这个结构落地：`cli.App` 多了三个薄包装 `Turn` / `Command
 | `tool.call` | 活区插一行 `⟳ recall_memory …`（结束前显示旋转） |
 | `tool.result` | 该行改成结果摘要，折叠成一行 |
 | `memory.pinned_skipped` | 状态行标一个 `记忆: 超预算 N 条`，`/mem` 覆盖层里看明细 |
-| `run.end` | 把整轮 `tea.Println` 进 scrollback，清空活区 |
+| 提交（Enter） | 用户行 `tea.Println` 进 scrollback，然后启动这一轮 |
+| `run.end` | 把回答 `tea.Println` 进 scrollback，清空活区（用户行已在提交时打印，不重复） |
 | `error` | 活区显示错误行 + 可达性提示，不进 scrollback 的正文流 |
 
 ### 3.4 审批不阻塞
@@ -138,8 +140,8 @@ func (a *App) approve(ctx context.Context, ap tools.Approval) (tools.Decision, e
 
 ## 四、里程碑
 
-- **M7a**（已完成）：inline 主界面、流式 + 工具行、审批往返、状态行、`/exit`。完成的一轮整块
-  Println 进 scrollback；流式 delta 按 50 ms 合并（2000 字回答 ≤40 帧）；审批 `ApprovalRequest`
+- **M7a**（已完成）：inline 主界面、流式 + 工具行、审批往返、状态行、`/exit`。用户行在提交时
+  Println 进 scrollback，回答在结算时单独 Println；流式 delta 按 50 ms 合并（2000 字回答 ≤40 帧）；审批 `ApprovalRequest`
   往返，拒绝带理由；Ctrl+C 运行中只取消本次 run。验收见 `internal/transport/tui/*_test.go`
   与 `scripts/test-m7a-tui-pty.py`（tmux 真跑，检查 scrollback 每轮只出现一次、原始字节里没有
   整屏清空、两条审批路径）。

@@ -42,11 +42,11 @@ type Options struct {
 	Farewell func(context.Context) []string
 }
 
-// runFinishedMsg settles one turn. It is the only place a turn is committed to
-// scrollback, which is what keeps a turn to exactly one print.
+// runFinishedMsg settles one turn. It carries only the failure: the user line
+// was printed when the turn was submitted, and this message prints the answer
+// once, which is what keeps a turn to exactly two prints.
 type runFinishedMsg struct {
-	user string
-	err  error
+	err error
 }
 
 // commandFinishedMsg settles one slash command.
@@ -73,8 +73,6 @@ type Model struct {
 	running bool
 	// cancel cancels the running turn; nil when idle.
 	cancel func()
-	// runUser is the line this turn was started with.
-	runUser string
 	// runText is everything the run has printed so far, in order.
 	runText strings.Builder
 
@@ -102,10 +100,10 @@ type Model struct {
 	// completions is the filtered command list shown when the input starts
 	// with "/". completionIndex is the selected row; completionScroll is the
 	// first visible row when the list overflows completionMaxVisible.
-	completions       []string
-	completionIndex   int
-	completionScroll  int
-	showCompletions   bool
+	completions      []string
+	completionIndex  int
+	completionScroll int
+	showCompletions  bool
 
 	// send is the program's Send, used by the approver from the core's
 	// goroutine. Guarded because it is read off the Update goroutine.
@@ -318,13 +316,18 @@ func (m *Model) submit() tea.Cmd {
 	m.closeCompletions()
 	m.input.Reset()
 	m.syncInputHeight()
+	// Echo the line into scrollback before anything else starts. Waiting for
+	// the turn to settle would hide what was sent for as long as the model
+	// takes, which on a slow or stuck model is exactly when the user needs to
+	// see it. Sequence (not Batch) keeps the echo ordered ahead of the work.
+	echo := m.print(userLine(text))
 	switch {
 	case text == "/exit" || text == "/quit":
-		return m.quit()
+		return tea.Sequence(echo, m.quit())
 	case strings.HasPrefix(text, "/"):
-		return m.runCommand(text)
+		return tea.Sequence(echo, m.runCommand(text))
 	default:
-		return m.runTurn(text)
+		return tea.Sequence(echo, m.runTurn(text))
 	}
 }
 
@@ -338,7 +341,6 @@ func (m *Model) runTurn(text string) tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.running = true
 	m.cancel = cancel
-	m.runUser = text
 	m.runText.Reset()
 	m.status = statusThinking
 	if w != nil {
@@ -350,17 +352,18 @@ func (m *Model) runTurn(text string) tea.Cmd {
 			w.Flush()
 		}
 		cancel()
-		return runFinishedMsg{user: text, err: err}
+		return runFinishedMsg{err: err}
 	}
 }
 
-// settle commits a finished turn to scrollback, once.
+// settle commits a finished turn's answer to scrollback, once. The user line is
+// already there: submit echoed it when Enter was pressed.
 func (m *Model) settle(msg runFinishedMsg) tea.Cmd {
 	m.running = false
 	m.cancel = nil
 	m.status = statusIdle
 
-	block := historyBlock{user: msg.user, body: m.runText.String()}
+	block := answerBlock{body: m.runText.String()}
 	if msg.err != nil {
 		block.err = msg.err.Error()
 	}
