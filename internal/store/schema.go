@@ -63,6 +63,57 @@ func (s SchemaStatus) Ready() bool {
 		len(s.MissingIndexes) == 0 && len(s.MissingFields) == 0
 }
 
+// Describe renders the schema verdict in one place: which database was
+// inspected, what is missing, and the command that fixes it. chat, doctor and
+// the tests all print this string, so the wording of "缺少…" cannot fork.
+//
+// endpoint, ns and db are the values the caller actually connected with, not
+// the defaults. When `make schema` wrote to a different database, that
+// difference is the only thing in the message that explains the failure.
+func (s SchemaStatus) Describe(endpoint, ns, db string) string {
+	var b strings.Builder
+	if s.Ready() {
+		fmt.Fprintf(&b, "schema: 已应用（%s ns=%s db=%s）", endpoint, ns, db)
+		return b.String()
+	}
+
+	fmt.Fprintf(&b, "schema 未应用（%s ns=%s db=%s）\n", endpoint, ns, db)
+	if len(s.MissingTables) > 0 {
+		fmt.Fprintf(&b, "  缺少表: %s\n", strings.Join(s.MissingTables, ", "))
+	}
+	if len(s.MissingAnalyzers) > 0 {
+		fmt.Fprintf(&b, "  缺少 analyzer: %s\n", strings.Join(s.MissingAnalyzers, ", "))
+	}
+	if len(s.MissingIndexes) > 0 {
+		fmt.Fprintf(&b, "  缺少索引: %s\n", strings.Join(s.MissingIndexes, ", "))
+	}
+	if len(s.MissingFields) > 0 {
+		fmt.Fprintf(&b, "  缺少字段: %s\n", strings.Join(s.MissingFields, ", "))
+	}
+	b.WriteString(repairHint(endpoint, ns, db))
+	return b.String()
+}
+
+// repairHint names a command that actually writes to the database that failed
+// the check.
+//
+// `make schema` takes ENDPOINT, NS and DB, but NS and DB do not survive: every
+// migration opens with `USE NS silphium DB main;`, and SurrealDB lets that
+// statement override the CLI's --ns/--db, so `make schema NS=x DB=y` records
+// the schema in silphium/main all the same. Suggesting it for any other
+// namespace or database would repeat the mistake this message exists to catch,
+// so the non-default case strips the USE lines instead.
+func repairHint(endpoint, ns, db string) string {
+	if ns == "silphium" && db == "main" {
+		return fmt.Sprintf("先运行: make schema ENDPOINT=%s\n", endpoint)
+	}
+	return fmt.Sprintf(
+		"schema/*.surql 每份都以 `USE NS silphium DB main;` 开头，会压过 make schema 的 NS=/DB=；"+
+			"要写进 ns=%s db=%s，去掉这些行再应用（在仓库根目录执行）:\n"+
+			"  bin=$(scripts/install-surreal.sh) && for f in schema/*.surql; do grep -v '^USE ' \"$f\" | \"$bin\" sql -e %s -u \"${SILPHIUM_USER:-root}\" -p \"${SILPHIUM_PASS:-root}\" --ns %s --db %s || exit 1; done\n",
+		ns, db, endpoint, ns, db)
+}
+
 // ApplySchema executes the embedded migrations in file order, statement by
 // statement, so a failure names the file and statement that broke. Every
 // statement is idempotent, so applying the whole set again is a no-op.

@@ -40,6 +40,17 @@ curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- v0.1.0
 
 Environment variables: `SILPHIUM_INSTALL_DIR`, `SILPHIUM_VERSION`, `SILPHIUM_REPO`. `SILPHIUM_BASE_URL` can point to a mirror (must also provide `SILPHIUM_VERSION`); the script only recognizes `silphium_<version>_<os>_<arch>.tar.gz` and `checksums.txt` filenames.
 
+### Upgrading
+
+```sh
+silphium update           # replace the binary, then migrate the schema with it
+silphium update --check   # report current/latest, the schema gap, and what would happen
+silphium update --binary  # binary only
+silphium update --schema  # schema only
+```
+
+The order is fixed: the binary is replaced first, then the process hands itself over (`exec`) to the new binary, which applies the migrations it carries. A new migration only exists in the new binary, so the old process cannot apply it; migrating first would leave a database the running program cannot use. `--repo` / `--base-url` pick the download source the same way `install.sh` does, `--version` pins a release (older than the current one needs `--allow-downgrade`), and `--json` prints one structured object. A checksum mismatch writes nothing; the replaced binary is kept as `<name>.bak-<old version>`. A `dev` build (from source) is not compared against releases but can still run `--schema`.
+
 ### From source
 
 ```sh
