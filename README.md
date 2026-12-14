@@ -168,7 +168,9 @@ Model can call `exec_task` in chat, executed by heron as a subtask. On dispatch,
 
 ## Current Status
 
-M0–M8 completed: skeleton, model integration, memory extraction and CRUD, resident channel, tidy merge, context compression, `search_turns` tool and pre-compression memory persistence, TUI main interface (inline mode + layout flip + command completion + IME cursor fix), session lifecycle (resume by id, list, 7-day auto-recycle).
+M0–M8 completed: skeleton, model integration, memory extraction and CRUD, resident channel, tidy merge, context compression, `search_turns` tool and pre-compression memory persistence, TUI main interface (inline mode + layout flip + command completion + IME cursor fix), session lifecycle (resume by id, list, 7-day auto-recycle). From 0.2.1 every turn records which memories entered its prompt (`turn.memories` / `task_run.memories`), so the evaluation can tell "never recalled", "recalled but unused" and "used" apart.
+
+> 0.2.1 requires `schema/0011`. An unmigrated database is refused with the missing fields listed; run `make schema` before starting.
 
 On interruption (model error, Ctrl-C), half-finished replies already on screen stored as interrupted state (`turn.interrupted`): stays in database for reference, but doesn't enter next turn's context, not treated as complete answer. Ctrl-C exits with 130, prompts to resume with `--resume`.
 

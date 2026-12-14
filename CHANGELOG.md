@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.1 - 2026-12-14
+
+这一版不改变对话与记忆的行为，只让系统能说清「这一轮注入了哪些记忆」。
+
+- **记录注入**：`schema/0011` 给 `turn` 与 `task_run` 各加一个 `memories`
+  （`array<record<memory>>`，默认 `[]`）。`core.Chat` 在第一次模型调用前发出
+  `memory.injected` 事件，transport 收到后立即写 `turn.memories`；`task_run`
+  创建时从对应 turn 复制。记录的是记忆 id，不是正文副本——正文仍以 `memory`
+  行为唯一真相，跟着编辑走。
+- **评估分三类失败**：`cmd/evalmem` 的正例不再只判「答案里有没有期望关键词」，
+  而是分 `used`（注入了且答案用上）、`recalled_unused`（注入了但答案没用）、
+  `not_recalled`（没进上下文）。三者分开统计，只有 `used` 算通过。
+  实测：正例 3/4（用上了 3、召回没用 1、没召回 0），反例 4/4。一直失败的
+  `不主动推送` 由此定位为「召回到了、模型没用上」，不是「没召回到」。
+- **不改行为**：`core.Core` 接口、召回算法（`Recall` 与 RRF 融合）、
+  `use_count` / `last_used_at` 的语义都没动，后者仍按召回瞬间累加。
+
+**升级须知**：这一版要求 `schema/0011` 已应用。未迁移的旧库会被拦下并明确列出
+缺失字段（`turn.memories`、`task_run.memories`），不会带病运行。升级后先跑
+`make schema`（或 `silphium doctor` 确认），再启动 `chat`。
+
 ## 0.2.0 - 2026-12-13
 
 - **TUI**：inline 终端界面（bubbletea v2 + lipgloss v2）并入 `silphium chat`，不再有单独的
