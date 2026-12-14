@@ -30,23 +30,42 @@ func TestCasesFileIsValid(t *testing.T) {
 	}
 }
 
-// TestJudgePositive covers the any-of keyword rule and the "no recall" warning.
+// TestJudgePositive covers the three-way rule: only an answer that both
+// recalled the expected fact and used it counts as a pass.
 func TestJudgePositive(t *testing.T) {
 	c := Case{Kind: "positive", Expect: []string{"全角", "中文标点"}}
 	a := after{answer: "我们约定用全角标点。", recalled: []string{"中文文档用全角标点"}}
+	if outcome, _ := classifyPositive(c, a); outcome != outcomeUsed {
+		t.Fatalf("outcome = %q, want used", outcome)
+	}
 	pass, _ := c.judge(a)
 	if !pass {
-		t.Fatal("expected hit")
+		t.Fatal("expected pass when recalled and used")
 	}
+	// Recalled, but the answer does not carry the fact: a different failure.
 	a2 := after{answer: "我们约定用英文标点。", recalled: []string{"中文文档用全角标点"}}
+	if outcome, _ := classifyPositive(c, a2); outcome != outcomeRecalledUnused {
+		t.Fatalf("outcome = %q, want recalled_unused", outcome)
+	}
 	pass, _ = c.judge(a2)
 	if pass {
-		t.Fatal("expected miss")
+		t.Fatal("expected miss when recalled but unused")
 	}
-	a3 := after{answer: "我们约定用全角标点。", recalled: nil}
+	// The answer guesses the keyword without the memory being in the prompt:
+	// that is not a pass, it is "not recalled". Before the split this case
+	// silently counted as a hit.
+	a3 := after{answer: "我们约定用全角标点。"}
+	if outcome, _ := classifyPositive(c, a3); outcome != outcomeNotRecalled {
+		t.Fatalf("outcome = %q, want not_recalled", outcome)
+	}
 	pass, note := c.judge(a3)
-	if !pass || !strings.Contains(note, "没有召回") {
-		t.Fatalf("expected hit with no-recall warning, got pass=%v note=%q", pass, note)
+	if pass || !strings.Contains(note, "注入的记忆里没有它") {
+		t.Fatalf("expected not_recalled miss, got pass=%v note=%q", pass, note)
+	}
+	// Nothing recalled and nothing in the answer: also not_recalled.
+	a4 := after{answer: "不知道。", recalled: []string{"另一条无关的记忆"}}
+	if outcome, _ := classifyPositive(c, a4); outcome != outcomeNotRecalled {
+		t.Fatalf("outcome = %q, want not_recalled", outcome)
 	}
 }
 

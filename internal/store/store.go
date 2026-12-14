@@ -99,7 +99,12 @@ type Turn struct {
 	// Ctrl-C, killed process). The row is kept for audit but never replayed as
 	// context: a half answer must not pass as a complete one.
 	Interrupted bool
-	CreatedAt   time.Time
+	// Memories are the memory rows that were in this turn's prompt, in the order
+	// they were rendered. Written after the core has assembled the prompt (see
+	// SetTurnMemories), and empty on the assistant turn: the injection belongs
+	// to the turn whose prompt carried it.
+	Memories  []string
+	CreatedAt time.Time
 }
 
 // Store is a thin wrapper around one SurrealDB connection.
@@ -567,6 +572,28 @@ func (s *Store) AppendTurn(ctx context.Context, sessionID, role, content string,
 	return turn, nil
 }
 
+// SetTurnMemories records which memories were in a turn's prompt. It is a
+// separate write because the set is only known once the core has assembled the
+// prompt, which is after the turn row exists.
+//
+// The task_run rows of the same turn are backfilled in the same call. A run can
+// be created while the turn is still being generated, before this write lands;
+// copying at create time alone would leave that run with an empty list, so the
+// update covers both orders.
+func (s *Store) SetTurnMemories(ctx context.Context, turnID string, memories []string) error {
+	refs := recordRefs(memories)
+	vars := map[string]any{"id": turnID, "memories": refs}
+	if _, err := list[turnRow](ctx, s.db,
+		`UPDATE type::record($id) SET memories = array::map($memories, |$m| type::record($m));`, vars); err != nil {
+		return fmt.Errorf("记录 turn 注入的记忆失败: %w", err)
+	}
+	if _, err := list[taskRunRow](ctx, s.db,
+		`UPDATE task_run SET memories = array::map($memories, |$m| type::record($m)) WHERE turn = type::record($id);`, vars); err != nil {
+		return fmt.Errorf("把注入的记忆同步到 task_run 失败: %w", err)
+	}
+	return nil
+}
+
 // touchSession marks the session as active now. It is deliberately unexported:
 // activity is a side effect of writing a turn, not an operation of its own.
 func (s *Store) touchSession(ctx context.Context, sessionID string) error {
@@ -603,6 +630,7 @@ func (s *Store) appendTurn(ctx context.Context, sessionID, role, content string,
 			role = $role,
 			content = $content,
 			interrupted = $interrupted,
+			memories = [],
 			created_at = time::now();`,
 		map[string]any{"sid": sessionID, "role": role, "content": content, "interrupted": interrupted})
 	if err != nil {
@@ -671,7 +699,7 @@ func (s *Store) turns(ctx context.Context, sessionID string, limit int, replayOn
 	}
 
 	query := fmt.Sprintf(
-		"SELECT id, session, seq, role, content, interrupted, created_at FROM turn WHERE %s ORDER BY seq %s%s;",
+		"SELECT id, session, seq, role, content, interrupted, memories, created_at FROM turn WHERE %s ORDER BY seq %s%s;",
 		where, order, limitClause)
 	rows, err := list[turnRow](ctx, s.db, query, vars)
 	if err != nil {
@@ -748,16 +776,21 @@ func (r sessionListRow) summary() SessionSummary {
 }
 
 type turnRow struct {
-	ID          *models.RecordID `json:"id,omitempty"`
-	Session     *models.RecordID `json:"session"`
-	Seq         int              `json:"seq"`
-	Role        string           `json:"role"`
-	Content     string           `json:"content"`
-	Interrupted bool             `json:"interrupted"`
-	CreatedAt   time.Time        `json:"created_at"`
+	ID          *models.RecordID   `json:"id,omitempty"`
+	Session     *models.RecordID   `json:"session"`
+	Seq         int                `json:"seq"`
+	Role        string             `json:"role"`
+	Content     string             `json:"content"`
+	Interrupted bool               `json:"interrupted"`
+	Memories    []*models.RecordID `json:"memories"`
+	CreatedAt   time.Time          `json:"created_at"`
 }
 
 func (r turnRow) turn() Turn {
+	memories := make([]string, 0, len(r.Memories))
+	for _, id := range r.Memories {
+		memories = append(memories, recordID(id))
+	}
 	return Turn{
 		ID:          recordID(r.ID),
 		SessionID:   recordID(r.Session),
@@ -765,8 +798,27 @@ func (r turnRow) turn() Turn {
 		Role:        r.Role,
 		Content:     r.Content,
 		Interrupted: r.Interrupted,
+		Memories:    memories,
 		CreatedAt:   r.CreatedAt,
 	}
+}
+
+// recordRefs normalises bare row ids the way a human types them ("abc") into
+// what type::record accepts ("memory:abc"). An id that already has a table, or
+// is empty, is passed through unchanged.
+func recordRefs(ids []string) []string {
+	refs := make([]string, 0, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if !strings.Contains(id, ":") {
+			id = "memory:" + id
+		}
+		refs = append(refs, id)
+	}
+	return refs
 }
 
 func recordID(id *models.RecordID) string {

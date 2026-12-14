@@ -11,11 +11,16 @@ import (
 // printTable writes the eight detail lines. Columns are padded by display
 // width (CJK characters count as two) so the table lines up in a terminal
 // even though the case names are Chinese.
+//
+// A positive case's 结果 column is the three-way outcome rather than a bare
+// hit/miss: "没召回" (not_recalled), "召回没用" (recalled_unused), "用上了"
+// (used). Those are the three failures the old keyword-only judge collapsed
+// into one, and only "用上了" is a pass.
 func printTable(results []result) {
 	headers := []column{
 		{"用例", 28},
 		{"类型", 6},
-		{"结果", 8},
+		{"结果", 10},
 		{"注入", 6},
 		{"候选", 6},
 		{"召回", 6},
@@ -27,26 +32,40 @@ func printTable(results []result) {
 		if r.Kind == "negative" {
 			kind = "反例"
 		}
-		verdict := "命中"
-		if !r.Pass {
-			verdict = "未命中"
-		}
-		if r.Kind == "negative" {
-			verdict = "通过"
-			if !r.Pass {
-				verdict = "未通过"
-			}
-		}
+		verdict := outcomeLabel(r)
 		row := []column{
 			{r.Name, 28},
 			{kind, 6},
-			{verdict, 8},
+			{verdict, 10},
 			{fmt.Sprintf("%d", r.Injected), 6},
 			{fmt.Sprintf("%d", r.Candidates), 6},
 			{fmt.Sprintf("%d", r.Recalled), 6},
 			{r.Note, 40},
 		}
 		printRow(row, false)
+	}
+}
+
+// outcomeLabel is the 结果 cell: the three-way outcome for a positive case, the
+// pass/fail word for a negative one.
+func outcomeLabel(r result) string {
+	switch r.Kind {
+	case "positive":
+		switch positiveOutcome(r.Outcome) {
+		case outcomeUsed:
+			return "用上了"
+		case outcomeRecalledUnused:
+			return "召回没用"
+		case outcomeNotRecalled:
+			return "没召回"
+		default:
+			return "未判定"
+		}
+	default:
+		if r.Pass {
+			return "通过"
+		}
+		return "未通过"
 	}
 }
 
@@ -140,10 +159,11 @@ func runeWidth(r rune) int {
 // printed here so the number in the doc matches the run that produced it.
 func printSummary(results []result, elapsed time.Duration, calls, chars int) error {
 	var (
-		posTotal, posPass int
-		negTotal, negPass int
-		injSum, rounds    int
-		candSum           int
+		posTotal, posPass           int
+		negTotal, negPass           int
+		notRecalled, recalledUnused int
+		injSum, rounds              int
+		candSum                     int
 	)
 	for _, r := range results {
 		switch r.Kind {
@@ -151,6 +171,12 @@ func printSummary(results []result, elapsed time.Duration, calls, chars int) err
 			posTotal++
 			if r.Pass {
 				posPass++
+			}
+			switch positiveOutcome(r.Outcome) {
+			case outcomeNotRecalled:
+				notRecalled++
+			case outcomeRecalledUnused:
+				recalledUnused++
 			}
 		case "negative":
 			negTotal++
@@ -174,13 +200,18 @@ func printSummary(results []result, elapsed time.Duration, calls, chars int) err
 	fmt.Println()
 	fmt.Printf("汇总：正例 %d/%d，反例 %d/%d，平均注入 %.0f 字符/轮，平均候选 %.1f 条/轮。\n",
 		posPass, posTotal, negPass, negTotal, avgInj, avgCand)
+	// The three-way split of the positive cases. The total is posTotal, so the
+	// misses are the sum of the first two; a gap would mean a case was never
+	// classified, which the table would show as 未判定.
+	fmt.Printf("正例分项：用上了 %d 条，召回没用 %d 条，没召回 %d 条（共 %d 条）。\n",
+		posPass, recalledUnused, notRecalled, posTotal)
 	fmt.Printf("耗时 %s，模型调用 %d 次，收发 %d 字符（约 %d tokens，按 3 字符/token 估算）。\n",
 		elapsed.Round(time.Millisecond), calls, chars, chars/3)
 
 	commit := gitCommit()
 	date := time.Now().Format("2006-01-02")
-	fmt.Fprintf(os.Stdout, "基线（%s，%s）：正例 %d/%d，反例 %d/%d，平均注入 %.0f 字符/轮，平均候选 %.1f 条/轮。\n",
-		date, commit, posPass, posTotal, negPass, negTotal, avgInj, avgCand)
+	fmt.Fprintf(os.Stdout, "基线（%s，%s）：正例 %d/%d（用上了 %d，召回没用 %d，没召回 %d），反例 %d/%d，平均注入 %.0f 字符/轮，平均候选 %.1f 条/轮。\n",
+		date, commit, posPass, posTotal, posPass, recalledUnused, notRecalled, negPass, negTotal, avgInj, avgCand)
 	if gitDirty() {
 		fmt.Fprintln(os.Stderr, "注意：工作区有未提交改动，基线 commit 是近似值。")
 	}

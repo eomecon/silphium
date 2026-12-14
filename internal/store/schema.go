@@ -34,7 +34,13 @@ var requiredIndexes = map[string][]string{
 // later migration belong here too: a SCHEMAFULL table rejects writes to an
 // undefined field, so a missing one breaks the app, not just a query.
 var requiredFields = map[string][]string{
-	"turn": {"interrupted", "purged_at"},
+	// memories is what the prompt of this turn carried. It is written by
+	// SetTurnMemories right after the core assembles the prompt, so a missing
+	// field means the injection record is silently lost.
+	"turn": {"interrupted", "purged_at", "memories"},
+	// memories is the same set for the execution a turn dispatched; a task_run
+	// created without the field would record no link back to what it used.
+	"task_run": {"memories"},
 	// session is SCHEMAFULL: without these, AppendTurn's best-effort
 	// last_active_at update fails silently and the list keeps created_at order,
 	// and an archive cannot record what the session was about.

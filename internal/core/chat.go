@@ -69,7 +69,15 @@ func (c *Chat) Run(ctx context.Context, in Input) (<-chan Event, error) {
 // assistant's call and the tool result to the same message list, so the model
 // sees its own trajectory.
 func (c *Chat) run(ctx context.Context, s *runStream, in Input) {
-	msgs := wireMessages(in, c.background(ctx, s, in))
+	bg := c.background(ctx, s, in)
+	// The snapshot is reported before the first model call: what was assembled
+	// here is what this turn sends, and a transport that records it (and a
+	// task_run that copies it) must have it even if the model then fails.
+	if !c.reportInjected(ctx, s, bg.injected()) {
+		s.abortEnd(ctx)
+		return
+	}
+	msgs := wireMessages(in, bg)
 	tools := c.toolSpecs()
 
 	rounds := 0
@@ -364,6 +372,23 @@ func (bg background) withoutPinned() background {
 	return bg
 }
 
+// injected is what actually entered the prompt, in the order it was rendered:
+// pinned first, then recall. Only adopted rows are included, for the same reason
+// the renderers skip the rest: a candidate is not sent to the model, so it must
+// not be recorded as if it were.
+func (bg background) injected() []Item {
+	var out []Item
+	for _, items := range [][]Item{bg.pinned, bg.recall} {
+		for _, item := range items {
+			if item.Status != "adopted" {
+				continue
+			}
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
 // pinnedSkippedPayload is the JSON carried by a memory.pinned_skipped event.
 // Content is shortened: the row is still in the database and /mem show has it.
 type pinnedSkippedPayload struct {
@@ -387,6 +412,33 @@ func (c *Chat) reportSkippedPinned(ctx context.Context, s *runStream, skipped []
 		})
 	}
 	s.emit(ctx, Event{Type: EventPinnedSkipped, Payload: marshal(payload)})
+}
+
+// injectedPayload is the JSON carried by a memory.injected event: the ids that
+// entered the prompt, in render order. The content stays in the database; the
+// record is a link, not a copy.
+type injectedPayload struct {
+	IDs []string `json:"ids"`
+}
+
+// reportInjected puts the injection snapshot on the stream. An empty snapshot
+// emits nothing: no event already means "nothing was injected", and a row per
+// turn saying so costs a write and reads no differently.
+func (c *Chat) reportInjected(ctx context.Context, s *runStream, injected []Item) bool {
+	if len(injected) == 0 {
+		return true
+	}
+	payload := injectedPayload{IDs: make([]string, 0, len(injected))}
+	for _, item := range injected {
+		if item.ID == "" {
+			continue
+		}
+		payload.IDs = append(payload.IDs, item.ID)
+	}
+	if len(payload.IDs) == 0 {
+		return true
+	}
+	return s.emit(ctx, Event{Type: EventMemoryInjected, Payload: marshal(payload)})
 }
 
 // recall collects the memories that belong in this prompt. Input.Memories wins
