@@ -61,6 +61,8 @@ func run(args []string) error {
 		return runSessions(args[1:])
 	case "prune":
 		return runPrune(args[1:])
+	case "update":
+		return runUpdate(args[1:])
 	case "version", "-v", "--version":
 		fmt.Println(version)
 		return nil
@@ -80,6 +82,7 @@ func usage() {
   silphium chat     交互式对话：真终端进 TUI，管道或重定向走行模式
   silphium sessions 列出会话（按最后活动倒序）
   silphium prune    释放长期没用过的会话（默认 dry-run）
+  silphium update   换二进制并迁移 schema（一条命令完成升级）
   silphium version  打印版本
 
 sessions 参数:
@@ -89,6 +92,20 @@ prune 参数:
   --older-than  最后活动早于这个时长才处理，默认 168h（7 天）；0 关闭
   --apply       真正执行：轮次正文换成占位符，会话标记归档；默认只列出
   --no-export   不导出备份（默认写 var/archive/<session-id>.jsonl.gz）
+
+update 参数:
+  默认：换二进制 → 用新二进制迁 schema → 打印 schema 状态
+  --check          只报告当前/最新版本、schema 差什么、将要做的事；不写磁盘
+  --binary         只换二进制
+  --schema         只迁 schema（用当前二进制里嵌的迁移）
+  --repo           发布源: github, gitee, gitcode（默认按出口地区探测）
+  --base-url       发布根地址，优先级高于 --repo（或 SILPHIUM_BASE_URL）
+  --version        指定版本，如 0.3.0；比当前旧时需配合 --allow-downgrade
+  --allow-downgrade 允许降到比当前旧的版本
+  --json           输出结构化结果
+
+顺序固定：先换二进制，再迁 schema。新迁移只在新二进制里，旧进程迁不了。
+--schema 不需要版本比较，从源码编译的 dev 构建照样能迁 schema。
 
 chat 参数:
   --resume   续最近一个会话
@@ -129,7 +146,7 @@ chat 内的斜杠命令:
   /compact [指令]    立刻压缩一次上下文；指令作为摘要焦点，写入摘要条目
   /history [n]       列出当前会话最近 n 轮原文（默认 10），标注哪些区间已被摘要覆盖
 
-数据库参数（doctor 与 chat 都接受）:
+数据库参数（doctor、chat、update 都接受）:
   --endpoint  SurrealDB 地址，默认 ws://127.0.0.1:8000
   --user      用户名，默认 root
   --pass      密码，默认 root
@@ -450,7 +467,10 @@ func runChat(args []string) error {
 		return err
 	}
 	if !status.Ready() {
-		return cli.ErrSchemaMissing
+		// Say what is missing and in which database: a `make schema` that wrote
+		// somewhere else is indistinguishable from one that did nothing unless
+		// the endpoint/ns/db travel with the failure.
+		return cli.NewSchemaMissingError(s.Config(), status)
 	}
 
 	memories := memory.New(s)

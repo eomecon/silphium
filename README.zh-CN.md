@@ -43,6 +43,21 @@ curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- v0.1.0
 可指向镜像（需同时给 `SILPHIUM_VERSION`），脚本只认
 `silphium_<version>_<os>_<arch>.tar.gz` 和 `checksums.txt` 两个文件名。
 
+### 升级
+
+```sh
+silphium update           # 换二进制，再用新二进制迁 schema
+silphium update --check   # 报告当前/最新版本、schema 差什么、将要做的事
+silphium update --binary  # 只换二进制
+silphium update --schema  # 只迁 schema
+```
+
+顺序是定的：先换二进制，再由旧进程 `exec` 新二进制去迁 schema。新迁移只存在于新二进制里，
+旧进程迁不了；反过来先迁，会得到一个当前程序用不了的库。`--repo` / `--base-url` 的选源逻辑
+与 `install.sh` 一致，`--version` 指定版本（比当前旧需配合 `--allow-downgrade`），`--json`
+输出一个结构化对象。校验不通过什么都不写；被替换的二进制留作 `<name>.bak-<旧版本>`。从源码
+编译的 `dev` 版本不参与版本比较，但仍可单独跑 `--schema`。
+
 ### 从源码
 
 ```sh
