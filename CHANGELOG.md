@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.3.0 - 2026-12-15
+
+这一版加了一个命令，并把「schema 不对」从一句笼统的报错变成能定位的诊断。
+
+- **`silphium update`**：一条命令完成换版本——下载 → 校验 `checksums.txt` → 替换二进制
+  （跟随符号链接，旧文件留 `.bak-<旧版本>`）→ `syscall.Exec` 新二进制迁移 schema →
+  输出状态。顺序固定：先换二进制，再迁 schema。新迁移只存在于新二进制里，旧进程迁不了；
+  反过来先迁，会得到一个当前程序用不了的库。
+  - `--check` 只报告当前/最新版本、schema 差什么、将要做的事，不写盘
+  - `--binary` / `--schema` 可单独跑；`--repo`（github / gitee / gitcode）与 `--base-url`
+    的选源逻辑同 `install.sh`；`--json` 输出单个对象，进度走 stderr
+  - 从源码编译的 `dev` 构建不参与版本比较，仍可迁 schema
+  - 失败可恢复：校验失败什么都不写；替换失败保留原文件；exec 失败提示手动跑
+    `update --schema`；迁移失败报出失败的文件与语句并打印 doctor 快照，不回滚二进制
+  - Windows 没有 `syscall.Exec`，用 build tag 返回明确错误（发布仍只覆盖 linux / darwin）
+- **schema 诊断**：`chat` 与 `doctor` 共用 `SchemaStatus.Describe`，报错同时给出缺失的
+  表 / analyzer / 索引 / 字段、实际连接的 endpoint / namespace / database、以及可直接
+  执行的修复命令。此前三种不同故障（没跑迁移、跑到了别的库、漏了某个迁移）都是一句
+  「先运行 make schema」，无法区分。
+- **一个已知的坑，写进了修复提示**：`schema/*.surql` 每份都以
+  `USE NS silphium DB main;` 开头，会压过 `surreal sql --ns/--db`，所以
+  `make schema NS=/DB=` 实际写进 `silphium/main` 而不报错。非默认库的修复提示因此
+  换成剥掉 `USE` 行、显式 `--ns/--db` 的命令。
+
+**不改行为**：`ApplySchema` 与 `SchemaStatus` 的既有行为、`install.sh`、对话与记忆的
+行为都没有变。
+
 ## 0.2.1 - 2026-12-14
 
 这一版不改变对话与记忆的行为，只让系统能说清「这一轮注入了哪些记忆」。

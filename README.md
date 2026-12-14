@@ -40,17 +40,6 @@ curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- v0.1.0
 
 Environment variables: `SILPHIUM_INSTALL_DIR`, `SILPHIUM_VERSION`, `SILPHIUM_REPO`. `SILPHIUM_BASE_URL` can point to a mirror (must also provide `SILPHIUM_VERSION`); the script only recognizes `silphium_<version>_<os>_<arch>.tar.gz` and `checksums.txt` filenames.
 
-### Upgrading
-
-```sh
-silphium update           # replace the binary, then migrate the schema with it
-silphium update --check   # report current/latest, the schema gap, and what would happen
-silphium update --binary  # binary only
-silphium update --schema  # schema only
-```
-
-The order is fixed: the binary is replaced first, then the process hands itself over (`exec`) to the new binary, which applies the migrations it carries. A new migration only exists in the new binary, so the old process cannot apply it; migrating first would leave a database the running program cannot use. `--repo` / `--base-url` pick the download source the same way `install.sh` does, `--version` pins a release (older than the current one needs `--allow-downgrade`), and `--json` prints one structured object. A checksum mismatch writes nothing; the replaced binary is kept as `<name>.bak-<old version>`. A `dev` build (from source) is not compared against releases but can still run `--schema`.
-
 ### From source
 
 ```sh
@@ -181,7 +170,7 @@ Model can call `exec_task` in chat, executed by heron as a subtask. On dispatch,
 
 M0–M8 completed: skeleton, model integration, memory extraction and CRUD, resident channel, tidy merge, context compression, `search_turns` tool and pre-compression memory persistence, TUI main interface (inline mode + layout flip + command completion + IME cursor fix), session lifecycle (resume by id, list, 7-day auto-recycle). From 0.2.1 every turn records which memories entered its prompt (`turn.memories` / `task_run.memories`), so the evaluation can tell "never recalled", "recalled but unused" and "used" apart.
 
-> 0.2.1 requires `schema/0011`. An unmigrated database is refused with the missing fields listed; run `make schema` before starting.
+> Requires `schema/0011`. An unmigrated database is refused with the missing fields and the database it looked at; from 0.3.0, `silphium update` upgrades the binary and the schema together.
 
 On interruption (model error, Ctrl-C), half-finished replies already on screen stored as interrupted state (`turn.interrupted`): stays in database for reference, but doesn't enter next turn's context, not treated as complete answer. Ctrl-C exits with 130, prompts to resume with `--resume`.
 
