@@ -450,7 +450,10 @@ func runChat(args []string) error {
 		return err
 	}
 	if !status.Ready() {
-		return cli.ErrSchemaMissing
+		// Say what is missing and in which database: a `make schema` that wrote
+		// somewhere else is indistinguishable from one that did nothing unless
+		// the endpoint/ns/db travel with the failure.
+		return cli.NewSchemaMissingError(s.Config(), status)
 	}
 
 	memories := memory.New(s)
