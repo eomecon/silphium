@@ -137,6 +137,52 @@ type after struct {
 	answer string
 }
 
+// positiveOutcome is the three-way result of a positive case. It exists because
+// "the answer lacked the keyword" used to be one failure with three causes, and
+// the causes need different fixes: recall, rendering/attention, or generation.
+type positiveOutcome string
+
+const (
+	// outcomeNotRecalled: the memory that holds the expected fact never entered
+	// the prompt. Nothing downstream could have used it; the fix is in recall.
+	outcomeNotRecalled positiveOutcome = "not_recalled"
+	// outcomeRecalledUnused: the memory was in the prompt and the answer still
+	// lacks its feature word. The model had it and did not use it; the fix is in
+	// the prompt shape or the answer, not in retrieval.
+	outcomeRecalledUnused positiveOutcome = "recalled_unused"
+	// outcomeUsed: the memory was in the prompt and the answer carries its
+	// feature word. This is the only outcome that counts as a pass.
+	outcomeUsed positiveOutcome = "used"
+)
+
+// classifyPositive decides which of the three occurred. "Relevant memory" is a
+// substring test on the injected contents against the case's expect words: the
+// words are phrases that only the expected fact uses, so a hit is unambiguous.
+// The test is deliberately rough — a false positive can only move a case from
+// not_recalled to recalled_unused, and both are visible in the table.
+func classifyPositive(c Case, a after) (positiveOutcome, string) {
+	answerHit, answerWord := containsAny(a.answer, c.Expect)
+	recalledHit, recalledWord := containsAny(strings.Join(a.recalled, "\n"), c.Expect)
+
+	switch {
+	case recalledHit && answerHit:
+		return outcomeUsed, fmt.Sprintf("召回命中「%s」，答案命中「%s」", recalledWord, answerWord)
+	case recalledHit:
+		return outcomeRecalledUnused, fmt.Sprintf("召回命中「%s」，答案没有这些词（%s）：%s",
+			recalledWord, strings.Join(c.Expect, "/"), snippet(a.answer, 80))
+	case answerHit:
+		return outcomeNotRecalled, fmt.Sprintf("答案命中「%s」，但注入的记忆里没有它（%d 条被注入，可能靠猜）",
+			answerWord, len(a.recalled))
+	default:
+		recallNote := "注入 0 条记忆"
+		if len(a.recalled) > 0 {
+			recallNote = fmt.Sprintf("注入了 %d 条记忆，但没有一条含期望词", len(a.recalled))
+		}
+		return outcomeNotRecalled, fmt.Sprintf("答案没有期望关键词（%s），%s：%s",
+			strings.Join(c.Expect, "/"), recallNote, snippet(a.answer, 80))
+	}
+}
+
 // judge decides whether the case passed and says why, so a failing baseline
 // reads as a diagnosis instead of a bare number.
 func (c Case) judge(a after) (bool, string) {
@@ -159,15 +205,8 @@ func (c Case) judge(a after) (bool, string) {
 }
 
 func judgePositive(c Case, a after) (bool, string) {
-	for _, want := range c.Expect {
-		if strings.Contains(a.answer, want) {
-			if len(a.recalled) == 0 {
-				return true, fmt.Sprintf("命中「%s」，但没有召回任何记忆，可能是闲聊猜中的", want)
-			}
-			return true, fmt.Sprintf("命中「%s」，召回 %d 条", want, len(a.recalled))
-		}
-	}
-	return false, "答案没有出现期望关键词（" + strings.Join(c.Expect, "/") + "）：" + snippet(a.answer, 80)
+	outcome, note := classifyPositive(c, a)
+	return outcome == outcomeUsed, note
 }
 
 // judgeInference checks the extraction side: the forbidden words come from what
@@ -244,24 +283,33 @@ func snippet(s string, n int) string {
 }
 
 // memoryBlock extracts the recall block from the messages of one request and
-// parses the recalled contents out of it. The block is the only system message
+// parses the injected contents out of it. The block is the only system message
 // a fresh session sends: there is no system prompt in this build.
+//
+// Both channels are parsed, because both are "in the context": a recall line is
+// "- [id]（scope/type，来源）：content" and a pinned line is "- [id] content"
+// with no provenance. Missing the pinned form would mark a case not_recalled
+// although its rule was in the prompt.
 func memoryBlock(messages []llm.Message) (block string, recalled []string) {
+	var blocks []string
 	for _, m := range messages {
 		if m.Role != "system" {
 			continue
 		}
-		block = m.Content
-		for _, line := range strings.Split(block, "\n") {
+		blocks = append(blocks, m.Content)
+		for _, line := range strings.Split(m.Content, "\n") {
 			line = strings.TrimSpace(line)
 			if !strings.HasPrefix(line, "- [") {
 				continue
 			}
-			// "- [id]（scope/type，来源）：content"
 			if idx := strings.Index(line, "）："); idx >= 0 {
 				recalled = append(recalled, line[idx+len("）："):])
+				continue
+			}
+			if idx := strings.Index(line, "] "); idx >= 0 {
+				recalled = append(recalled, line[idx+len("] "):])
 			}
 		}
 	}
-	return block, recalled
+	return strings.Join(blocks, "\n\n"), recalled
 }

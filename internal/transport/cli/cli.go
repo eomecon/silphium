@@ -55,6 +55,10 @@ type Store interface {
 	// turns, not the newest N, because they are what a rolling summary absorbs.
 	ReplayTurns(ctx context.Context, sessionID string) ([]store.Turn, error)
 	AppendTurn(ctx context.Context, sessionID, role, content string, interrupted bool) (store.Turn, error)
+	// SetTurnMemories records the memories that were in this turn's prompt, on
+	// the turn and on any task_run it dispatched. The set is only known after
+	// the core assembled the prompt, hence a separate write.
+	SetTurnMemories(ctx context.Context, turnID string, memories []string) error
 	// SessionByRef resolves what a human types (id, "session:id", or a unique
 	// prefix) to one session.
 	SessionByRef(ctx context.Context, ref string) (store.Session, error)
@@ -529,7 +533,16 @@ func (a *App) turn(ctx context.Context, sessionID, text string) error {
 	}
 
 	var reply strings.Builder
-	summary := a.collect(ctx, events, &reply)
+	summary := a.collect(ctx, events, &reply, func(ids []string) {
+		// Written as soon as the stream reports it, which is before the first
+		// model call: a task_run created during the run copies its turn's
+		// memories, so the row has to be filled first. Detached from ctx because
+		// this write exists precisely when the run may be cancelled; a failed
+		// write is a warning, not a failed turn.
+		if err := a.Store.SetTurnMemories(context.WithoutCancel(ctx), userTurn.ID, ids); err != nil {
+			fmt.Fprintf(a.Out, "警告: 本轮注入的记忆没记录下来（%v），不影响对话。\n", err)
+		}
+	})
 	fmt.Fprintln(a.Out)
 
 	// Persist on a context that outlives Ctrl-C: this write exists precisely
@@ -591,7 +604,7 @@ func (s runSummary) err() error {
 // arrives. Only an explicit run.end(done) counts as a complete run: a channel
 // that closes early is a failure, not a short but valid answer, so a half reply
 // can never be mistaken for a whole one.
-func (a *App) collect(ctx context.Context, events <-chan core.Event, reply *strings.Builder) runSummary {
+func (a *App) collect(ctx context.Context, events <-chan core.Event, reply *strings.Builder, onInjected func([]string)) runSummary {
 	var (
 		sawEnd   bool
 		endState core.RunState
@@ -610,6 +623,20 @@ func (a *App) collect(ctx context.Context, events <-chan core.Event, reply *stri
 			case core.EventTextDelta:
 				reply.WriteString(ev.Text)
 				fmt.Fprint(a.Out, ev.Text)
+			case core.EventMemoryInjected:
+				// Which memories were in the prompt is what the turn row and the
+				// evaluation read, so it is recorded; it is not printed — that
+				// would be noise on every turn. onInjected is called at once so
+				// the write lands before a task_run of this turn can copy it.
+				var payload struct {
+					IDs []string `json:"ids"`
+				}
+				if json.Unmarshal(ev.Payload, &payload) != nil || len(payload.IDs) == 0 {
+					break
+				}
+				if onInjected != nil {
+					onInjected(payload.IDs)
+				}
 			case core.EventToolCall:
 				// Tools other than exec_task (recall_memory today) are otherwise
 				// invisible: the model reads their result and answers, so the
