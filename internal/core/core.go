@@ -146,8 +146,14 @@ const (
 	// without a word is the failure the budget rule exists to prevent, so the
 	// transport prints them and the event keeps them in the stream.
 	EventPinnedSkipped EventType = "memory.pinned_skipped"
-	EventRunEnd        EventType = "run.end"
-	EventError         EventType = "error"
+	// EventMemoryInjected reports which memory rows entered this run's prompt,
+	// once, before the first model call. It is what lets a transport record the
+	// injection on the turn it stores, and what lets an evaluator tell "never
+	// recalled" apart from "recalled but unused". A run that injected nothing
+	// emits no event: the absent event and an empty list mean the same.
+	EventMemoryInjected EventType = "memory.injected"
+	EventRunEnd         EventType = "run.end"
+	EventError          EventType = "error"
 )
 
 // RunState is where a run stands. awaiting_approval arrives with tools.

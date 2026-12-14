@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -196,6 +197,75 @@ func (s *fakeStore) AppendTurn(ctx context.Context, sessionID, role, content str
 	}
 	s.turns = append(s.turns, turn)
 	return turn, nil
+}
+
+// SetTurnMemories records the injection on a stored turn. The turn keeps the
+// ids in the same order the core reported them.
+func (s *fakeStore) SetTurnMemories(ctx context.Context, turnID string, memories []string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.turns {
+		if s.turns[i].ID == turnID {
+			s.turns[i].Memories = append([]string(nil), memories...)
+			return nil
+		}
+	}
+	return fmt.Errorf("没有 turn %q", turnID)
+}
+
+// TestTurnRecordsInjectedMemories: the ids the core reports as entering the
+// prompt are recorded on the user turn, in order, so the row can answer "what
+// did this turn send" and a task_run of the same turn can copy it.
+func TestTurnRecordsInjectedMemories(t *testing.T) {
+	app, st, _, session := newTestApp(t)
+	app.Core = &scriptCore{script: func(ctx context.Context, out chan<- core.Event) {
+		emit(ctx, out, core.Event{Type: core.EventMemoryInjected,
+			Payload: json.RawMessage(`{"ids":["memory:a","memory:b"]}`)})
+		emit(ctx, out, core.Event{Type: core.EventTextDelta, Text: "答复"})
+		emit(ctx, out, core.Event{Type: core.EventRunEnd, State: core.RunDone})
+	}}
+
+	if err := app.turn(context.Background(), session.ID, "问题"); err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+
+	turns, err := st.Turns(context.Background(), session.ID)
+	if err != nil {
+		t.Fatalf("Turns: %v", err)
+	}
+	if len(turns) != 2 {
+		t.Fatalf("stored %d turns, want 2: %+v", len(turns), turns)
+	}
+	// The record belongs to the turn whose prompt carried the memories, which
+	// is the user turn.
+	got := turns[0].Memories
+	if len(got) != 2 || got[0] != "memory:a" || got[1] != "memory:b" {
+		t.Fatalf("user turn memories = %v, want [memory:a memory:b]", got)
+	}
+	if len(turns[1].Memories) != 0 {
+		t.Fatalf("assistant turn carries memories: %v", turns[1].Memories)
+	}
+}
+
+// TestTurnWithoutInjectionRecordsNothing: a turn with no memory in its prompt
+// writes no ids; the field stays empty rather than being touched needlessly.
+func TestTurnWithoutInjectionRecordsNothing(t *testing.T) {
+	app, st, _, session := newTestApp(t)
+	app.Core = &scriptCore{script: func(ctx context.Context, out chan<- core.Event) {
+		emit(ctx, out, core.Event{Type: core.EventTextDelta, Text: "答复"})
+		emit(ctx, out, core.Event{Type: core.EventRunEnd, State: core.RunDone})
+	}}
+
+	if err := app.turn(context.Background(), session.ID, "问题"); err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	turns, _ := st.Turns(context.Background(), session.ID)
+	if len(turns) != 2 || len(turns[0].Memories) != 0 {
+		t.Fatalf("turns = %+v, want no memories recorded", turns)
+	}
 }
 
 // scriptCore runs one scripted event stream and records the Input it was given.

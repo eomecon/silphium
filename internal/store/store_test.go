@@ -90,6 +90,10 @@ func TestSchemaDefinesWhatPlanRequires(t *testing.T) {
 		// could not widen it on an existing database, 0004 does.
 		"DEFINE FIELD OVERWRITE type ON run_event",
 		"DEFINE FIELD IF NOT EXISTS interrupted ON turn TYPE bool",
+		// 0011: the injection record on the turn and on the task_run of the
+		// same turn. Missing here would mean the record was never wired.
+		"DEFINE FIELD IF NOT EXISTS memories ON turn TYPE array<record<memory>>",
+		"DEFINE FIELD IF NOT EXISTS memories ON task_run TYPE array<record<memory>>",
 	}
 	for _, want := range required {
 		if !strings.Contains(all, want) {

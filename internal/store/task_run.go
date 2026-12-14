@@ -22,8 +22,12 @@ type TaskRun struct {
 	Steps       int
 	Cost        float64
 	Env         string
-	StartedAt   time.Time
-	FinishedAt  *time.Time
+	// Memories are the memory rows that were in the prompt of the turn this run
+	// was dispatched from. It is copied from the turn at creation, so a run can
+	// answer "what did the model know when it decided to run this".
+	Memories   []string
+	StartedAt  time.Time
+	FinishedAt *time.Time
 }
 
 // RunEvent is one observation of a run. The run field points at a task_run id
@@ -38,6 +42,11 @@ type RunEvent struct {
 }
 
 // CreateTaskRun inserts a new task_run row with status=running and returns it.
+//
+// memories are copied in one statement from the turn that dispatched the run
+// (the runner's SetContext turn), never passed by the caller: the run inherits
+// the prompt of the turn that decided to start it, and a second copy in Go would
+// just be a place for the two to drift apart.
 func (s *Store) CreateTaskRun(ctx context.Context, sessionID, turnID, instruction, workdir string) (TaskRun, error) {
 	rows, err := list[taskRunRow](ctx, s.db, `
 		CREATE task_run SET
@@ -48,6 +57,7 @@ func (s *Store) CreateTaskRun(ctx context.Context, sessionID, turnID, instructio
 			status = 'running',
 			steps = 0,
 			cost = 0.0,
+			memories = (SELECT VALUE memories FROM turn WHERE id = type::record($tid))[0] ?? [],
 			started_at = time::now();`,
 		map[string]any{
 			"sid":         sessionID,
@@ -193,20 +203,25 @@ func (s *Store) RunEvents(ctx context.Context, runID string) ([]RunEvent, error)
 // row types
 
 type taskRunRow struct {
-	ID          *models.RecordID `json:"id,omitempty"`
-	Session     *models.RecordID `json:"session"`
-	Turn        *models.RecordID `json:"turn"`
-	Instruction string           `json:"instruction"`
-	Workdir     string           `json:"workdir"`
-	Status      string           `json:"status"`
-	Steps       int              `json:"steps"`
-	Cost        float64          `json:"cost"`
-	Env         string           `json:"env"`
-	StartedAt   time.Time        `json:"started_at"`
-	FinishedAt  *time.Time       `json:"finished_at"`
+	ID          *models.RecordID   `json:"id,omitempty"`
+	Session     *models.RecordID   `json:"session"`
+	Turn        *models.RecordID   `json:"turn"`
+	Instruction string             `json:"instruction"`
+	Workdir     string             `json:"workdir"`
+	Status      string             `json:"status"`
+	Steps       int                `json:"steps"`
+	Cost        float64            `json:"cost"`
+	Env         string             `json:"env"`
+	Memories    []*models.RecordID `json:"memories"`
+	StartedAt   time.Time          `json:"started_at"`
+	FinishedAt  *time.Time         `json:"finished_at"`
 }
 
 func (r taskRunRow) taskRun() TaskRun {
+	memories := make([]string, 0, len(r.Memories))
+	for _, id := range r.Memories {
+		memories = append(memories, recordID(id))
+	}
 	return TaskRun{
 		ID:          recordID(r.ID),
 		SessionID:   recordID(r.Session),
@@ -217,6 +232,7 @@ func (r taskRunRow) taskRun() TaskRun {
 		Steps:       r.Steps,
 		Cost:        r.Cost,
 		Env:         r.Env,
+		Memories:    memories,
 		StartedAt:   r.StartedAt,
 		FinishedAt:  r.FinishedAt,
 	}
