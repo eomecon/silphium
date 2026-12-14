@@ -70,9 +70,9 @@ make build
 ./bin/silphium chat --resume
 ```
 
-`chat` 按环境自动选界面：stdin 与 stdout 都是真终端时进 TUI——inline 模式，完成的一轮写进
-终端 scrollback（可滚动、可复制、可搜索），只有状态行、流式尾巴和输入框重绘；Enter 发送，
-Ctrl+J 换行，Ctrl+C 中断当前一轮（连按两次退出）。任一侧不是终端（管道、重定向、CI）走行
+`chat` 按环境自动选界面：stdin 与 stdout 都是真终端时进 TUI——inline 模式，按 Enter 时你发的那行
+立刻写进终端 scrollback，回答在这轮结束时跟上（可滚动、可复制、可搜索），只有状态行、流式尾巴和
+输入框重绘；Enter 发送，Ctrl+J 换行，Ctrl+C 中断当前一轮（连按两次退出）。任一侧不是终端（管道、重定向、CI）走行
 模式，一行一答；`--plain` 在真终端下也强制行模式。
 
 ```sh
