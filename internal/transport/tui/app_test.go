@@ -179,33 +179,56 @@ func (h *harness) submit(text string) tea.Cmd {
 
 // run executes the turn command and feeds every message back through Update,
 // counting the stream frames the model actually received.
+//
+// A turn is a tea.Batch (the spinner tick plus the run itself), so the command
+// is flattened the way the program's own batch handling does: every command in
+// it runs concurrently and its message comes back through the queue.
 func (h *harness) run(cmd tea.Cmd) {
 	h.t.Helper()
-	done := make(chan tea.Msg, 1)
-	go func() { done <- cmd() }()
+	h.start(cmd)
 
 	for {
 		select {
 		case msg := <-h.queue:
-			h.dispatch(msg)
-		case msg := <-done:
-			// Everything the run wrote was flushed before this message, so a
-			// non-blocking drain completes the picture.
-			for {
-				select {
-				case queued := <-h.queue:
-					h.dispatch(queued)
-					continue
-				default:
+			if _, ok := msg.(runFinishedMsg); ok {
+				// Everything the run wrote was flushed before this message, so
+				// a non-blocking drain completes the picture.
+				for {
+					select {
+					case queued := <-h.queue:
+						h.dispatch(queued)
+						continue
+					default:
+					}
+					break
 				}
-				break
+				h.dispatch(msg)
+				return
 			}
 			h.dispatch(msg)
-			return
 		case <-time.After(10 * time.Second):
 			h.t.Fatal("这一轮没有在 10 秒内结束")
 		}
 	}
+}
+
+// start runs one command in the background, flattening a batch into its parts.
+func (h *harness) start(cmd tea.Cmd) {
+	h.t.Helper()
+	go func() {
+		msg := cmd()
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, part := range batch {
+				if part != nil {
+					h.start(part)
+				}
+			}
+			return
+		}
+		if msg != nil {
+			h.queue <- msg
+		}
+	}()
 }
 
 func (h *harness) dispatch(msg tea.Msg) {
@@ -351,9 +374,7 @@ func TestInterruptCancelsRunNotProgram(t *testing.T) {
 	app := &cli.App{Store: st, Core: echo}
 	h := newHarness(t, app, nil)
 
-	cmd := h.submit(strings.Repeat("字", 400))
-	done := make(chan tea.Msg, 1)
-	go func() { done <- cmd() }()
+	h.start(h.submit(strings.Repeat("字", 400)))
 
 	// Wait until the run has actually started producing text.
 	deadline := time.After(2 * time.Second)
@@ -370,9 +391,19 @@ func TestInterruptCancelsRunNotProgram(t *testing.T) {
 		t.Fatal("运行中按 Ctrl+C 返回了命令，程序可能退出")
 	}
 
+	settled := make(chan struct{})
+	go func() {
+		for {
+			msg := <-h.queue
+			h.dispatch(msg)
+			if _, ok := msg.(runFinishedMsg); ok {
+				close(settled)
+				return
+			}
+		}
+	}()
 	select {
-	case msg := <-done:
-		h.dispatch(msg)
+	case <-settled:
 	case <-time.After(3 * time.Second):
 		t.Fatal("Ctrl+C 之后这一轮没有结束")
 	}

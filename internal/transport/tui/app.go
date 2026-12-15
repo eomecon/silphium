@@ -68,6 +68,13 @@ type Model struct {
 
 	// status is what the live status row shows.
 	status status
+	// spinFrame is the index into taichiFrames. It only advances while a spin
+	// tick is in flight, so it stays where it was across an idle stretch.
+	spinFrame int
+	// spinning is true while a tick chain is in flight. It is what keeps a
+	// second chain from starting (two chains interleave and double the frame
+	// rate) and what tells Update whether to reschedule after a spinMsg.
+	spinning bool
 
 	// running is true from the moment a turn is submitted until it settles.
 	running bool
@@ -158,9 +165,21 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.resize(msg.Width)
 		return m, nil
 
+	case spinMsg:
+		// The chain lives here: every frame either schedules the next one or
+		// stops. Stopping on idle is the whole point — an unconditional
+		// reschedule would keep the process waking up for a row that is not
+		// moving.
+		m.spinning = false
+		if !m.status.spinning() {
+			return m, nil
+		}
+		m.spinFrame = (m.spinFrame + 1) % len(taichiFrames)
+		m.spinning = true
+		return m, tickSpin()
+
 	case streamFlushMsg:
-		m.appendStream(msg.text)
-		return m, nil
+		return m, m.appendStream(msg.text)
 
 	case printFlushMsg:
 		m.cmdText.WriteString(msg.text)
@@ -182,7 +201,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Queue and redraw only. Waiting for the answer here would block the
 		// very goroutine that has to deliver it.
 		m.pushApproval(msg)
-		return m, nil
+		return m, m.startSpin()
 
 	case tea.KeyPressMsg:
 		// A pending dispatch owns the keys: y, n, or a typed reason then Enter.
@@ -283,22 +302,40 @@ func (m *Model) SetHeader(model string, budget int) {
 	m.model, m.budget = model, budget
 }
 
+// startSpin begins the frame chain unless one is already running or the row is
+// idle. Every transition into an animating state goes through it, which is what
+// makes the spinner start on the first frame of work instead of on the first
+// frame after it.
+func (m *Model) startSpin() tea.Cmd {
+	if m.spinning || !m.status.spinning() {
+		return nil
+	}
+	m.spinning = true
+	return tickSpin()
+}
+
+// setStatus moves the row and starts the spin when the new state animates.
+func (m *Model) setStatus(s status) tea.Cmd {
+	m.status = s
+	return m.startSpin()
+}
+
 // appendStream records one flushed chunk and moves the status word with it.
-func (m *Model) appendStream(text string) {
+func (m *Model) appendStream(text string) tea.Cmd {
 	if text == "" {
-		return
+		return nil
 	}
 	m.runText.WriteString(text)
 	if m.status == statusApproval {
-		return // a pending confirmation outranks what the run is doing
+		return nil // a pending confirmation outranks what the run is doing
 	}
 	if isToolLine(text) {
-		m.status = statusTool
-		return
+		return m.setStatus(statusTool)
 	}
 	if hasVisibleText(text) {
-		m.status = statusThinking
+		return m.setStatus(statusThinking)
 	}
+	return nil
 }
 
 // submit sends the input box: a slash command, /exit, or a turn.
@@ -346,14 +383,14 @@ func (m *Model) runTurn(text string) tea.Cmd {
 	if w != nil {
 		w.Scrollback(false)
 	}
-	return func() tea.Msg {
+	return tea.Batch(m.startSpin(), func() tea.Msg {
 		err := app.Turn(ctx, session, text)
 		if w != nil {
 			w.Flush()
 		}
 		cancel()
 		return runFinishedMsg{err: err}
-	}
+	})
 }
 
 // settle commits a finished turn's answer to scrollback, once. The user line is
@@ -388,13 +425,13 @@ func (m *Model) runCommand(line string) tea.Cmd {
 	if w != nil {
 		w.Scrollback(true)
 	}
-	return func() tea.Msg {
+	return tea.Batch(m.startSpin(), func() tea.Msg {
 		app.Command(context.Background(), line)
 		if w != nil {
 			w.Flush()
 		}
 		return commandFinishedMsg{}
-	}
+	})
 }
 
 // printWholeLines prints the complete lines buffered from command output and
