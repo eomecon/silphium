@@ -1,0 +1,9 @@
+# 把历史上用错邮箱提交的作者归到 eomecon 账号下。
+#
+# 这些邮箱是早年全局 git 配置留下的（huyi@enjoypartytime.com 曾是全局默认值）。
+# 这个文件只影响 git log / blame / shortlog 的显示，不改历史、不改提交哈希，
+# 也不改变 GitHub 网页上的提交归属——那需要改写历史。
+eomecon <eomecono@gmail.com> <huyi@enjoypartytime.com>
+eomecon <eomecono@gmail.com> <huyi@juwang.cn>
+eomecon <eomecono@gmail.com> <hyhoofor@gmail.com>
+eomecon <eomecono@gmail.com> hoofor <hoofor@hoofordeMacBook-Pro.local>
