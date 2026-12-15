@@ -121,7 +121,12 @@ def status_row(pane):
 
 
 def block_count(pane):
-    """Finished turns in the scrollback: one "你> " line each, placeholder excluded."""
+    """Turns in the scrollback: one "你> " line each, placeholder excluded.
+
+    The user line is printed the moment Enter is pressed (the answer follows
+    when the turn settles), so one row per submitted turn still holds, and a
+    prompt refused mid-run is not echoed at all.
+    """
     return sum(1 for line in pane.splitlines()
                if line.startswith("你> ") and "输入内容，Enter 发送" not in line)
 
