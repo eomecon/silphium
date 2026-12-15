@@ -1,0 +1,51 @@
+name: ci
+
+# Gates that used to run only after a merge.
+#
+# The mirror workflow's "Publish README" step starts with
+# `python3 scripts/readme.py --check`, so a hand-edited README.md (or a src/ change
+# without regenerating) fails there — on main, after the commit has landed, and
+# only then does anyone see Gitee/GitCode stuck on the previous revision. Three
+# merges in a row failed exactly this way on 2026-12-15.
+#
+# This workflow runs the same checks on the pull request, where a failure blocks
+# the merge instead of breaking the mirrors afterwards.
+#
+# What it deliberately does not do: publish, push, or touch any mirror. Those
+# need secrets a fork's PR must never see, and they belong on main.
+
+on:
+  pull_request:
+    branches: ["main"]
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      # The generated READMEs must match docs/readme/src/. Running the generator
+      # is not enough: --check also rejects a host edition that names a competing
+      # host, which the generator alone never writes.
+      - name: READMEs match their source
+        run: python3 scripts/readme.py --check
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      # Same two commands the release workflow runs before it builds anything.
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test ./... -count=1
