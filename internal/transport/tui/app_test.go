@@ -14,7 +14,12 @@ import (
 	"github.com/eomecon/silphium/internal/transport/cli"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
+
+// stripANSI removes the styling a printed line carries, so a test can look for
+// its text rather than the exact escape codes the terminal does not display.
+func stripANSI(s string) string { return ansi.Strip(s) }
 
 // fakeStore is the in-memory slice of cli.Store a turn needs. No database, no
 // network: the point of the offline test is the transport, not the store.
@@ -46,7 +51,7 @@ func (s *fakeStore) SessionByRef(context.Context, string) (store.Session, error)
 }
 
 func (s *fakeStore) SetSessionTitle(context.Context, string, string) error { return nil }
-func (s *fakeStore) DeleteSession(context.Context, string) error          { return nil }
+func (s *fakeStore) DeleteSession(context.Context, string) error           { return nil }
 
 func (s *fakeStore) Sessions(_ context.Context, limit int) ([]store.SessionSummary, error) {
 	s.mu.Lock()
@@ -212,8 +217,8 @@ func (h *harness) dispatch(msg tea.Msg) {
 
 // TestTurnPrintsOnceAndThrottles is the streaming contract: 2000 deltas become
 // at most one frame per flush window (measured, not a fixed count), the text
-// arrives complete, and the whole turn reaches the
-// scrollback in exactly one print.
+// arrives complete, and the turn reaches the scrollback as exactly two prints:
+// the user line at submit, the answer at settle.
 func TestTurnPrintsOnceAndThrottles(t *testing.T) {
 	st := &fakeStore{}
 	echo := core.NewEcho()
@@ -239,16 +244,100 @@ func TestTurnPrintsOnceAndThrottles(t *testing.T) {
 	if h.model.runText.Len() != 0 {
 		t.Fatalf("轮结束之后流式缓冲区没有清空，还剩 %d 字节", h.model.runText.Len())
 	}
+	if len(h.printed) != 2 {
+		t.Fatalf("Println 调用了 %d 次，期望 2 次（提交时的用户行 + 结算时的回答）", len(h.printed))
+	}
+	if !strings.Contains(stripANSI(h.printed[0]), "你> ") || !strings.Contains(h.printed[0], answer) {
+		t.Fatalf("第一次打印不是提交的用户行: %q", h.printed[0])
+	}
+	if strings.Contains(stripANSI(h.printed[1]), "你> ") {
+		t.Fatalf("回答块重复了用户行: %q", h.printed[1])
+	}
+	if h.printed[1] != answer {
+		t.Fatal("整轮内容不完整：打印出来的回答块里找不到 2000 字回答原文")
+	}
+}
+
+// TestSubmitEchoesTheLineImmediately is the regression this fixed: pressing
+// Enter must put the line into scrollback at once, while the answer is still
+// being produced — not only when the turn settles. Otherwise a slow or stuck
+// model leaves the user looking at an empty answer area with no sign of what
+// they sent.
+func TestSubmitEchoesTheLineImmediately(t *testing.T) {
+	st := &fakeStore{}
+	echo := core.NewEcho()
+	echo.ChunkRunes = 1
+	echo.Delay = time.Millisecond
+	app := &cli.App{Store: st, Core: echo}
+	h := newHarness(t, app, nil)
+
+	const text = "这一行要立刻出现在 scrollback"
+	cmd := h.submit(text)
+
+	// The governing rule: one message before the turn starts.
 	if len(h.printed) != 1 {
-		t.Fatalf("run.end 之后 Println 调用了 %d 次，期望 1 次", len(h.printed))
+		t.Fatalf("提交后打印了 %d 次，期望 1 次（用户行）", len(h.printed))
 	}
-	block := h.printed[0]
-	if n := strings.Count(block, "你> "); n != 1 {
-		t.Fatalf("用户行出现了 %d 次，期望 1 次", n)
+	if !strings.Contains(stripANSI(h.printed[0]), "你> ") || !strings.Contains(h.printed[0], text) {
+		t.Fatalf("提交后打印的不是这一行: %q", h.printed[0])
 	}
-	if !strings.Contains(block, answer) {
-		t.Fatal("整轮内容不完整：打印出来的块里找不到 2000 字回答原文")
+	if h.model.running != true {
+		t.Fatal("提交后模型没有处于运行中状态")
 	}
+	// The box is empty: the line went to scrollback, not stuck in the input.
+	if h.model.input.Value() != "" {
+		t.Fatalf("提交后输入框仍有 %q", h.model.input.Value())
+	}
+
+	h.run(cmd)
+	if len(h.printed) != 2 {
+		t.Fatalf("结算后打印了 %d 次，期望 2 次", len(h.printed))
+	}
+	if strings.Contains(stripANSI(h.printed[1]), "你> ") {
+		t.Fatalf("回答块重复了用户行: %q", h.printed[1])
+	}
+}
+
+// TestCommandEchoesTheLine: a slash command is echoed too, so /mem output is
+// never a wall of text with no question above it.
+func TestCommandEchoesTheLine(t *testing.T) {
+	st := &fakeStore{}
+	app := &cli.App{Store: st, Core: core.NewEcho(), Memories: &stubMemories{}}
+	h := newHarness(t, app, nil)
+
+	cmd := h.submit("/mem")
+	if len(h.printed) != 1 || !strings.Contains(stripANSI(h.printed[0]), "你> /mem") {
+		t.Fatalf("提交 /mem 后没有先打印命令行: %v", h.printed)
+	}
+	if cmd == nil {
+		t.Fatal("提交 /mem 没有产生命令")
+	}
+}
+
+// stubMemories satisfies cli.Memories for the command path; the test only
+// cares that the line was echoed before the command ran.
+type stubMemories struct{}
+
+func (stubMemories) Candidates(context.Context, int) ([]core.Item, error) { return nil, nil }
+func (stubMemories) Adopted(context.Context, int) ([]core.Item, error)    { return nil, nil }
+func (stubMemories) Recall(context.Context, core.Query) ([]core.Item, error) {
+	return nil, nil
+}
+func (stubMemories) Propose(context.Context, core.Candidate) (string, error) { return "", nil }
+func (stubMemories) Adopt(context.Context, string) error                     { return nil }
+func (stubMemories) Drop(context.Context, string) error                      { return nil }
+func (stubMemories) Get(context.Context, string) (core.Item, error)          { return core.Item{}, nil }
+func (stubMemories) Edit(context.Context, string, string) (string, error)    { return "", nil }
+func (stubMemories) Merge(context.Context, []string, string) (string, error) { return "", nil }
+func (stubMemories) Forget(context.Context, string) error                    { return nil }
+func (stubMemories) Restore(context.Context, string) error                   { return nil }
+func (stubMemories) Pin(context.Context, string) error                       { return nil }
+func (stubMemories) Unpin(context.Context, string) error                     { return nil }
+func (stubMemories) Tidy(context.Context, []string, string, string, string) (string, error) {
+	return "", nil
+}
+func (stubMemories) StaleSuggest(context.Context, time.Duration) ([]core.Item, error) {
+	return nil, nil
 }
 
 // TestInterruptCancelsRunNotProgram covers Ctrl+C semantics: during a run it
@@ -340,11 +429,11 @@ func TestTurnErrorIsReportedNotLost(t *testing.T) {
 	cmd := h.submit("你好")
 	h.run(cmd)
 
-	if len(h.printed) != 1 {
-		t.Fatalf("打印了 %d 次，期望 1 次", len(h.printed))
+	if len(h.printed) != 2 {
+		t.Fatalf("打印了 %d 次，期望 2 次（用户行 + 带错误的回答块）", len(h.printed))
 	}
-	if !strings.Contains(h.printed[0], "出错:") || !strings.Contains(h.printed[0], "磁盘满了") {
-		t.Fatalf("错误没有出现在历史块里: %q", h.printed[0])
+	if !strings.Contains(h.printed[1], "出错:") || !strings.Contains(h.printed[1], "磁盘满了") {
+		t.Fatalf("错误没有出现在回答块里: %q", h.printed[1])
 	}
 }
 
