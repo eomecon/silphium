@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -33,7 +34,7 @@ func TestViewCursorFollowsTheCaret(t *testing.T) {
 			t.Fatalf("输入 %q 后光标 Y=%d，期望 %d（输入框在顶部，偏移为 0）", typed, v.Cursor.Y, want)
 		}
 		// Display width, not len: two Chinese characters are four columns.
-		want := ansi.StringWidth(m.input.Prompt) + ansi.StringWidth(typed)
+		want := inputPromptWidth + ansi.StringWidth(typed)
 		if v.Cursor.X != want {
 			t.Fatalf("输入 %q 后光标 X=%d，期望 %d（prompt 宽度 + 已输入显示宽度）", typed, v.Cursor.X, want)
 		}
@@ -101,5 +102,59 @@ func TestLayoutInputOnTop(t *testing.T) {
 	// The second line must be the status row (contains the model name).
 	if !strings.Contains(lines[1], "test-model") {
 		t.Fatalf("第二行 %q 不包含状态行模型名 'test-model'", lines[1])
+	}
+}
+
+// TestMultilinePromptOnlyOnTheFirstLine: a Ctrl+J continuation is the same
+// message, so it may not be labelled a second time. The textarea's static
+// Prompt draws on every line, which turned three typed lines into three
+// "你> " rows and made one message look like three. The continuation keeps a
+// blank of the label's display width instead of an empty string: without the
+// padding the words on the continuation start four columns left of the first
+// line, so they do not line up in one column.
+func TestMultilinePromptOnlyOnTheFirstLine(t *testing.T) {
+	m := New(Options{})
+	m.Init()
+
+	if want := 4; inputPromptWidth != want {
+		t.Fatalf("inputPromptWidth=%d，期望 %d（两个汉字 + 一个空格）", inputPromptWidth, want)
+	}
+
+	// Type three lines the way the user does: Ctrl+J between them.
+	typed := []string{"第一行内容", "第二行内容", "第三行"}
+	for i, line := range typed {
+		if i > 0 {
+			m.Update(tea.KeyPressMsg{Code: 'j', Mod: tea.ModCtrl})
+		}
+		m.input.InsertString(line)
+	}
+	if got := m.input.Value(); got != strings.Join(typed, "\n") {
+		t.Fatalf("输入框内容 %q，期望三行用换行分隔", got)
+	}
+
+	lines := strings.Split(ansi.Strip(m.input.View()), "\n")
+	if len(lines) < len(typed) {
+		t.Fatalf("输入框只渲染了 %d 行，期望至少 %d 行", len(lines), len(typed))
+	}
+	for i, line := range lines[:len(typed)] {
+		prefix := ansi.Cut(line, 0, inputPromptWidth)
+		body := ansi.Cut(line, inputPromptWidth, inputPromptWidth+ansi.StringWidth(typed[i]))
+		if i == 0 {
+			if prefix != inputPrompt {
+				t.Fatalf("第 1 行前缀 %q，期望 %q", prefix, inputPrompt)
+			}
+		} else if strings.TrimSpace(prefix) != "" || ansi.StringWidth(prefix) != inputPromptWidth {
+			t.Fatalf("第 %d 行前缀 %q：续行只能是与提示符等宽的空白（%d 列）", i+1, prefix, inputPromptWidth)
+		}
+		if body != typed[i] {
+			t.Fatalf("第 %d 行正文 %q，期望 %q（文字左边缘应与第一行对齐）", i+1, body, typed[i])
+		}
+	}
+
+	// The cursor rides after the prompt on the line it is on. Move it into the
+	// second line and it must still sit at the text, not at the box edge.
+	m.input.CursorDown()
+	if cur := m.View().Cursor; cur == nil {
+		t.Fatal("多行输入时 View().Cursor 为 nil，IME 候选框会失去锚点")
 	}
 }
