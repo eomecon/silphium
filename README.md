@@ -67,7 +67,7 @@ In `chat`, press Enter to send, `/exit` to quit. Resume the last session next ti
 ./bin/silphium chat --resume
 ```
 
-`chat` auto-selects interface by environment: when both stdin and stdout are real terminals, enters TUI—inline mode, the line you send is written to terminal scrollback immediately and the answer follows when the turn completes (scrollable, copyable, searchable), only status line, streaming tail, and input box redraw; Enter sends, Ctrl+J for newline, Ctrl+C interrupts current turn (press twice to exit). When either side is not a terminal (pipe, redirect, CI), uses line mode, one line per answer; `--plain` forces line mode even on real terminals.
+`chat` auto-selects interface by environment: when both stdin and stdout are real terminals, enters TUI—inline mode. The line you send is printed to terminal scrollback the moment you press Enter, and the answer follows when the turn settles (scrollable, copyable, searchable); only the status line, streaming tail, and input box redraw. Enter sends, Ctrl+J inserts a newline (continuation lines align with the first), Ctrl+C interrupts the current turn (press twice to exit). When either side is not a terminal (pipe, redirect, CI), uses line mode, one line per answer; `--plain` forces line mode even on real terminals. While work is in flight the status line leads with a rotating half-disc icon; it stops when idle.
 
 ```sh
 ./bin/silphium chat            # real terminal enters TUI, pipe uses line mode
