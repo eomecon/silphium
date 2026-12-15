@@ -18,6 +18,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // quitWindow is how long "press Ctrl+C again to quit" stays armed.
@@ -115,10 +116,29 @@ type Model struct {
 	print func(args ...any) tea.Cmd
 }
 
+// inputPrompt is the label on the first line of the input box. It is four
+// display columns wide: two Chinese characters plus the space after them.
+const inputPrompt = "你> "
+
+// inputPromptWidth is inputPrompt counted in display columns, which is what
+// the textarea has to reserve on every line. len("你> ") would be 5 bytes, one
+// more than the cells the prompt really takes, and the text on every line
+// would sit a column left of where the cursor thinks it is.
+var inputPromptWidth = ansi.StringWidth(inputPrompt)
+
 // New builds the program model.
 func New(opts Options) *Model {
 	in := textarea.New()
-	in.Prompt = "你> "
+	// The textarea draws its Prompt on every line, which turns a Ctrl+J
+	// continuation into a second "你> " and makes one message look like two.
+	// SetPromptFunc replaces the field: the first line keeps the label, the
+	// rest get blanks of the same width so the words line up in one column.
+	in.SetPromptFunc(inputPromptWidth, func(info textarea.PromptInfo) string {
+		if info.LineNumber == 0 {
+			return inputPrompt
+		}
+		return strings.Repeat(" ", inputPromptWidth)
+	})
 	in.Placeholder = "输入内容，Enter 发送，Ctrl+J 换行"
 	in.ShowLineNumbers = false
 	in.CharLimit = 0
