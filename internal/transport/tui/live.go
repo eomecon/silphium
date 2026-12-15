@@ -98,9 +98,14 @@ func (m *Model) approvalPrompt() string {
 	}, "\n")
 }
 
-// statusLine is model, budget, and state, in one dim row.
+// statusLine is model, budget, and state, in one dim row. While there is work
+// in flight it leads with the current spinner frame, which is the only moving
+// thing in the whole live area.
 func (m *Model) statusLine() string {
-	parts := make([]string, 0, 3)
+	parts := make([]string, 0, 4)
+	if m.status.spinning() {
+		parts = append(parts, taichiFrames[m.spinFrame])
+	}
 	if m.model != "" {
 		parts = append(parts, m.model)
 	}
