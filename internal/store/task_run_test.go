@@ -111,7 +111,7 @@ func storeTaskRuns(ctx context.Context, s *Store, turnID string) ([]TaskRun, err
 //
 // It runs against a real server when SILPHIUM_TEST_ENDPOINT is set:
 //
-//	SILPHIUM_TEST_ENDPOINT=ws://127.0.0.1:8000 go test -run TestTaskRunRoundTrip ./internal/store
+//	SILPHIUM_TEST_ENDPOINT=ws://127.0.0.1:20180 go test -run TestTaskRunRoundTrip ./internal/store
 func TestTaskRunRoundTrip(t *testing.T) {
 	endpoint := os.Getenv("SILPHIUM_TEST_ENDPOINT")
 	if endpoint == "" {

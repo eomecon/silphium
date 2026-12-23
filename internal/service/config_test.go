@@ -1,0 +1,172 @@
+package service
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestDefaultConfig(t *testing.T) {
+	cfg := DefaultConfig()
+
+	// Check DB defaults
+	if cfg.DB.Bind != "127.0.0.1:20180" {
+		t.Errorf("DB.Bind = %s, want 127.0.0.1:20180", cfg.DB.Bind)
+	}
+	if cfg.DB.User != "root" {
+		t.Errorf("DB.User = %s, want root", cfg.DB.User)
+	}
+	if cfg.DB.Pass != "root" {
+		t.Errorf("DB.Pass = %s, want root", cfg.DB.Pass)
+	}
+	if cfg.DB.NS != "silphium" {
+		t.Errorf("DB.NS = %s, want silphium", cfg.DB.NS)
+	}
+	if cfg.DB.DB != "main" {
+		t.Errorf("DB.DB = %s, want main", cfg.DB.DB)
+	}
+
+	// Check Gateway defaults
+	if cfg.Gateway.Port != 20188 {
+		t.Errorf("Gateway.Port = %d, want 20188", cfg.Gateway.Port)
+	}
+	if cfg.Gateway.Upstream != "http://127.0.0.1:10178/v1" {
+		t.Errorf("Gateway.Upstream = %s, want http://127.0.0.1:10178/v1", cfg.Gateway.Upstream)
+	}
+	if cfg.Gateway.Host != "127.0.0.1" {
+		t.Errorf("Gateway.Host = %s, want 127.0.0.1", cfg.Gateway.Host)
+	}
+	if !cfg.Gateway.Compress {
+		t.Error("Gateway.Compress = false, want true")
+	}
+	if cfg.Gateway.CompressMin != 1500 {
+		t.Errorf("Gateway.CompressMin = %d, want 1500", cfg.Gateway.CompressMin)
+	}
+	if cfg.Gateway.CompressKeep != 4 {
+		t.Errorf("Gateway.CompressKeep = %d, want 4", cfg.Gateway.CompressKeep)
+	}
+}
+
+func TestLoadConfigNonExistent(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "nonexistent.toml")
+
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+
+	// Should return default config
+	if cfg.DB.Bind != "127.0.0.1:20180" {
+		t.Errorf("DB.Bind = %s, want default 127.0.0.1:20180", cfg.DB.Bind)
+	}
+}
+
+func TestSaveAndLoadConfig(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.toml")
+
+	// Create custom config
+	cfg := &Config{
+		DB: DBConfig{
+			Bind:    "127.0.0.1:9999",
+			User:    "testuser",
+			Pass:    "testpass",
+			NS:      "testns",
+			DB:      "testdb",
+			DataDir: "/tmp/testdata",
+			LogFile: "/tmp/test.log",
+		},
+		Gateway: GatewayConfig{
+			Port:         9999,
+			Upstream:     "http://localhost:8080/v1",
+			Host:         "localhost",
+			Compress:     false,
+			CompressMin:  2000,
+			CompressKeep: 10,
+			LogFile:      "/tmp/gateway.log",
+		},
+	}
+
+	// Save config
+	if err := SaveConfig(configPath, cfg); err != nil {
+		t.Fatalf("SaveConfig failed: %v", err)
+	}
+
+	// Verify file exists
+	if _, err := os.Stat(configPath); os.IsNotExist(err) {
+		t.Fatal("Config file was not created")
+	}
+
+	// Load config
+	loaded, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+
+	// Verify DB config
+	if loaded.DB.Bind != cfg.DB.Bind {
+		t.Errorf("DB.Bind = %s, want %s", loaded.DB.Bind, cfg.DB.Bind)
+	}
+	if loaded.DB.User != cfg.DB.User {
+		t.Errorf("DB.User = %s, want %s", loaded.DB.User, cfg.DB.User)
+	}
+	if loaded.DB.Pass != cfg.DB.Pass {
+		t.Errorf("DB.Pass = %s, want %s", loaded.DB.Pass, cfg.DB.Pass)
+	}
+	if loaded.DB.NS != cfg.DB.NS {
+		t.Errorf("DB.NS = %s, want %s", loaded.DB.NS, cfg.DB.NS)
+	}
+	if loaded.DB.DB != cfg.DB.DB {
+		t.Errorf("DB.DB = %s, want %s", loaded.DB.DB, cfg.DB.DB)
+	}
+
+	// Verify Gateway config
+	if loaded.Gateway.Port != cfg.Gateway.Port {
+		t.Errorf("Gateway.Port = %d, want %d", loaded.Gateway.Port, cfg.Gateway.Port)
+	}
+	if loaded.Gateway.Upstream != cfg.Gateway.Upstream {
+		t.Errorf("Gateway.Upstream = %s, want %s", loaded.Gateway.Upstream, cfg.Gateway.Upstream)
+	}
+	if loaded.Gateway.Host != cfg.Gateway.Host {
+		t.Errorf("Gateway.Host = %s, want %s", loaded.Gateway.Host, cfg.Gateway.Host)
+	}
+	if loaded.Gateway.Compress != cfg.Gateway.Compress {
+		t.Errorf("Gateway.Compress = %v, want %v", loaded.Gateway.Compress, cfg.Gateway.Compress)
+	}
+	if loaded.Gateway.CompressMin != cfg.Gateway.CompressMin {
+		t.Errorf("Gateway.CompressMin = %d, want %d", loaded.Gateway.CompressMin, cfg.Gateway.CompressMin)
+	}
+	if loaded.Gateway.CompressKeep != cfg.Gateway.CompressKeep {
+		t.Errorf("Gateway.CompressKeep = %d, want %d", loaded.Gateway.CompressKeep, cfg.Gateway.CompressKeep)
+	}
+}
+
+func TestHomeDir(t *testing.T) {
+	home := HomeDir()
+	if home == "" {
+		t.Error("HomeDir returned empty string")
+	}
+
+	// Should be able to stat the directory
+	if _, err := os.Stat(home); os.IsNotExist(err) {
+		t.Errorf("HomeDir returned non-existent path: %s", home)
+	}
+}
+
+func TestConfigPath(t *testing.T) {
+	path := ConfigPath()
+	if path == "" {
+		t.Error("ConfigPath returned empty string")
+	}
+
+	// Should end with config.toml
+	if filepath.Base(path) != "config.toml" {
+		t.Errorf("ConfigPath = %s, want filename config.toml", path)
+	}
+
+	// Should be in .silphium directory
+	if filepath.Base(filepath.Dir(path)) != ".silphium" {
+		t.Errorf("ConfigPath parent = %s, want .silphium", filepath.Dir(path))
+	}
+}

@@ -47,7 +47,7 @@ type Config struct {
 
 func (c Config) withDefaults() Config {
 	if c.Endpoint == "" {
-		c.Endpoint = "ws://127.0.0.1:8000"
+		c.Endpoint = "ws://127.0.0.1:20180"
 	}
 	if c.Namespace == "" {
 		c.Namespace = "silphium"

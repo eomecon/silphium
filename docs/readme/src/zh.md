@@ -79,7 +79,7 @@ make build
 
 连接参数用 flag 或环境变量给（`--endpoint`、`--user`、`--pass`、`--ns`、`--db`，
 对应 `SILPHIUM_ENDPOINT`、`SILPHIUM_USER`、`SILPHIUM_PASS`、`SILPHIUM_NAMESPACE`、
-`SILPHIUM_DATABASE`）。默认连本机 `ws://127.0.0.1:8000`，ns `silphium`，db `main`。
+`SILPHIUM_DATABASE`）。默认连本机 `ws://127.0.0.1:20180`，ns `silphium`，db `main`。
 
 `chat` 默认走模型（OpenAI 兼容接口）：
 

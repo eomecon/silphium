@@ -1,0 +1,241 @@
+package compress
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+// Compressor handles tool output compression.
+type Compressor struct {
+	minChars   int
+	keepRecent int
+}
+
+// NewCompressor creates a new compressor.
+func NewCompressor(minChars, keepRecent int) *Compressor {
+	return &Compressor{
+		minChars:   minChars,
+		keepRecent: keepRecent,
+	}
+}
+
+// CompressRequest compresses tool outputs in a chat request.
+func (c *Compressor) CompressRequest(req map[string]interface{}) (map[string]interface{}, bool) {
+	messages, ok := req["messages"].([]interface{})
+	if !ok {
+		return req, false
+	}
+
+	// Count tool messages from the end to determine which to keep
+	toolCount := 0
+	for i := len(messages) - 1; i >= 0; i-- {
+		msg, ok := messages[i].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		role, _ := msg["role"].(string)
+		if role == "tool" {
+			toolCount++
+		}
+	}
+
+	compressed := false
+	toolIndex := 0
+	for i := 0; i < len(messages); i++ {
+		msg, ok := messages[i].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		role, _ := msg["role"].(string)
+		if role != "tool" {
+			continue
+		}
+
+		toolIndex++
+		// Skip recent tool messages
+		if toolIndex > toolCount-c.keepRecent {
+			continue
+		}
+
+		content, ok := msg["content"].(string)
+		if !ok {
+			continue
+		}
+
+		// Skip small messages
+		if len(content) < c.minChars {
+			continue
+		}
+
+		// Compress the content
+		compressedContent := c.CompressContent(content)
+		if compressedContent != content {
+			msg["content"] = compressedContent
+			compressed = true
+		}
+	}
+
+	return req, compressed
+}
+
+// CompressContent compresses a single content string.
+func (c *Compressor) CompressContent(content string) string {
+	// Detect content type
+	contentType := DetectContentType(content)
+
+	// Extract query terms from content (simple heuristic)
+	terms := extractQueryTerms(content)
+
+	// Compress based on type
+	var compressed string
+	switch contentType {
+	case TypeJSON:
+		compressed = CompressJSON(content, terms)
+	case TypeCode:
+		compressed = CompressCode(content, terms)
+	case TypeLog:
+		compressed = CompressLog(content, terms)
+	case TypeProse:
+		compressed = CompressProse(content, terms)
+	default:
+		compressed = CompressLog(content, terms)
+	}
+
+	// If type-specific compression didn't help but content is still large, apply fallback
+	if compressed == content && len(content) > c.minChars {
+		// Fallback: truncate with head and tail
+		keepChars := c.minChars / 2
+		compressed = content[:keepChars] + fmt.Sprintf("\n[... %d characters omitted ...]\n", len(content)-c.minChars) + content[len(content)-keepChars:]
+	}
+
+	// Add compression marker
+	if compressed != content {
+		return "[compressed] " + compressed
+	}
+	return content
+}
+
+// extractQueryTerms extracts important terms from content.
+func extractQueryTerms(content string) []string {
+	// Simple heuristic: extract words that appear in error patterns
+	terms := []string{}
+
+	// Look for error keywords
+	lower := strings.ToLower(content)
+	keywords := []string{"error", "fail", "exception", "panic", "warning"}
+	for _, kw := range keywords {
+		if strings.Contains(lower, kw) {
+			terms = append(terms, kw)
+		}
+	}
+
+	return terms
+}
+
+// CompressJSON compresses JSON content.
+func CompressJSON(content string, terms []string) string {
+	var data interface{}
+	if err := json.Unmarshal([]byte(content), &data); err != nil {
+		return content
+	}
+
+	compressed := compressJSONValue(data, terms, 0)
+	result, err := json.Marshal(compressed)
+	if err != nil {
+		return content
+	}
+
+	compressedStr := string(result)
+	// Only return compressed version if it's actually shorter
+	if len(compressedStr) < len(content) {
+		return compressedStr
+	}
+	return content
+}
+
+// compressJSONValue recursively compresses JSON values.
+func compressJSONValue(data interface{}, terms []string, depth int) interface{} {
+	switch v := data.(type) {
+	case map[string]interface{}:
+		result := make(map[string]interface{})
+		for key, val := range v {
+			result[key] = compressJSONValue(val, terms, depth+1)
+		}
+		return result
+	case []interface{}:
+		if len(v) > 10 {
+			// Keep first 5 and last 2
+			result := make([]interface{}, 0, 8)
+			for i := 0; i < 5; i++ {
+				result = append(result, compressJSONValue(v[i], terms, depth+1))
+			}
+			result = append(result, fmt.Sprintf("[... %d items omitted ...]", len(v)-7))
+			for i := len(v) - 2; i < len(v); i++ {
+				result = append(result, compressJSONValue(v[i], terms, depth+1))
+			}
+			return result
+		}
+		result := make([]interface{}, len(v))
+		for i, val := range v {
+			result[i] = compressJSONValue(val, terms, depth+1)
+		}
+		return result
+	case string:
+		if len(v) > 1000 {
+			return v[:500] + "... [truncated] ..." + v[len(v)-500:]
+		}
+		return v
+	default:
+		return data
+	}
+}
+
+// CompressCode compresses code content.
+func CompressCode(content string, terms []string) string {
+	lines := strings.Split(content, "\n")
+	if len(lines) < 50 {
+		return content
+	}
+
+	// Keep first 20 and last 10 lines
+	result := make([]string, 0, 35)
+	result = append(result, lines[:20]...)
+	result = append(result, fmt.Sprintf("[... %d lines omitted ...]", len(lines)-30))
+	result = append(result, lines[len(lines)-10:]...)
+
+	return strings.Join(result, "\n")
+}
+
+// CompressLog compresses log content.
+func CompressLog(content string, terms []string) string {
+	lines := strings.Split(content, "\n")
+	if len(lines) < 50 {
+		return content
+	}
+
+	// Keep first 15 and last 15 lines
+	result := make([]string, 0, 35)
+	result = append(result, lines[:15]...)
+	result = append(result, fmt.Sprintf("[... %d lines omitted ...]", len(lines)-30))
+	result = append(result, lines[len(lines)-15:]...)
+
+	return strings.Join(result, "\n")
+}
+
+// CompressProse compresses prose content.
+func CompressProse(content string, terms []string) string {
+	// Simple sentence-based compression
+	sentences := strings.Split(content, ". ")
+	if len(sentences) < 20 {
+		return content
+	}
+
+	// Keep first 10 and last 5 sentences
+	result := make([]string, 0, 16)
+	result = append(result, sentences[:10]...)
+	result = append(result, fmt.Sprintf("[... %d sentences omitted ...]", len(sentences)-15))
+	result = append(result, sentences[len(sentences)-5:]...)
+
+	return strings.Join(result, ". ")
+}

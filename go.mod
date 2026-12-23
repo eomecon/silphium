@@ -17,6 +17,7 @@ require (
 // `replace github.com/eomecon/heron => ../heron` locally and never commit it.
 
 require (
+	github.com/BurntSushi/toml v1.6.0 // indirect
 	github.com/atotto/clipboard v0.1.4 // indirect
 	github.com/bytedance/gopkg v0.1.3 // indirect
 	github.com/bytedance/sonic v1.15.5 // indirect

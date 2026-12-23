@@ -92,7 +92,7 @@ func run() error {
 	rec := &recorder{client: llm.NewOpenAI(cfg)}
 
 	s, err := store.Open(ctx, store.Config{
-		Endpoint:  envOr("SILPHIUM_TEST_ENDPOINT", envOr("SILPHIUM_ENDPOINT", "ws://127.0.0.1:8000")),
+		Endpoint:  envOr("SILPHIUM_TEST_ENDPOINT", envOr("SILPHIUM_ENDPOINT", "ws://127.0.0.1:20180")),
 		Username:  envOr("SILPHIUM_TEST_USER", envOr("SILPHIUM_USER", "root")),
 		Password:  envOr("SILPHIUM_TEST_PASS", envOr("SILPHIUM_PASS", "root")),
 		Namespace: envOr("SILPHIUM_TEST_NS", envOr("SILPHIUM_NAMESPACE", "silphium")),

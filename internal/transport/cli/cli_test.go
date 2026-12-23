@@ -33,7 +33,7 @@ type fakeStore struct {
 }
 
 func newFakeStore() *fakeStore {
-	return &fakeStore{cfg: store.Config{Endpoint: "ws://127.0.0.1:8000", Namespace: "silphium", Database: "main"}}
+	return &fakeStore{cfg: store.Config{Endpoint: "ws://127.0.0.1:20180", Namespace: "silphium", Database: "main"}}
 }
 
 func (s *fakeStore) Config() store.Config                    { return s.cfg }
@@ -600,7 +600,7 @@ func TestDoctorNamesTheDatabaseAndMissingItems(t *testing.T) {
 
 func TestDoctorReadySaysAppliedWithDatabase(t *testing.T) {
 	st := newFakeStore()
-	st.cfg = store.Config{Endpoint: "ws://127.0.0.1:8000", Namespace: "silphium", Database: "main"}
+	st.cfg = store.Config{Endpoint: "ws://127.0.0.1:20180", Namespace: "silphium", Database: "main"}
 	out := &bytes.Buffer{}
 	app := &App{Store: st, Out: out}
 

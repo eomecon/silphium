@@ -147,7 +147,7 @@ chat 内的斜杠命令:
   /history [n]       列出当前会话最近 n 轮原文（默认 10），标注哪些区间已被摘要覆盖
 
 数据库参数（doctor、chat、update 都接受）:
-  --endpoint  SurrealDB 地址，默认 ws://127.0.0.1:8000
+  --endpoint  SurrealDB 地址，默认 ws://127.0.0.1:20180
   --user      用户名，默认 root
   --pass      密码，默认 root
   --ns        namespace，默认 silphium
@@ -169,7 +169,7 @@ type dbFlags struct {
 
 func registerDBFlags(fs *flag.FlagSet) *dbFlags {
 	d := &dbFlags{}
-	fs.StringVar(&d.endpoint, "endpoint", envOr("SILPHIUM_ENDPOINT", "ws://127.0.0.1:8000"), "SurrealDB 地址")
+	fs.StringVar(&d.endpoint, "endpoint", envOr("SILPHIUM_ENDPOINT", "ws://127.0.0.1:20180"), "SurrealDB 地址")
 	fs.StringVar(&d.username, "user", envOr("SILPHIUM_USER", "root"), "数据库用户名")
 	fs.StringVar(&d.password, "pass", envOr("SILPHIUM_PASS", "root"), "数据库密码")
 	fs.StringVar(&d.namespace, "ns", envOr("SILPHIUM_NAMESPACE", "silphium"), "namespace")
