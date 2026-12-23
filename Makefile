@@ -12,7 +12,7 @@ GO_MIN := 1.21
 GO_MAJOR_MIN := 1
 
 DB_PATH ?= var/data/silphium.db
-BIND ?= 127.0.0.1:8000
+BIND ?= 127.0.0.1:20180
 ENDPOINT ?= ws://$(BIND)
 DB_USER ?= root
 DB_PASS ?= root

@@ -1,0 +1,233 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+)
+
+// GatewayService manages the gateway service.
+type GatewayService struct {
+	config  *GatewayConfig
+	pidFile *PIDFile
+}
+
+// NewGatewayService creates a new gateway service manager.
+func NewGatewayService(cfg *GatewayConfig) *GatewayService {
+	return &GatewayService{
+		config:  cfg,
+		pidFile: NewPIDFile(filepath.Dir(cfg.LogFile), "gateway"),
+	}
+}
+
+// Start starts the gateway service.
+func (s *GatewayService) Start(ctx context.Context) error {
+	// Check if already running
+	if pid, err := s.pidFile.Read(); err == nil {
+		if IsRunning(pid) {
+			return fmt.Errorf("gateway already running (PID %d)", pid)
+		}
+		// Stale PID file
+		s.pidFile.Remove()
+	}
+
+	// Auto-dependency: ensure DB is running
+	dbConfig := &DBConfig{
+		Bind:    "127.0.0.1:20180",
+		User:    "root",
+		Pass:    "root",
+		NS:      "silphium",
+		DB:      "main",
+		DataDir: filepath.Join(os.Getenv("HOME"), ".silphium", "db"),
+		LogFile: filepath.Join(os.Getenv("HOME"), ".silphium", "db", "db.log"),
+	}
+	dbService := NewDBService(dbConfig)
+
+	if !dbService.IsRunning() {
+		fmt.Println("DB not running, starting DB first...")
+		if err := dbService.Start(ctx); err != nil {
+			return fmt.Errorf("auto-start DB failed: %w", err)
+		}
+		fmt.Println("DB started successfully")
+	}
+
+	// Ensure log directory exists
+	if err := os.MkdirAll(filepath.Dir(s.config.LogFile), 0755); err != nil {
+		return fmt.Errorf("create log dir: %w", err)
+	}
+
+	// Build command
+	args := []string{
+		"gateway",
+		"run",
+		"--port", fmt.Sprintf("%d", s.config.Port),
+		"--upstream", s.config.Upstream,
+		"--host", s.config.Host,
+	}
+
+	if s.config.Compress {
+		args = append(args, "--compress")
+		args = append(args, "--compress-min", fmt.Sprintf("%d", s.config.CompressMin))
+		args = append(args, "--compress-keep", fmt.Sprintf("%d", s.config.CompressKeep))
+	}
+
+	// Start process
+	pid, err := StartProcess(os.Args[0], args, s.config.LogFile)
+	if err != nil {
+		return fmt.Errorf("start gateway: %w", err)
+	}
+
+	// Write PID file
+	if err := s.pidFile.Write(pid); err != nil {
+		syscall.Kill(pid, syscall.SIGKILL)
+		return fmt.Errorf("write PID: %w", err)
+	}
+
+	// Wait for gateway to be ready
+	healthURL := fmt.Sprintf("http://%s:%d/health", s.config.Host, s.config.Port)
+	if err := WaitForHTTP(healthURL, 10*time.Second); err != nil {
+		syscall.Kill(pid, syscall.SIGKILL)
+		s.pidFile.Remove()
+		return fmt.Errorf("wait for gateway: %w", err)
+	}
+
+	fmt.Printf("Gateway started (PID %d)\n", pid)
+	fmt.Printf("  Port: %d\n", s.config.Port)
+	fmt.Printf("  Upstream: %s\n", s.config.Upstream)
+	fmt.Printf("  Log: %s\n", s.config.LogFile)
+
+	return nil
+}
+
+// Stop stops the gateway service.
+func (s *GatewayService) Stop() error {
+	pid, err := s.pidFile.Read()
+	if err != nil {
+		return fmt.Errorf("gateway not running (no PID file)")
+	}
+
+	if !IsRunning(pid) {
+		s.pidFile.Remove()
+		return fmt.Errorf("gateway not running (stale PID file)")
+	}
+
+	if err := StopProcess(pid, 5000); err != nil {
+		return fmt.Errorf("stop gateway: %w", err)
+	}
+
+	s.pidFile.Remove()
+	fmt.Printf("Gateway stopped (PID %d)\n", pid)
+	return nil
+}
+
+// Status returns the service status.
+func (s *GatewayService) Status() (*ServiceStatus, error) {
+	pid, err := s.pidFile.Read()
+	if err != nil {
+		return &ServiceStatus{
+			Running: false,
+			Message: "not running",
+		}, nil
+	}
+
+	if !IsRunning(pid) {
+		s.pidFile.Remove()
+		return &ServiceStatus{
+			Running: false,
+			Message: fmt.Sprintf("not running (stale PID file: %d)", pid),
+		}, nil
+	}
+
+	// Check connectivity
+	healthURL := fmt.Sprintf("http://%s:%d/health", s.config.Host, s.config.Port)
+	resp, err := http.Get(healthURL)
+	if err != nil {
+		return &ServiceStatus{
+			Running: true,
+			PID:     pid,
+			Message: fmt.Sprintf("running (PID %d) but not responding", pid),
+		}, nil
+	}
+	defer resp.Body.Close()
+
+	var health struct {
+		Status     string `json:"status"`
+		Uptime     string `json:"uptime"`
+		Requests   int64  `json:"requests"`
+		Compressed int64  `json:"compressed"`
+	}
+	json.NewDecoder(resp.Body).Decode(&health)
+
+	return &ServiceStatus{
+		Running: true,
+		PID:     pid,
+		Message: fmt.Sprintf("running (PID %d)", pid),
+		Details: map[string]string{
+			"Port":       fmt.Sprintf("%d", s.config.Port),
+			"Uptime":     health.Uptime,
+			"Requests":   fmt.Sprintf("%d", health.Requests),
+			"Compressed": fmt.Sprintf("%d", health.Compressed),
+		},
+	}, nil
+}
+
+// Restart restarts the service.
+func (s *GatewayService) Restart(ctx context.Context) error {
+	// Try to stop (ignore errors if not running)
+	s.Stop()
+
+	// Start again
+	return s.Start(ctx)
+}
+
+// Reload reloads the service configuration.
+func (s *GatewayService) Reload() error {
+	pid, err := s.pidFile.Read()
+	if err != nil {
+		return fmt.Errorf("gateway not running")
+	}
+
+	if !IsRunning(pid) {
+		s.pidFile.Remove()
+		return fmt.Errorf("gateway not running (stale PID file)")
+	}
+
+	if err := SendSignal(pid, syscall.SIGHUP); err != nil {
+		return fmt.Errorf("send SIGHUP: %w", err)
+	}
+
+	fmt.Printf("Gateway reloaded (PID %d)\n", pid)
+	return nil
+}
+
+// IsRunning checks if the service is running.
+func (s *GatewayService) IsRunning() bool {
+	pid, err := s.pidFile.Read()
+	if err != nil {
+		return false
+	}
+	return IsRunning(pid)
+}
+
+// WaitForHTTP waits for an HTTP endpoint to become available.
+func WaitForHTTP(url string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+
+	for time.Now().Before(deadline) {
+		resp, err := http.Get(url)
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return nil
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	return fmt.Errorf("timeout waiting for %s", url)
+}

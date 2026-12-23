@@ -40,18 +40,18 @@ func TestSchemaStatusDescribe(t *testing.T) {
 
 func TestSchemaStatusDescribeDefaultTargetSuggestsMakeSchema(t *testing.T) {
 	status := SchemaStatus{MissingIndexes: []string{"turn.turn_content_ft"}}
-	got := status.Describe("ws://127.0.0.1:8000", "silphium", "main")
-	if !strings.Contains(got, "make schema ENDPOINT=ws://127.0.0.1:8000") {
+	got := status.Describe("ws://127.0.0.1:20180", "silphium", "main")
+	if !strings.Contains(got, "make schema ENDPOINT=ws://127.0.0.1:20180") {
 		t.Errorf("default target should suggest make schema, got:\n%s", got)
 	}
 }
 
 func TestSchemaStatusDescribeReady(t *testing.T) {
-	got := SchemaStatus{}.Describe("ws://127.0.0.1:8000", "silphium", "main")
+	got := SchemaStatus{}.Describe("ws://127.0.0.1:20180", "silphium", "main")
 	if !strings.Contains(got, "已应用") {
 		t.Errorf("ready status should say 已应用, got:\n%s", got)
 	}
-	for _, want := range []string{"ws://127.0.0.1:8000", "silphium", "main"} {
+	for _, want := range []string{"ws://127.0.0.1:20180", "silphium", "main"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("ready description missing %q in:\n%s", want, got)
 		}

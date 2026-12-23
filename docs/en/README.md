@@ -88,7 +88,7 @@ line per turn; `--plain` forces line mode even on a terminal.
 
 Connection parameters via flags or environment variables (`--endpoint`, `--user`, `--pass`, `--ns`, `--db`,
 corresponding to `SILPHIUM_ENDPOINT`, `SILPHIUM_USER`, `SILPHIUM_PASS`, `SILPHIUM_NAMESPACE`,
-`SILPHIUM_DATABASE`). Defaults to local `ws://127.0.0.1:8000`, ns `silphium`, db `main`.
+`SILPHIUM_DATABASE`). Defaults to local `ws://127.0.0.1:20180`, ns `silphium`, db `main`.
 
 `chat` uses the model by default (OpenAI-compatible endpoint):
 

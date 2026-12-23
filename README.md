@@ -75,7 +75,7 @@ In `chat`, press Enter to send, `/exit` to quit. Resume the last session next ti
 ./bin/silphium chat --plain    # force line mode
 ```
 
-Connection parameters via flags or environment variables (`--endpoint`, `--user`, `--pass`, `--ns`, `--db`, corresponding to `SILPHIUM_ENDPOINT`, `SILPHIUM_USER`, `SILPHIUM_PASS`, `SILPHIUM_NAMESPACE`, `SILPHIUM_DATABASE`). Defaults to local `ws://127.0.0.1:8000`, ns `silphium`, db `main`.
+Connection parameters via flags or environment variables (`--endpoint`, `--user`, `--pass`, `--ns`, `--db`, corresponding to `SILPHIUM_ENDPOINT`, `SILPHIUM_USER`, `SILPHIUM_PASS`, `SILPHIUM_NAMESPACE`, `SILPHIUM_DATABASE`). Defaults to local `ws://127.0.0.1:20180`, ns `silphium`, db `main`.
 
 `chat` defaults to model (OpenAI-compatible interface):
 
@@ -94,6 +94,54 @@ SILPHIUM_PRUNE_AFTER=168h                     # sessions untouched for this long
 For model management, recommend [xylem](https://eomecon.com/en/projects/xylem/) (unified local multi-client access layer).
 
 Use `./bin/silphium chat --echo` when not connecting to model, only debugging input/output; it echoes input as-is (uses line mode).
+
+## Service Management
+
+Silphium provides service management commands for DB and Gateway:
+
+```sh
+# Database service
+silphium db start      # start SurrealDB (auto-starts if needed)
+silphium db stop       # stop database
+silphium db status     # check status
+silphium db restart    # restart database
+silphium db reload     # reload configuration (graceful restart)
+
+# Gateway service (API proxy with compression)
+silphium gateway start # start gateway (auto-starts DB if needed)
+silphium gateway stop  # stop gateway
+silphium gateway status # check status
+silphium gateway restart # restart gateway
+silphium gateway reload # reload configuration
+```
+
+**Gateway** provides an OpenAI-compatible API proxy on port 20188 with tool output compression:
+- Intercepts `/v1/chat/completions` requests
+- Compresses tool outputs (JSON, code, logs, prose) before forwarding to upstream
+- Reduces token usage by 50-70% for tool-heavy conversations
+- Auto-starts DB dependency if not running
+
+Configuration file: `~/.silphium/config.toml`
+
+```toml
+[db]
+bind = "127.0.0.1:20180"
+user = "root"
+pass = "root"
+namespace = "silphium"
+database = "main"
+data_dir = "~/.silphium/db"
+log_file = "~/.silphium/db/db.log"
+
+[gateway]
+port = 20188
+upstream = "http://127.0.0.1:10178/v1"
+host = "127.0.0.1"
+compress = true
+compress_min = 1500
+compress_keep = 4
+log_file = "~/.silphium/gateway/gateway.log"
+```
 
 ## Sessions
 

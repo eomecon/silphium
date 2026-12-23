@@ -72,7 +72,7 @@ In `chat`, press Enter to send, `/exit` to quit. Resume the last session next ti
 ./bin/silphium chat --plain    # force line mode
 ```
 
-Connection parameters via flags or environment variables (`--endpoint`, `--user`, `--pass`, `--ns`, `--db`, corresponding to `SILPHIUM_ENDPOINT`, `SILPHIUM_USER`, `SILPHIUM_PASS`, `SILPHIUM_NAMESPACE`, `SILPHIUM_DATABASE`). Defaults to local `ws://127.0.0.1:8000`, ns `silphium`, db `main`.
+Connection parameters via flags or environment variables (`--endpoint`, `--user`, `--pass`, `--ns`, `--db`, corresponding to `SILPHIUM_ENDPOINT`, `SILPHIUM_USER`, `SILPHIUM_PASS`, `SILPHIUM_NAMESPACE`, `SILPHIUM_DATABASE`). Defaults to local `ws://127.0.0.1:20180`, ns `silphium`, db `main`.
 
 `chat` defaults to model (OpenAI-compatible interface):
 

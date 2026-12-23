@@ -144,7 +144,7 @@ func runner(out *bytes.Buffer, bin string, exec *argvRecorder, db *fakeSchemaSto
 		Err:        out,
 		Client:     http.DefaultClient,
 		Executable: func() (string, error) { return bin, nil },
-		Environ:    func() []string { return []string{"HOME=/tmp", "SILPHIUM_ENDPOINT=ws://stale:8000"} },
+		Environ:    func() []string { return []string{"HOME=/tmp", "SILPHIUM_ENDPOINT=ws://stale:20180"} },
 		LookupEnv:  func(string) (string, bool) { return "", false },
 		Exec:       exec.record,
 		Open: func(context.Context, store.Config) (schemaStore, error) {
@@ -172,7 +172,7 @@ func (a *argvRecorder) record(path string, argv, env []string) error {
 
 func defaultDB() store.Config {
 	return store.Config{
-		Endpoint:  "ws://127.0.0.1:8000",
+		Endpoint:  "ws://127.0.0.1:20180",
 		Username:  "root",
 		Password:  "root",
 		Namespace: "silphium",
@@ -255,7 +255,7 @@ func TestUpdateReplacesThenExecs(t *testing.T) {
 	// stale endpoint already in the environment.
 	env := strings.Join(exec.env, "\n")
 	for _, want := range []string{
-		"SILPHIUM_ENDPOINT=ws://127.0.0.1:8000",
+		"SILPHIUM_ENDPOINT=ws://127.0.0.1:20180",
 		"SILPHIUM_NAMESPACE=silphium",
 		"SILPHIUM_DATABASE=main",
 		"HOME=/tmp",
@@ -264,7 +264,7 @@ func TestUpdateReplacesThenExecs(t *testing.T) {
 			t.Errorf("child env missing %q in:\n%s", want, env)
 		}
 	}
-	if strings.Contains(env, "ws://stale:8000") {
+	if strings.Contains(env, "ws://stale:20180") {
 		t.Errorf("child env kept the stale endpoint:\n%s", env)
 	}
 	// The old process did not migrate: that is the point of the exec.
