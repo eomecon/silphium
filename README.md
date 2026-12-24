@@ -46,6 +46,16 @@ Environment variables: `SILPHIUM_INSTALL_DIR`, `SILPHIUM_VERSION`, `SILPHIUM_REP
 make build     # produces bin/silphium, version prints as dev
 ```
 
+### New machine: one command
+
+After installing the binary, run:
+
+```sh
+silphium setup
+```
+
+It writes `~/.silphium/config.toml` with defaults, installs SurrealDB if missing, starts the DB, applies the schema, starts the Gateway, and points Claude Code / Codex config files at the Gateway. It is idempotent — safe to re-run. Use `--no-agents` to skip editing agent configs.
+
 ## Dependencies
 
 - Go 1.27
@@ -106,6 +116,7 @@ silphium db stop       # stop database
 silphium db status     # check status
 silphium db restart    # restart database
 silphium db reload     # reload configuration (graceful restart)
+silphium db schema     # apply embedded schema migrations
 
 # Gateway service (API proxy with compression)
 silphium gateway start # start gateway (auto-starts DB if needed)
@@ -122,26 +133,26 @@ silphium gateway reload # reload configuration
 - Auto-starts DB dependency if not running
 - Observability: `GET /stats` (JSON metrics) and `GET /ui` (dashboard page; also served at `/`)
 
-Configuration file: `~/.silphium/config.toml`
+Configuration file: `~/.silphium/config.toml` (created with defaults on first run)
 
 ```toml
 [db]
-bind = "127.0.0.1:20180"
-user = "root"
-pass = "root"
-namespace = "silphium"
-database = "main"
-data_dir = "~/.silphium/db"
-log_file = "~/.silphium/db/db.log"
+  bind = "127.0.0.1:20180"
+  user = "root"
+  pass = "root"
+  namespace = "silphium"
+  database = "main"
+  data_dir = "~/.silphium/db"
+  log_file = "~/.silphium/db/db.log"
 
 [gateway]
-port = 20188
-upstream = "http://127.0.0.1:10178/v1"
-host = "127.0.0.1"
-compress = true
-compress_min = 1500
-compress_keep = 4
-log_file = "~/.silphium/gateway/gateway.log"
+  port = 20188
+  upstream = "http://127.0.0.1:10178/v1"
+  host = "127.0.0.1"
+  compress = true
+  compress_min = 1500
+  compress_keep = 4
+  log_file = "~/.silphium/gateway/gateway.log"
 ```
 
 ## Sessions

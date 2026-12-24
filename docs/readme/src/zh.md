@@ -44,6 +44,16 @@ curl -fsSL https://eomecon.com/silphium/install.sh | sh
 make build     # 产出 bin/silphium，版本打印为 dev
 ```
 
+### 新机器一键初始化
+
+装好二进制后运行：
+
+```sh
+silphium setup
+```
+
+它会写 `~/.silphium/config.toml`（默认值）、缺少时安装 SurrealDB、启动 DB、应用 schema、启动 Gateway，并把 Claude Code / Codex 的配置文件指向 Gateway。幂等，可重复执行。`--no-agents` 跳过修改 agent 配置。
+
 ## 依赖
 
 - Go 1.27
@@ -98,6 +108,56 @@ SILPHIUM_PRUNE_AFTER=168h                     # 多久没动过的会话在启�
 模型管理推荐用 [xylem](https://eomecon.com/zh/projects/xylem/)（本机多客户端统一接入层）。
 
 不接模型、只排查输入输出时用 `./bin/silphium chat --echo`，它把输入原样回显（走行模式）。
+
+## 服务管理
+
+Silphium 提供 DB 和 Gateway 的服务管理命令：
+
+```sh
+# 数据库服务
+silphium db start      # 启动 SurrealDB（没有则自动启动）
+silphium db stop       # 停止数据库
+silphium db status     # 查看状态
+silphium db restart    # 重启数据库
+silphium db reload     # 重载配置（优雅重启）
+silphium db schema     # 应用内嵌的 schema 迁移
+
+# Gateway 服务（带压缩的 API 代理）
+silphium gateway start # 启动 Gateway（会自动先启动 DB）
+silphium gateway stop  # 停止 Gateway
+silphium gateway status # 查看状态
+silphium gateway restart # 重启 Gateway
+silphium gateway reload # 重载配置
+```
+
+**Gateway** 在 20188 端口提供 OpenAI 兼容的 API 代理与工具输出压缩：
+- 代理 `/v1/messages`（Anthropic）、`/v1/responses`（OpenAI Responses）、`/v1/chat/completions`
+- 转发前压缩工具输出（JSON / 代码 / 日志 / 散文）
+- 工具调用多的会话可减少 50-70% token 消耗
+- 自动启动 DB 依赖（如果未运行）
+- 观测：`GET /stats`（JSON 指标）和 `GET /ui`（仪表盘页面，`/` 也可访问）
+
+配置文件：`~/.silphium/config.toml`（首次运行自动创建默认值）
+
+```toml
+[db]
+  bind = "127.0.0.1:20180"
+  user = "root"
+  pass = "root"
+  namespace = "silphium"
+  database = "main"
+  data_dir = "~/.silphium/db"
+  log_file = "~/.silphium/db/db.log"
+
+[gateway]
+  port = 20188
+  upstream = "http://127.0.0.1:10178/v1"
+  host = "127.0.0.1"
+  compress = true
+  compress_min = 1500
+  compress_keep = 4
+  log_file = "~/.silphium/gateway/gateway.log"
+```
 
 ## 会话
 

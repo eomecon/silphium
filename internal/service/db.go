@@ -47,8 +47,8 @@ func (s *DBService) Start(ctx context.Context) error {
 		return fmt.Errorf("create data dir: %w", err)
 	}
 
-	// Find surreal binary
-	bin, err := findSurrealBin()
+	// Find surreal binary, installing one if it is missing.
+	bin, err := EnsureSurrealBin(nil)
 	if err != nil {
 		return err
 	}
