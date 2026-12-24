@@ -37,6 +37,8 @@ func newCompactApp(t *testing.T, budget int, sum compact.Summarizer) (*App, *fak
 	}
 	app := &App{Store: st, Out: out, MaxTurns: 4}
 	app.sessionID = session.ID
+	// These tests pin the legacy (progressive) path; C4 adds event-mode CLI
+	// tests and switches the default.
 	app.Compactor = &compact.Compactor{
 		Store:         st,
 		Summarizer:    sum,
@@ -44,6 +46,7 @@ func newCompactApp(t *testing.T, budget int, sum compact.Summarizer) (*App, *fak
 		MainModel:     "main-model",
 		Budget:        budget,
 		FallbackTurns: 4,
+		Mode:          compact.ModeLegacy,
 	}
 	return app, st, out
 }

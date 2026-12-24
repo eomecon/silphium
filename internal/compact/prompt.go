@@ -8,6 +8,11 @@ import (
 	"github.com/eomecon/silphium/internal/llm"
 )
 
+// PromptVersion names the summary prompt and eight-section shape. Bump it by
+// hand whenever the prompt or summaryRules changes: it is part of the cache
+// key (M2) and written to conversation_summary.prompt_version.
+const PromptVersion = "summary-v1"
+
 // summarySections is the fixed eight-section shape. A free-form summary loses
 // exactly the two things later turns need most — what the user corrected, and
 // which error was fixed how — so the sections are demanded, not suggested.
