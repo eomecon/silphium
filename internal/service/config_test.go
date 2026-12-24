@@ -60,6 +60,18 @@ func TestLoadConfigNonExistent(t *testing.T) {
 	if cfg.DB.Bind != "127.0.0.1:20180" {
 		t.Errorf("DB.Bind = %s, want default 127.0.0.1:20180", cfg.DB.Bind)
 	}
+
+	// The default config file should have been created so the user can edit it.
+	if _, err := os.Stat(configPath); err != nil {
+		t.Fatalf("default config file was not created: %v", err)
+	}
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read created config: %v", err)
+	}
+	if len(data) == 0 {
+		t.Error("created config file is empty")
+	}
 }
 
 func TestSaveAndLoadConfig(t *testing.T) {
