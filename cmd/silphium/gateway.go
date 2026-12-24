@@ -2,17 +2,28 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"github.com/eomecon/silphium/internal/gateway"
 	"github.com/eomecon/silphium/internal/service"
 )
 
 func runGateway(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: silphium gateway <start|stop|status|restart|reload>")
+		return fmt.Errorf("usage: silphium gateway <start|stop|status|restart|reload|run>")
+	}
+
+	switch args[0] {
+	case "run":
+		return runGatewayServer(args[1:])
+	case "start", "stop", "status", "restart", "reload":
+		// service-managed commands
+	default:
+		return fmt.Errorf("unknown command: %s", args[0])
 	}
 
 	// Load configuration
@@ -71,8 +82,43 @@ func runGateway(args []string) error {
 
 	case "reload":
 		return svc.Reload()
-
-	default:
-		return fmt.Errorf("unknown command: %s", args[0])
 	}
+	return nil
+}
+
+// runGatewayServer runs the gateway HTTP server in the foreground. It is what
+// `silphium gateway start` spawns as a background child process.
+func runGatewayServer(args []string) error {
+	cfg, err := service.LoadConfig(service.ConfigPath())
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+
+	fs := flag.NewFlagSet("gateway run", flag.ContinueOnError)
+	host := fs.String("host", cfg.Gateway.Host, "listen host")
+	port := fs.Int("port", cfg.Gateway.Port, "listen port")
+	upstream := fs.String("upstream", cfg.Gateway.Upstream, "upstream API base URL")
+	compress := fs.Bool("compress", cfg.Gateway.Compress, "enable tool output compression")
+	compressMin := fs.Int("compress-min", cfg.Gateway.CompressMin, "minimum chars to compress")
+	compressKeep := fs.Int("compress-keep", cfg.Gateway.CompressKeep, "number of recent tool results to keep")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	gwCfg := &service.GatewayConfig{
+		Host:         *host,
+		Port:         *port,
+		Upstream:     *upstream,
+		Compress:     *compress,
+		CompressMin:  *compressMin,
+		CompressKeep: *compressKeep,
+		LogFile:      cfg.Gateway.LogFile,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	srv := gateway.NewServer(gwCfg)
+	return srv.Start(ctx)
 }

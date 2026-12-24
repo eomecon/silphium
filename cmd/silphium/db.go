@@ -8,11 +8,16 @@ import (
 	"syscall"
 
 	"github.com/eomecon/silphium/internal/service"
+	"github.com/eomecon/silphium/internal/store"
 )
 
 func runDB(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: silphium db <start|stop|status|restart|reload>")
+		return fmt.Errorf("usage: silphium db <start|stop|status|restart|reload|schema>")
+	}
+
+	if args[0] == "schema" {
+		return runDBSchema(args[1:])
 	}
 
 	// Load configuration
@@ -85,4 +90,50 @@ func runDB(args []string) error {
 	default:
 		return fmt.Errorf("unknown command: %s", args[0])
 	}
+}
+
+// runDBSchema applies the embedded schema migrations to the database.
+// Uses the same migration set as `silphium update --schema` and `make schema`,
+// but reads them from the embedded filesystem so it works from any directory.
+func runDBSchema(args []string) error {
+	cfg, err := service.LoadConfig(service.ConfigPath())
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+
+	fs := newFlagSet("db schema")
+	dbFlags := registerDBFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	// Prefer command-line DB flags, else fall back to config file values.
+	storeCfg := dbFlags.config()
+	if storeCfg.Endpoint == "" || storeCfg.Endpoint == envOr("SILPHIUM_ENDPOINT", "ws://127.0.0.1:20180") {
+		// Not explicitly overridden: use config file DB settings
+		storeCfg = store.Config{
+			Endpoint:  "ws://" + cfg.DB.Bind,
+			Username:  cfg.DB.User,
+			Password:  cfg.DB.Pass,
+			Namespace: cfg.DB.NS,
+			Database:  cfg.DB.DB,
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	s, err := store.Open(ctx, storeCfg)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = s.Close(ctx) }()
+
+	applied, err := s.ApplySchema(ctx)
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("schema: 已应用（%d 条语句）\n", applied)
+	return nil
 }

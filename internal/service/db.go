@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
-
-	"github.com/gorilla/websocket"
 )
 
 // DBService manages the SurrealDB service.
@@ -78,8 +76,7 @@ func (s *DBService) Start(ctx context.Context) error {
 	}
 
 	// Wait for DB to be ready
-	wsURL := fmt.Sprintf("ws://%s", s.config.Bind)
-	if err := WaitForWebSocket(wsURL, 10*time.Second); err != nil {
+	if err := WaitForSurrealDB(s.config.Bind, 10*time.Second); err != nil {
 		syscall.Kill(pid, syscall.SIGKILL)
 		s.pidFile.Remove()
 		return fmt.Errorf("wait for DB: %w", err)
@@ -132,17 +129,15 @@ func (s *DBService) Status() (*ServiceStatus, error) {
 		}, nil
 	}
 
-	// Check connectivity
-	wsURL := fmt.Sprintf("ws://%s", s.config.Bind)
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	if err != nil {
+	// Check connectivity via the HTTP health endpoint
+	if !DBResponds(s.config.Bind) {
 		return &ServiceStatus{
 			Running: true,
 			PID:     pid,
 			Message: fmt.Sprintf("running (PID %d) but not responding", pid),
 		}, nil
 	}
-	conn.Close()
+	wsURL := fmt.Sprintf("ws://%s", s.config.Bind)
 
 	return &ServiceStatus{
 		Running: true,

@@ -3,11 +3,10 @@ package service
 import (
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"time"
-
-	"github.com/gorilla/websocket"
 )
 
 // Process represents a managed service process.
@@ -37,6 +36,10 @@ func StartProcess(name string, args []string, logFile string) (int, error) {
 
 	cmd.Stdout = f
 	cmd.Stderr = f
+	cmd.Stdin = nil
+
+	// Put the child in its own session so it survives the parent's terminal closing
+	detachProcess(cmd)
 
 	// Start process
 	if err := cmd.Start(); err != nil {
@@ -46,10 +49,12 @@ func StartProcess(name string, args []string, logFile string) (int, error) {
 
 	pid := cmd.Process.Pid
 
-	// Don't wait for the process, but ensure log file is closed after process exits
+	// The child has inherited its own copy of the log file descriptor; the
+	// parent can close its copy now. Reap the child in the background so it
+	// does not become a zombie while the parent is alive.
+	f.Close()
 	go func() {
 		cmd.Wait()
-		f.Close()
 	}()
 
 	return pid, nil
@@ -73,19 +78,38 @@ func WaitForPort(host string, port int, timeout time.Duration) error {
 	return fmt.Errorf("timeout waiting for %s", addr)
 }
 
-// WaitForWebSocket waits for a WebSocket endpoint to become available.
-func WaitForWebSocket(url string, timeout time.Duration) error {
+// WaitForSurrealDB waits for a SurrealDB instance to become ready.
+//
+// It probes the HTTP /health endpoint, which answers 200 once the server is
+// accepting connections. A plain WebSocket dial to ws://host:port does not
+// work: SurrealDB 4.0 redirects that path and the RPC endpoint lives at /rpc.
+func WaitForSurrealDB(bind string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
+	url := fmt.Sprintf("http://%s/health", bind)
+	client := &http.Client{Timeout: time.Second}
 
 	for time.Now().Before(deadline) {
-		// Try to connect
-		conn, _, err := websocket.DefaultDialer.Dial(url, nil)
+		resp, err := client.Get(url)
 		if err == nil {
-			conn.Close()
-			return nil
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return nil
+			}
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 
 	return fmt.Errorf("timeout waiting for %s", url)
+}
+
+// DBResponds reports whether a SurrealDB instance answers on bind.
+func DBResponds(bind string) bool {
+	url := fmt.Sprintf("http://%s/health", bind)
+	client := &http.Client{Timeout: time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
 }
