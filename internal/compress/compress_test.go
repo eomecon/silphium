@@ -375,6 +375,134 @@ func TestCompressRequest(t *testing.T) {
 	}
 }
 
+func TestCompressAnthropicRequest(t *testing.T) {
+	compressor := NewCompressor(100, 2)
+
+	// Anthropic Messages format: tool results are content blocks inside user messages.
+	bigTool := strings.Repeat("2024-01-15 10:30:45 ERROR boom\n", 20)
+	req := map[string]interface{}{
+		"messages": []interface{}{
+			map[string]interface{}{
+				"role": "user",
+				"content": []interface{}{
+					map[string]interface{}{
+						"type":        "tool_result",
+						"tool_use_id": "toolu_1",
+						"content":     bigTool,
+					},
+				},
+			},
+			map[string]interface{}{
+				"role": "user",
+				"content": []interface{}{
+					map[string]interface{}{
+						"type":        "tool_result",
+						"tool_use_id": "toolu_2",
+						"content":     "recent small result",
+					},
+				},
+			},
+			map[string]interface{}{
+				"role": "user",
+				"content": []interface{}{
+					map[string]interface{}{
+						"type":        "tool_result",
+						"tool_use_id": "toolu_3",
+						"content":     "newest small result",
+					},
+				},
+			},
+		},
+	}
+
+	result, compressed := compressor.CompressAnthropicRequest(req)
+	if !compressed {
+		t.Fatal("Should compress old tool_result block")
+	}
+
+	messages := result["messages"].([]interface{})
+	first := messages[0].(map[string]interface{})
+	block := first["content"].([]interface{})[0].(map[string]interface{})
+	content, _ := block["content"].(string)
+	if !strings.Contains(content, "[compressed]") {
+		t.Errorf("Old tool_result should be compressed, got: %.100s", content)
+	}
+
+	// The newest two tool results must stay intact.
+	for i := 1; i < 3; i++ {
+		msg := messages[i].(map[string]interface{})
+		blk := msg["content"].([]interface{})[0].(map[string]interface{})
+		c, _ := blk["content"].(string)
+		if strings.Contains(c, "[compressed]") {
+			t.Errorf("Recent tool_result %d should not be compressed", i)
+		}
+	}
+}
+
+func TestCompressAnthropicRequest_ArrayContent(t *testing.T) {
+	compressor := NewCompressor(100, 0)
+
+	// tool_result content can also be an array of text blocks.
+	bigTool := strings.Repeat("2024-01-15 10:30:45 ERROR boom\n", 20)
+	req := map[string]interface{}{
+		"messages": []interface{}{
+			map[string]interface{}{
+				"role": "user",
+				"content": []interface{}{
+					map[string]interface{}{
+						"type":        "tool_result",
+						"tool_use_id": "toolu_1",
+						"content": []interface{}{
+							map[string]interface{}{"type": "text", "text": bigTool},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	result, compressed := compressor.CompressAnthropicRequest(req)
+	if !compressed {
+		t.Fatal("Should compress text blocks inside tool_result")
+	}
+	messages := result["messages"].([]interface{})
+	block := messages[0].(map[string]interface{})["content"].([]interface{})[0].(map[string]interface{})
+	parts := block["content"].([]interface{})
+	text := parts[0].(map[string]interface{})["text"].(string)
+	if !strings.Contains(text, "[compressed]") {
+		t.Error("Expected compressed marker in text block")
+	}
+}
+
+func TestCompressAnthropicRequest_NonToolUntouched(t *testing.T) {
+	compressor := NewCompressor(100, 0)
+	big := strings.Repeat("x", 500)
+
+	req := map[string]interface{}{
+		"messages": []interface{}{
+			map[string]interface{}{
+				"role": "user",
+				"content": []interface{}{
+					map[string]interface{}{
+						"type": "text",
+						"text": big,
+					},
+				},
+			},
+		},
+	}
+
+	result, compressed := compressor.CompressAnthropicRequest(req)
+	if compressed {
+		t.Error("Plain user text should never be compressed")
+	}
+	messages := result["messages"].([]interface{})
+	block := messages[0].(map[string]interface{})["content"].([]interface{})[0].(map[string]interface{})
+	if block["text"] != big {
+		t.Error("User text was modified")
+	}
+}
+
 // Benchmark tests for regex performance optimization
 func BenchmarkDetectContentType_Code(b *testing.B) {
 	code := `package main

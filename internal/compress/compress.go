@@ -79,6 +79,89 @@ func (c *Compressor) CompressRequest(req map[string]interface{}) (map[string]int
 	return req, compressed
 }
 
+// CompressAnthropicRequest compresses tool results in an Anthropic Messages
+// request. Tool results live inside user messages as content blocks:
+//
+//	{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "...", "content": "..."}]}
+//
+// Block content is either a string or an array of {"type": "text", "text": "..."}.
+// The newest keepRecent tool results are left untouched.
+func (c *Compressor) CompressAnthropicRequest(req map[string]interface{}) (map[string]interface{}, bool) {
+	messages, ok := req["messages"].([]interface{})
+	if !ok {
+		return req, false
+	}
+
+	// Count tool_result blocks from the end so the newest N stay intact.
+	toolCount := 0
+	for i := len(messages) - 1; i >= 0; i-- {
+		msg, ok := messages[i].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		blocks, ok := msg["content"].([]interface{})
+		if !ok {
+			continue
+		}
+		for _, b := range blocks {
+			if block, ok := b.(map[string]interface{}); ok && block["type"] == "tool_result" {
+				toolCount++
+			}
+		}
+	}
+
+	compressed := false
+	toolIndex := 0
+	for i := 0; i < len(messages); i++ {
+		msg, ok := messages[i].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		blocks, ok := msg["content"].([]interface{})
+		if !ok {
+			continue
+		}
+		for _, b := range blocks {
+			block, ok := b.(map[string]interface{})
+			if !ok || block["type"] != "tool_result" {
+				continue
+			}
+			toolIndex++
+			if toolIndex > toolCount-c.keepRecent {
+				continue
+			}
+			switch content := block["content"].(type) {
+			case string:
+				if len(content) < c.minChars {
+					continue
+				}
+				if cc := c.CompressContent(content); cc != content {
+					block["content"] = cc
+					compressed = true
+				}
+			case []interface{}:
+				// Array of text blocks: compress each text block in place.
+				for _, item := range content {
+					part, ok := item.(map[string]interface{})
+					if !ok {
+						continue
+					}
+					text, ok := part["text"].(string)
+					if !ok || len(text) < c.minChars {
+						continue
+					}
+					if cc := c.CompressContent(text); cc != text {
+						part["text"] = cc
+						compressed = true
+					}
+				}
+			}
+		}
+	}
+
+	return req, compressed
+}
+
 // CompressContent compresses a single content string.
 func (c *Compressor) CompressContent(content string) string {
 	// Detect content type
