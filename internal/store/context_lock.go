@@ -79,9 +79,13 @@ func (s *Store) LockedSummary(ctx context.Context, sessionID string) (Summary, b
 	}
 	if hasTail && (!hasLocked || tail.ToSeq > locked.ToSeq) {
 		tail.LegacyTailPending = true
+		if hasLocked {
+			tail.LockedBaseVersion = locked.Version
+		}
 		return tail, true, nil
 	}
 	if hasLocked {
+		locked.LockedBaseVersion = locked.Version
 		return locked, true, nil
 	}
 	return Summary{}, false, nil

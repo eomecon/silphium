@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -214,39 +215,146 @@ func (a summaryStore) LatestSummary(ctx context.Context, sessionID string) (comp
 	if !found {
 		return compact.Summary{}, false, nil
 	}
-	return compact.Summary{
-		ID:         row.ID,
-		FromSeq:    row.FromSeq,
-		ToSeq:      row.ToSeq,
-		Content:    row.Content,
-		Turns:      row.Turns,
-		Focus:      row.Focus,
-		Model:      row.Model,
-		Supersedes: row.Supersedes,
-	}, true, nil
+	return fromStoreSummary(row), true, nil
 }
 
 func (a summaryStore) AppendSummary(ctx context.Context, sessionID string, sum compact.Summary) (compact.Summary, error) {
-	row, err := a.s.AppendSummary(ctx, sessionID, store.Summary{
-		FromSeq:    sum.FromSeq,
-		ToSeq:      sum.ToSeq,
-		Content:    sum.Content,
-		Turns:      sum.Turns,
-		Focus:      sum.Focus,
-		Model:      sum.Model,
-		Supersedes: sum.Supersedes,
-	})
+	row, err := a.s.AppendSummary(ctx, sessionID, toStoreSummary(sum))
 	if err != nil {
 		return compact.Summary{}, err
 	}
-	return compact.Summary{
-		ID:         row.ID,
-		FromSeq:    row.FromSeq,
-		ToSeq:      row.ToSeq,
-		Content:    row.Content,
-		Turns:      row.Turns,
-		Focus:      row.Focus,
-		Model:      row.Model,
-		Supersedes: row.Supersedes,
-	}, nil
+	return fromStoreSummary(row), nil
+}
+
+// LockedSummary, LegacyTail, AdoptLegacyTail, LockVersion and SessionVersion
+// map the event-mode store methods to the compactor's own types.
+func (a summaryStore) LockedSummary(ctx context.Context, sessionID string) (compact.Summary, bool, error) {
+	row, found, err := a.s.LockedSummary(ctx, sessionID)
+	if err != nil || !found {
+		return compact.Summary{}, found, err
+	}
+	return fromStoreSummary(row), true, nil
+}
+
+func (a summaryStore) LegacyTail(ctx context.Context, sessionID string) (compact.Summary, bool, error) {
+	row, found, err := a.s.LegacyTail(ctx, sessionID)
+	if err != nil || !found {
+		return compact.Summary{}, found, err
+	}
+	return fromStoreSummary(row), true, nil
+}
+
+func (a summaryStore) AdoptLegacyTail(ctx context.Context, sessionID string, expectLockedVersion, expectSessionVersion int) (compact.LockResult, bool, error) {
+	res, adopted, err := a.s.AdoptLegacyTail(ctx, sessionID, expectLockedVersion, expectSessionVersion)
+	if err != nil || !adopted {
+		return compact.LockResult{}, adopted, mapStoreErr(err)
+	}
+	return compact.LockResult{Row: fromStoreSummary(res.Row), CompactVersion: res.CompactVersion}, true, nil
+}
+
+func (a summaryStore) LockVersion(ctx context.Context, sessionID string, req compact.LockRequest) (compact.LockResult, error) {
+	row := req.New
+	res, err := a.s.LockVersion(ctx, sessionID, store.LockRequest{
+		ExpectedVersion:      req.ExpectedVersion,
+		ExpectUnlock:         req.ExpectUnlock,
+		ExpectSessionVersion: req.ExpectSessionVersion,
+		New:                  toStoreSummary(row),
+		Reason:               req.Reason,
+	})
+	if err != nil {
+		return compact.LockResult{}, mapStoreErr(err)
+	}
+	return compact.LockResult{Row: fromStoreSummary(res.Row), CompactVersion: res.CompactVersion}, nil
+}
+
+func (a summaryStore) SessionVersion(ctx context.Context, sessionID string) (compact.SessionVersion, error) {
+	sv, err := a.s.SessionVersion(ctx, sessionID)
+	if err != nil {
+		return compact.SessionVersion{}, err
+	}
+	out := compact.SessionVersion{
+		CompactVersion:       sv.CompactVersion,
+		CompactVersionReason: sv.CompactVersionReason,
+	}
+	if sv.CompactVersionAt != nil {
+		out.CompactVersionAt = *sv.CompactVersionAt
+	}
+	if sv.LastSentVersion != nil {
+		out.LastSentVersion = *sv.LastSentVersion
+	}
+	return out, nil
+}
+
+// mapStoreErr turns the store's conflict sentinels into the compactor's own.
+func mapStoreErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, store.ErrLockConflict):
+		return fmt.Errorf("%w: %v", compact.ErrLockConflict, err)
+	case errors.Is(err, store.ErrRecycleConflict):
+		return fmt.Errorf("%w: %v", compact.ErrRecycleConflict, err)
+	}
+	return err
+}
+
+func fromStoreSummary(row store.Summary) compact.Summary {
+	out := compact.Summary{
+		ID:                row.ID,
+		FromSeq:           row.FromSeq,
+		ToSeq:             row.ToSeq,
+		Content:           row.Content,
+		Turns:             row.Turns,
+		Focus:             row.Focus,
+		Model:             row.Model,
+		Supersedes:        row.Supersedes,
+		Version:           row.Version,
+		Locked:            row.Locked,
+		LockedSlot:        row.LockedSlot,
+		Kind:              row.Kind,
+		InputHash:         row.InputHash,
+		CacheKey:          row.CacheKey,
+		PromptVersion:     row.PromptVersion,
+		WatermarkPct:      row.WatermarkPct,
+		FilesHash:         row.FilesHash,
+		LegacyTailPending: row.LegacyTailPending,
+		LockedBaseVersion: row.LockedBaseVersion,
+	}
+	if row.LockedAt != nil {
+		out.LockedAt = *row.LockedAt
+	}
+	for _, s := range row.StubMap {
+		out.StubMap = append(out.StubMap, compact.Stub{Seq: s.Seq, Text: s.Text})
+	}
+	return out
+}
+
+func toStoreSummary(sum compact.Summary) store.Summary {
+	out := store.Summary{
+		ID:            sum.ID,
+		FromSeq:       sum.FromSeq,
+		ToSeq:         sum.ToSeq,
+		Content:       sum.Content,
+		Turns:         sum.Turns,
+		Focus:         sum.Focus,
+		Model:         sum.Model,
+		Supersedes:    sum.Supersedes,
+		Version:       sum.Version,
+		Locked:        sum.Locked,
+		LockedSlot:    sum.LockedSlot,
+		Kind:          sum.Kind,
+		InputHash:     sum.InputHash,
+		CacheKey:      sum.CacheKey,
+		PromptVersion: sum.PromptVersion,
+		WatermarkPct:  sum.WatermarkPct,
+		FilesHash:     sum.FilesHash,
+	}
+	if !sum.LockedAt.IsZero() {
+		t := sum.LockedAt
+		out.LockedAt = &t
+	}
+	for _, s := range sum.StubMap {
+		out.StubMap = append(out.StubMap, store.Stub{Seq: s.Seq, Text: s.Text})
+	}
+	return out
 }

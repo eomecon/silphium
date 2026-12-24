@@ -20,6 +20,7 @@ package compact
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -45,6 +46,18 @@ const (
 	// DefaultFallbackTurns is the old replay window, used only when a summary
 	// chain cannot be written at all.
 	DefaultFallbackTurns = 20
+
+	// DefaultWatermarkPercent is the safe watermark after an event, as a
+	// percent of Budget.
+	DefaultWatermarkPercent = 60
+	MinWatermarkPercent     = 10
+	MaxWatermarkPercent     = 95
+
+	// ModeEvent is the event-driven locked-version compactor (default).
+	ModeEvent = "event"
+	// ModeLegacy is the old progressive compactor, kept as the rollback
+	// switch (SILPHIUM_COMPACT_MODE=legacy).
+	ModeLegacy = "legacy"
 )
 
 // Cooldown bounds: 30s doubling to 300s. Single-user chat, so a 15 minute pause
@@ -100,13 +113,100 @@ type Summary struct {
 	Focus      string
 	Model      string
 	Supersedes string
+
+	Version       int
+	Locked        bool
+	LockedAt      time.Time
+	LockedSlot    string
+	Kind          string // summary | stub | legacy | ""
+	StubMap       []Stub
+	InputHash     string
+	CacheKey      string
+	PromptVersion string
+	WatermarkPct  int
+	FilesHash     string
+	// LegacyTailPending is a read-only marker from LockedSummary: the row is
+	// a legacy tail (locked=false, version NONE) newer than the locked row
+	// and must be adopted before the next event. Never stored.
+	LegacyTailPending bool
+	// LockedBaseVersion is a read-only marker from LockedSummary: the
+	// locked row's version (0 when none). For a legacy tail it is the old
+	// locked row's version, used as AdoptLegacyTail's CAS expectation.
+	LockedBaseVersion int
 }
 
-// Store is the persistence seam: the newest summary of a session and the
-// append-only write of the next one.
+// compact_version reasons (mirror store.Reason*).
+const (
+	ReasonCompress = "compress"
+	ReasonStub     = "stub"
+	ReasonManual   = "manual"
+	ReasonRecycle  = "recycle"
+	ReasonLegacy   = "legacy"
+)
+
+// Stub is one frozen tool-output placeholder in a locked version's stub map.
+type Stub struct {
+	Seq  int    `json:"seq"`
+	Text string `json:"text"`
+}
+
+// SessionVersion is the compact_version view read from the session row; the
+// compact_version is the context version, distinct from a summary row version.
+type SessionVersion struct {
+	CompactVersion       int
+	CompactVersionAt     time.Time
+	CompactVersionReason string
+	LastSentVersion      int
+}
+
+// LockRequest is the input of LockVersion (mirror of store.LockRequest).
+type LockRequest struct {
+	// ExpectedVersion is the locked row version read before this write; 0
+	// when there is none.
+	ExpectedVersion int
+	// ExpectUnlock is 1 when a locked row existed, 0 otherwise.
+	ExpectUnlock int
+	// ExpectSessionVersion is session.compact_version read before this write
+	// (0 when absent). Always checked.
+	ExpectSessionVersion int
+	// New carries the row fields; Version is assigned by the store.
+	New Summary
+	// Reason is session.compact_version_reason: compress | stub | manual.
+	Reason string
+}
+
+// LockResult is what LockVersion and AdoptLegacyTail return: the row written
+// and the session context version after the write (SV+1).
+type LockResult struct {
+	Row            Summary
+	CompactVersion int
+}
+
+var (
+	ErrLockConflict    = errors.New("compact: lock conflict")
+	ErrRecycleConflict = errors.New("compact: recycle conflict")
+)
+
+// Store is the persistence seam: the summary chain plus the event-mode locked
+// version operations.
 type Store interface {
+	// LatestSummary / AppendSummary are the legacy (progressive) path's seam.
 	LatestSummary(ctx context.Context, sessionID string) (Summary, bool, error)
 	AppendSummary(ctx context.Context, sessionID string, s Summary) (Summary, error)
+
+	// LockedSummary returns the locked version with the largest to_seq; a
+	// newer legacy tail is returned with LegacyTailPending=true.
+	LockedSummary(ctx context.Context, sessionID string) (Summary, bool, error)
+	// LegacyTail returns the newest legacy tail row (locked=false, version
+	// NONE), found=false when there is none.
+	LegacyTail(ctx context.Context, sessionID string) (Summary, bool, error)
+	// AdoptLegacyTail promotes the newest legacy tail to locked (B2).
+	AdoptLegacyTail(ctx context.Context, sessionID string, expectLockedVersion, expectSessionVersion int) (LockResult, bool, error)
+	// LockVersion atomically unlocks the old locked row, inserts the new one
+	// and bumps session.compact_version.
+	LockVersion(ctx context.Context, sessionID string, req LockRequest) (LockResult, error)
+	// SessionVersion returns compact_version/reason/at/last_sent_version.
+	SessionVersion(ctx context.Context, sessionID string) (SessionVersion, error)
 }
 
 // Summarizer is the model half: one request, one eight-section summary back.
@@ -159,6 +259,12 @@ type Compactor struct {
 	ToolKeepTurns   int
 	FallbackTurns   int
 
+	// WatermarkPercent is the safe watermark after an event, percent of
+	// Budget. Zero means DefaultWatermarkPercent. Ignored in legacy mode.
+	WatermarkPercent int
+	// Mode is ModeEvent (default, "" treated as event) or ModeLegacy.
+	Mode string
+
 	// Extractor distils candidates from the segment about to be folded. nil
 	// disables pre-compaction extraction.
 	Extractor Extractor
@@ -210,6 +316,50 @@ type Result struct {
 	Skipped bool
 	// Note is the one human-readable reason for the ladder rung taken.
 	Note string
+
+	// Version is the session.compact_version in force after this pass (the
+	// context version, distinct from a row's Version).
+	Version int
+	// Locked means the result corresponds to a locked version.
+	Locked bool
+	// Watermark is the resolved watermark percent (also set in legacy mode
+	// for display).
+	Watermark int
+	// FromCache is reserved for M2; always false in M1.
+	FromCache bool
+	// Kind is the effective locked version's kind: summary | stub | legacy | "".
+	Kind string
+	// Stubbed counts stubs frozen into stub_map by this event.
+	Stubbed int
+	// LockedRowVersion is the effective locked row's version (row sequence).
+	LockedRowVersion int
+	// Conflict is true when another writer won the race and this pass sends
+	// the row they wrote.
+	Conflict bool
+	// ConflictFrom / ConflictTo are the context versions across a conflict.
+	ConflictFrom int
+	ConflictTo   int
+}
+
+// mode resolves the compaction mode ("" -> event).
+func (c *Compactor) mode() string {
+	if c.Mode == ModeLegacy {
+		return ModeLegacy
+	}
+	return ModeEvent
+}
+
+// watermarkPercent resolves the watermark: 0 -> DefaultWatermarkPercent.
+func (c *Compactor) watermarkPercent() int {
+	if c.WatermarkPercent > 0 {
+		return c.WatermarkPercent
+	}
+	return DefaultWatermarkPercent
+}
+
+// watermark is W = floor(budget * pct / 100).
+func (c *Compactor) watermark() int {
+	return c.budget() * c.watermarkPercent() / 100
 }
 
 // budget resolves the token budget.
@@ -303,6 +453,35 @@ func (c *Compactor) logf(format string, args ...any) {
 // context cancellation, where the caller is already leaving.
 func (c *Compactor) Prepare(ctx context.Context, sessionID string, turns []Turn, force bool, focus string) (Result, error) {
 	focus = strings.TrimSpace(focus)
+	if c.mode() == ModeLegacy {
+		return c.prepareLegacy(ctx, sessionID, turns, force, focus)
+	}
+	return c.prepareEvent(ctx, sessionID, turns, force, focus, false)
+}
+
+// PrepareFresh is /compact --fresh: recompact from seq 1 with no Previous.
+// noCache is reserved for M2 and ignored in M1.
+func (c *Compactor) PrepareFresh(ctx context.Context, sessionID string, turns []Turn, focus string, noCache bool) (Result, error) {
+	focus = strings.TrimSpace(focus)
+	if c.mode() == ModeLegacy {
+		// legacy does not support --fresh (design O7): behave as plain force.
+		return c.prepareLegacy(ctx, sessionID, turns, true, focus)
+	}
+	return c.prepareEvent(ctx, sessionID, turns, true, focus, true)
+}
+
+// Locked returns the locked version for the resume banner (no LatestSummary
+// fallback).
+func (c *Compactor) Locked(ctx context.Context, sessionID string) (Summary, bool, error) {
+	if c.Store == nil || sessionID == "" {
+		return Summary{}, false, nil
+	}
+	return c.Store.LockedSummary(ctx, sessionID)
+}
+
+// prepareLegacy is the original progressive path, kept unchanged for
+// SILPHIUM_COMPACT_MODE=legacy.
+func (c *Compactor) prepareLegacy(ctx context.Context, sessionID string, turns []Turn, force bool, focus string) (Result, error) {
 
 	var prev Summary
 	var hasPrev bool
@@ -626,7 +805,7 @@ func (c *Compactor) trimTools(turns []Turn) ([]Turn, int) {
 		if n <= c.toolStubRunes() {
 			continue
 		}
-		out[i].Content = fmt.Sprintf("[工具输出已省略 %d 字符，可用 search_turns 取回]", n)
+		out[i].Content = stubText(n)
 		trimmed++
 	}
 	return out, trimmed

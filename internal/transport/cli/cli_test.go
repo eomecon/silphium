@@ -25,6 +25,8 @@ type fakeStore struct {
 	turns     []store.Turn
 	summaries []compact.Summary
 	seq       int
+	// summaryVersion is the fake's session.compact_version.
+	summaryVersion int
 	// cfg and status are what Doctor reads. Tests that care about the schema
 	// verdict set them; the zero values keep every other test schema-ready on
 	// the default connection.
@@ -185,6 +187,136 @@ func (s *fakeStore) AppendSummary(_ context.Context, _ string, sum compact.Summa
 	sum.ID = fmt.Sprintf("conversation_summary:%d", len(s.summaries)+1)
 	s.summaries = append(s.summaries, sum)
 	return sum, nil
+}
+
+// The event-mode Store methods mirror the compact package's fake (compact
+// package tests): enough for the CLI tests that drive the event path.
+func (s *fakeStore) lockedIndex() int {
+	for i := len(s.summaries) - 1; i >= 0; i-- {
+		if s.summaries[i].Locked {
+			return i
+		}
+	}
+	return -1
+}
+
+func (s *fakeStore) legacyTailIndex() int {
+	best := -1
+	for i := len(s.summaries) - 1; i >= 0; i-- {
+		r := s.summaries[i]
+		if r.Locked || r.Version != 0 || r.Kind != "legacy" {
+			continue
+		}
+		if best == -1 || r.ToSeq > s.summaries[best].ToSeq {
+			best = i
+		}
+	}
+	return best
+}
+
+func (s *fakeStore) LockedSummary(_ context.Context, _ string) (compact.Summary, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	li, ti := s.lockedIndex(), s.legacyTailIndex()
+	if ti >= 0 && (li < 0 || s.summaries[ti].ToSeq > s.summaries[li].ToSeq) {
+		out := s.summaries[ti]
+		out.LegacyTailPending = true
+		if li >= 0 {
+			out.LockedBaseVersion = s.summaries[li].Version
+		}
+		return out, true, nil
+	}
+	if li >= 0 {
+		out := s.summaries[li]
+		out.LockedBaseVersion = out.Version
+		return out, true, nil
+	}
+	return compact.Summary{}, false, nil
+}
+
+func (s *fakeStore) LegacyTail(_ context.Context, _ string) (compact.Summary, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ti := s.legacyTailIndex()
+	if ti < 0 {
+		return compact.Summary{}, false, nil
+	}
+	return s.summaries[ti], true, nil
+}
+
+func (s *fakeStore) AdoptLegacyTail(_ context.Context, _ string, expectLockedVersion, expectSessionVersion int) (compact.LockResult, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.summaryVersion != expectSessionVersion {
+		return compact.LockResult{}, false, compact.ErrRecycleConflict
+	}
+	li, ti := s.lockedIndex(), s.legacyTailIndex()
+	if ti < 0 || (li >= 0 && s.summaries[ti].ToSeq <= s.summaries[li].ToSeq) {
+		return compact.LockResult{}, false, nil
+	}
+	if li >= 0 && s.summaries[li].Version != expectLockedVersion {
+		return compact.LockResult{}, false, compact.ErrLockConflict
+	}
+	mx := 0
+	for _, r := range s.summaries {
+		if r.Version > mx {
+			mx = r.Version
+		}
+	}
+	if li >= 0 {
+		s.summaries[li].Locked = false
+		s.summaries[li].LockedSlot = ""
+	}
+	s.summaries[ti].Locked = true
+	s.summaries[ti].Version = mx + 1
+	s.summaries[ti].LockedSlot = "session:t"
+	s.summaries[ti].LockedAt = time.Now()
+	s.summaryVersion++
+	return compact.LockResult{Row: s.summaries[ti], CompactVersion: s.summaryVersion}, true, nil
+}
+
+func (s *fakeStore) LockVersion(_ context.Context, _ string, req compact.LockRequest) (compact.LockResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.summaryVersion != req.ExpectSessionVersion {
+		return compact.LockResult{}, compact.ErrRecycleConflict
+	}
+	li := s.lockedIndex()
+	if li >= 0 && s.summaries[li].Version != req.ExpectedVersion {
+		return compact.LockResult{}, compact.ErrLockConflict
+	}
+	if li < 0 && (req.ExpectedVersion != 0 || req.ExpectUnlock != 0) {
+		return compact.LockResult{}, compact.ErrLockConflict
+	}
+	mx := 0
+	for _, r := range s.summaries {
+		if r.Version > mx {
+			mx = r.Version
+		}
+	}
+	if li >= 0 {
+		s.summaries[li].Locked = false
+		s.summaries[li].LockedSlot = ""
+	}
+	row := req.New
+	row.ID = fmt.Sprintf("conversation_summary:%d", len(s.summaries)+1)
+	row.Version = mx + 1
+	row.Locked = true
+	row.LockedSlot = "session:t"
+	row.LockedAt = time.Now()
+	if row.Kind == "stub" {
+		row.InputHash = ""
+		row.CacheKey = ""
+	}
+	s.summaries = append(s.summaries, row)
+	s.summaryVersion++
+	return compact.LockResult{Row: row, CompactVersion: s.summaryVersion}, nil
+}
+
+func (s *fakeStore) SessionVersion(_ context.Context, _ string) (compact.SessionVersion, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return compact.SessionVersion{CompactVersion: s.summaryVersion}, nil
 }
 
 func (s *fakeStore) AppendTurn(ctx context.Context, sessionID, role, content string, interrupted bool) (store.Turn, error) {

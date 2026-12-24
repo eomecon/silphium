@@ -145,6 +145,7 @@ func runReplay(sc replayScenario, outDir string) (replayMetrics, error) {
 		MainModel:     "replay-deterministic",
 		Budget:        sc.Budget,
 		FallbackTurns: 4,
+		Mode:          replayMode(),
 	}
 
 	var records []replayRecord
@@ -365,4 +366,13 @@ func truncateRunes(s string, n int) string {
 		return s
 	}
 	return string(runes[:n])
+}
+
+// replayMode reads SILPHIUM_COMPACT_MODE for the harness; the default for the
+// baseline script is legacy until C4 wires the env var into main.
+func replayMode() string {
+	if m := os.Getenv("SILPHIUM_COMPACT_MODE"); m == compact.ModeEvent || m == compact.ModeLegacy {
+		return m
+	}
+	return compact.ModeLegacy
 }

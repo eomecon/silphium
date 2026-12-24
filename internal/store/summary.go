@@ -58,6 +58,12 @@ type Summary struct {
 	// than the locked row and must be adopted before the next event. Never
 	// stored.
 	LegacyTailPending bool
+	// LockedBaseVersion is a read-only marker set by LockedSummary: the
+	// version of the locked row (0 when there is none). For a legacy tail it
+	// is the old locked row's version, which AdoptLegacyTail needs as its CAS
+	// expectation and the report shows as the effective locked row version.
+	// Never stored.
+	LockedBaseVersion int
 }
 
 // Stub is one frozen tool-output placeholder in a locked version's stub map.
