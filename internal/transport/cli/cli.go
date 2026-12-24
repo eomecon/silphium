@@ -180,6 +180,11 @@ type App struct {
 	// lastCandidates is the list /memo printed, so /adopt <n> means the row the
 	// user just read.
 	lastCandidates []core.Item
+
+	// lastVersion is the context version (session.compact_version) the last
+	// context assembly or forced compaction returned. M3's SetLastSentVersion
+	// writes it after a complete reply; M1 only records it in memory.
+	lastVersion int
 }
 
 // maxTurns resolves the replay window.
