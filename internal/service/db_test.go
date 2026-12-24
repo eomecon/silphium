@@ -216,14 +216,17 @@ func TestDBStart_CreatesDataDir(t *testing.T) {
 		t.Fatal("DataDir already exists before Start()")
 	}
 
-	// Start will fail (no surreal binary or no WebSocket), but the data
-	// directory should be created before that happens — IF findSurrealBin
-	// succeeds. If it doesn't, the dir is never created.
-	_ = svc.Start(context.Background())
+	// If the surreal binary is installed, Start() actually launches it and
+	// blocks until the health check passes; stop it afterwards so it does not
+	// outlive the test and interfere with the other tests on this port.
+	err := svc.Start(context.Background())
+	if err == nil {
+		t.Cleanup(func() { _ = svc.Stop() })
+	}
 
 	// We only assert the dir was created when the binary was found.
-	if _, err := findSurrealBin(); err == nil {
-		if info, err := os.Stat(cfg.DataDir); err != nil || !info.IsDir() {
+	if _, lookErr := findSurrealBin(); lookErr == nil {
+		if info, statErr := os.Stat(cfg.DataDir); statErr != nil || !info.IsDir() {
 			t.Error("Start() did not create DataDir")
 		}
 	}
