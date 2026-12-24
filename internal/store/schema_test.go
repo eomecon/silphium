@@ -60,3 +60,36 @@ func TestSchemaStatusDescribeReady(t *testing.T) {
 		t.Errorf("ready description should list nothing missing, got:\n%s", got)
 	}
 }
+
+// TestRequiredFieldsCoverLockColumns: the 0012 locked-version columns and the
+// unique lock-slot index must be part of what doctor checks, otherwise a
+// database missing them reports Ready and the first locked write fails.
+func TestRequiredFieldsCoverLockColumns(t *testing.T) {
+	fields := map[string]bool{}
+	for _, f := range requiredFields["conversation_summary"] {
+		fields[f] = true
+	}
+	for _, want := range []string{"version", "locked", "locked_slot", "kind", "stub_map", "input_hash", "cache_key", "prompt_version", "watermark_pct"} {
+		if !fields[want] {
+			t.Errorf("requiredFields[conversation_summary] missing %q: %v", want, requiredFields["conversation_summary"])
+		}
+	}
+	sessionFields := map[string]bool{}
+	for _, f := range requiredFields["session"] {
+		sessionFields[f] = true
+	}
+	for _, want := range []string{"compact_version", "compact_version_at", "compact_version_reason", "last_sent_version"} {
+		if !sessionFields[want] {
+			t.Errorf("requiredFields[session] missing %q: %v", want, requiredFields["session"])
+		}
+	}
+	found := false
+	for _, idx := range requiredIndexes["conversation_summary"] {
+		if idx == "conversation_summary_locked_slot" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("requiredIndexes[conversation_summary] missing conversation_summary_locked_slot: %v", requiredIndexes["conversation_summary"])
+	}
+}
