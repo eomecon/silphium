@@ -67,6 +67,8 @@ func run(args []string) error {
 		return runDB(args[1:])
 	case "gateway":
 		return runGateway(args[1:])
+	case "setup":
+		return runSetup(args[1:])
 	case "version", "-v", "--version":
 		fmt.Println(version)
 		return nil
@@ -89,6 +91,7 @@ func usage() {
   silphium update   换二进制并迁移 schema（一条命令完成升级）
   silphium db       管理 SurrealDB（start/stop/status/restart/reload/schema）
   silphium gateway  管理 API 网关（start/stop/status/restart/reload）
+  silphium setup    新机器一键初始化（配置 + surreal + DB + schema + 网关 + agent 配置）
   silphium version  打印版本
 
 sessions 参数:

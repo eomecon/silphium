@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.0 - 2026-12-24
+
+这一版加了服务管理（DB + Gateway）、工具输出压缩代理、指标观测与一键初始化。
+
+- **服务管理**：`silphium db` 管理 SurrealDB（start/stop/status/restart/reload/schema），
+  `silphium gateway` 管理 API 网关（start/stop/status/restart/reload）。
+  - PID 文件带文件锁，避免并发启动；子进程独立会话，父进程退出不影响
+  - `gateway start` 自动检查并启动 DB 依赖
+  - 首次运行自动创建 `~/.silphium/config.toml`（默认值，已有配置不覆盖）
+  - 默认端口：DB `127.0.0.1:20180`，Gateway `127.0.0.1:20188`
+- **Gateway 工具输出压缩**：代理三种 API 格式并在转发前压缩旧工具输出
+  - `/v1/messages`（Anthropic）、`/v1/responses`（OpenAI Responses）、`/v1/chat/completions`（OpenAI Chat）
+  - 按内容类型（JSON/代码/日志/散文）压缩，保留错误行，保护最近 N 个工具结果
+  - 实测大工具输出可减少 ~88% 字节
+- **观测**：`GET /stats` 返回 JSON 指标（请求数、压缩数、字节前后、节省率、平均延迟、
+  按端点统计、最近 100 条请求）；`GET /ui`（及 `/`）提供自包含 HTML 仪表盘
+- **`silphium setup` 一键初始化**：写默认配置、缺则安装 SurrealDB、启动 DB、应用 schema、
+  启动 Gateway，并把 Claude Code / Codex 的配置文件指向 Gateway。幂等，`--no-agents` 跳过 agent 配置
+- **`silphium chat` 自动探测 Gateway**：未显式设置 `SILPHIUM_BASE_URL` 时探测 20188 的 `/health`
+
 ## 0.3.0 - 2026-12-15
 
 这一版加了一个命令，并把「schema 不对」从一句笼统的报错变成能定位的诊断。
