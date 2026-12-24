@@ -50,9 +50,10 @@ func (s *Server) Start(ctx context.Context) error {
 	// Health endpoint
 	mux.HandleFunc("/health", s.handleHealth)
 
-	// Proxy endpoints: OpenAI Chat format and Anthropic Messages format.
+	// Proxy endpoints: OpenAI Chat, Anthropic Messages, OpenAI Responses.
 	mux.HandleFunc("/v1/chat/completions", s.handleChatCompletions)
 	mux.HandleFunc("/v1/messages", s.handleAnthropicMessages)
+	mux.HandleFunc("/v1/responses", s.handleResponses)
 
 	addr := fmt.Sprintf("%s:%d", s.config.Host, s.config.Port)
 	s.httpServer = &http.Server{
@@ -107,6 +108,11 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 // (used by Claude Code and other Anthropic-compatible agents).
 func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request) {
 	s.proxy(w, r, "/v1/messages", s.compressor.CompressAnthropicRequest)
+}
+
+// handleResponses handles OpenAI Responses API requests (used by Codex).
+func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
+	s.proxy(w, r, "/v1/responses", s.compressor.CompressResponsesRequest)
 }
 
 // proxy compresses a request body and forwards it to the upstream, then

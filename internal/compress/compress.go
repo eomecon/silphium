@@ -162,6 +162,55 @@ func (c *Compressor) CompressAnthropicRequest(req map[string]interface{}) (map[s
 	return req, compressed
 }
 
+// CompressResponsesRequest compresses tool outputs in an OpenAI Responses API
+// request (used by Codex). Tool results are items of type
+// "function_call_output" carrying the output in their "output" field:
+//
+//	{"type": "function_call_output", "call_id": "...", "output": "..."}
+//
+// The newest keepRecent results are left untouched.
+func (c *Compressor) CompressResponsesRequest(req map[string]interface{}) (map[string]interface{}, bool) {
+	items, ok := req["input"].([]interface{})
+	if !ok {
+		return req, false
+	}
+
+	// Count function_call_output items from the end so the newest N stay intact.
+	toolCount := 0
+	for i := len(items) - 1; i >= 0; i-- {
+		item, ok := items[i].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if item["type"] == "function_call_output" {
+			toolCount++
+		}
+	}
+
+	compressed := false
+	toolIndex := 0
+	for i := 0; i < len(items); i++ {
+		item, ok := items[i].(map[string]interface{})
+		if !ok || item["type"] != "function_call_output" {
+			continue
+		}
+		toolIndex++
+		if toolIndex > toolCount-c.keepRecent {
+			continue
+		}
+		output, ok := item["output"].(string)
+		if !ok || len(output) < c.minChars {
+			continue
+		}
+		if cc := c.CompressContent(output); cc != output {
+			item["output"] = cc
+			compressed = true
+		}
+	}
+
+	return req, compressed
+}
+
 // CompressContent compresses a single content string.
 func (c *Compressor) CompressContent(content string) string {
 	// Detect content type
