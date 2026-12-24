@@ -50,8 +50,9 @@ func (s *Server) Start(ctx context.Context) error {
 	// Health endpoint
 	mux.HandleFunc("/health", s.handleHealth)
 
-	// Proxy endpoint
+	// Proxy endpoints: OpenAI Chat format and Anthropic Messages format.
 	mux.HandleFunc("/v1/chat/completions", s.handleChatCompletions)
+	mux.HandleFunc("/v1/messages", s.handleAnthropicMessages)
 
 	addr := fmt.Sprintf("%s:%d", s.config.Host, s.config.Port)
 	s.httpServer = &http.Server{
@@ -97,8 +98,26 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleChatCompletions handles chat completion requests.
+// handleChatCompletions handles OpenAI Chat completion requests.
 func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+	s.proxy(w, r, "/v1/chat/completions", s.compressor.CompressRequest)
+}
+
+// handleAnthropicMessages handles Anthropic Messages API requests
+// (used by Claude Code and other Anthropic-compatible agents).
+func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request) {
+	s.proxy(w, r, "/v1/messages", s.compressor.CompressAnthropicRequest)
+}
+
+// proxy compresses a request body and forwards it to the upstream, then
+// streams the response back. The path is appended to the upstream base and
+// compress is the format-specific compressor for the request body.
+func (s *Server) proxy(
+	w http.ResponseWriter,
+	r *http.Request,
+	path string,
+	compress func(map[string]interface{}) (map[string]interface{}, bool),
+) {
 	s.mu.Lock()
 	s.requests++
 	s.mu.Unlock()
@@ -120,7 +139,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 
 	// Compress if enabled
 	if s.config.Compress {
-		if compressed, ok := s.compressor.CompressRequest(req); ok {
+		if compressed, ok := compress(req); ok {
 			s.mu.Lock()
 			s.compressed++
 			s.mu.Unlock()
@@ -128,10 +147,9 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Forward to upstream
-	// Strip trailing /v1 from upstream to avoid double /v1/v1 path
+	// Forward to upstream; strip trailing /v1 to avoid double /v1/v1 path
 	upstreamBase := strings.TrimSuffix(s.config.Upstream, "/v1")
-	upstreamURL := upstreamBase + "/v1/chat/completions"
+	upstreamURL := upstreamBase + path
 	proxyReq, err := http.NewRequest("POST", upstreamURL, nil)
 	if err != nil {
 		http.Error(w, "create proxy request failed", http.StatusInternalServerError)
@@ -162,7 +180,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 
-	// Copy response headers using Set to avoid overwriting issues
+	// Copy response headers
 	for k, vs := range resp.Header {
 		for _, v := range vs {
 			w.Header().Add(k, v)

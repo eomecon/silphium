@@ -183,6 +183,108 @@ func TestHandleChatCompletionsCompressesToolOutput(t *testing.T) {
 	}
 }
 
+func TestHandleAnthropicMessagesCompressesToolResults(t *testing.T) {
+	var receivedPath string
+	var receivedBody []byte
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedPath = r.URL.Path
+		receivedBody, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	srv := NewServer(newTestConfig(upstream.URL))
+
+	// Anthropic Messages format: an assistant tool_use followed by a user
+	// tool_result with a large log output.
+	largeTool := "2024-01-15 10:30:45 ERROR something failed\n" + strings.Repeat("2024-01-15 10:30:46 INFO line\n", 200)
+	messages := []interface{}{
+		map[string]interface{}{"role": "user", "content": "run the build"},
+		map[string]interface{}{
+			"role": "assistant",
+			"content": []interface{}{
+				map[string]interface{}{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": map[string]interface{}{"command": "make"}},
+			},
+		},
+		map[string]interface{}{
+			"role": "user",
+			"content": []interface{}{
+				map[string]interface{}{"type": "tool_result", "tool_use_id": "toolu_1", "content": largeTool},
+			},
+		},
+		// 4 recent tool results (keepRecent=4) that should be preserved.
+		map[string]interface{}{
+			"role": "user",
+			"content": []interface{}{
+				map[string]interface{}{"type": "tool_result", "tool_use_id": "toolu_2", "content": "recent1"},
+			},
+		},
+		map[string]interface{}{
+			"role": "user",
+			"content": []interface{}{
+				map[string]interface{}{"type": "tool_result", "tool_use_id": "toolu_3", "content": "recent2"},
+			},
+		},
+		map[string]interface{}{
+			"role": "user",
+			"content": []interface{}{
+				map[string]interface{}{"type": "tool_result", "tool_use_id": "toolu_4", "content": "recent3"},
+			},
+		},
+		map[string]interface{}{
+			"role": "user",
+			"content": []interface{}{
+				map[string]interface{}{"type": "tool_result", "tool_use_id": "toolu_5", "content": "recent4"},
+			},
+		},
+	}
+	payload, _ := json.Marshal(map[string]interface{}{"model": "claude-test", "messages": messages})
+
+	req := httptest.NewRequest("POST", "/v1/messages", bytes.NewReader(payload))
+	w := httptest.NewRecorder()
+	srv.handleAnthropicMessages(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if receivedPath != "/v1/messages" {
+		t.Errorf("upstream path = %q, want /v1/messages", receivedPath)
+	}
+	if len(receivedBody) >= len(payload) {
+		t.Errorf("upstream body not compressed: %d vs original %d", len(receivedBody), len(payload))
+	}
+}
+
+func TestHandleAnthropicMessagesProxiesUntouchedWhenSmall(t *testing.T) {
+	var receivedBody []byte
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedBody, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	srv := NewServer(newTestConfig(upstream.URL))
+	payload, _ := json.Marshal(map[string]interface{}{
+		"model": "claude-test",
+		"messages": []interface{}{
+			map[string]interface{}{"role": "user", "content": "hi"},
+		},
+	})
+
+	req := httptest.NewRequest("POST", "/v1/messages", bytes.NewReader(payload))
+	w := httptest.NewRecorder()
+	srv.handleAnthropicMessages(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if !strings.Contains(string(receivedBody), `"model":"claude-test"`) {
+		t.Errorf("upstream body missing model: %s", receivedBody)
+	}
+}
+
 func TestHandleChatCompletionsSSEStreaming(t *testing.T) {
 	// Upstream returns SSE stream
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
