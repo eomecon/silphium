@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -300,5 +302,269 @@ func TestMigration0012BackfillAndReplay(t *testing.T) {
 				t.Fatalf("replay affected %d rows, want 0:\n%s", len(q.Result), stmt)
 			}
 		}
+	}
+}
+
+// seedLocked creates a locked row directly and sets session.compact_version,
+// the state a previous compaction or recycle would leave behind.
+func seedLocked(t *testing.T, s *Store, ctx context.Context, sessionID string, version, toSeq, sv int, kind, reason string) {
+	t.Helper()
+	if _, err := surrealdb.Query[any](ctx, s.db, `
+		CREATE conversation_summary SET session = type::record($sid), from_seq = 1, to_seq = $to,
+			content = $content, turns = 1, model = 'm', created_at = time::now(),
+			version = $v, locked = true, locked_slot = $sid, locked_at = time::now(), kind = $kind,
+			stub_map = [], prompt_version = 'summary-v1', watermark_pct = 60;`,
+		map[string]any{"sid": sessionID, "to": toSeq, "content": fmt.Sprintf("v%d summary", version), "v": version, "kind": kind}); err != nil {
+		t.Fatalf("seed locked row: %v", err)
+	}
+	if sv > 0 {
+		if _, err := surrealdb.Query[any](ctx, s.db, `
+			UPDATE type::record($sid) SET compact_version = $sv, compact_version_reason = $reason, compact_version_at = time::now();`,
+			map[string]any{"sid": sessionID, "sv": sv, "reason": reason}); err != nil {
+			t.Fatalf("seed session version: %v", err)
+		}
+	}
+}
+
+// TestLockVersionTransaction covers the success path, both CAS failures and
+// the B1 non-regression after two recycles, against the real database.
+func TestLockVersionTransaction(t *testing.T) {
+	s, ctx := freshTestStore(t)
+	session, err := s.CreateSession(ctx, "锁定事务")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	// First event: no locked row yet, compact_version 0.
+	req := LockRequest{
+		ExpectedVersion: 0, ExpectUnlock: 0, ExpectSessionVersion: 0,
+		New: Summary{FromSeq: 1, ToSeq: 10, Content: "first summary", Turns: 3, Model: "m", Kind: "summary",
+			StubMap: []Stub{}, PromptVersion: "summary-v1", WatermarkPct: 60, InputHash: "ih1"},
+		Reason: ReasonCompress,
+	}
+	res, err := s.LockVersion(ctx, session.ID, req)
+	if err != nil {
+		t.Fatalf("LockVersion(first): %v", err)
+	}
+	if res.Row.Version != 1 || res.Row.ToSeq != 10 || !res.Row.Locked || res.Row.Kind != "summary" || res.Row.LockedSlot != session.ID {
+		t.Fatalf("first locked row = %+v", res.Row)
+	}
+	if res.CompactVersion != 1 {
+		t.Fatalf("CompactVersion = %d, want 1", res.CompactVersion)
+	}
+	if res.Row.StubMap == nil || len(res.Row.StubMap) != 0 {
+		t.Fatalf("stub_map should be an empty slice, got %#v", res.Row.StubMap)
+	}
+	if res.Row.InputHash != "ih1" || res.Row.PromptVersion != "summary-v1" || res.Row.WatermarkPct != 60 || res.Row.LockedAt == nil {
+		t.Fatalf("summary columns not persisted: %+v", res.Row)
+	}
+	sv, err := s.SessionVersion(ctx, session.ID)
+	if err != nil || sv.CompactVersion != 1 || sv.CompactVersionReason != ReasonCompress || sv.CompactVersionAt == nil {
+		t.Fatalf("SessionVersion after first = %+v, %v", sv, err)
+	}
+
+	// Stale ExpectedVersion: conflict and the database is unchanged.
+	_, err = s.LockVersion(ctx, session.ID, LockRequest{
+		ExpectedVersion: 0, ExpectUnlock: 0, ExpectSessionVersion: 1,
+		New: Summary{FromSeq: 11, ToSeq: 20, Content: "should not land", Turns: 2, Model: "m", Kind: "summary"}, Reason: ReasonCompress,
+	})
+	if !errors.Is(err, ErrLockConflict) {
+		t.Fatalf("stale ExpectedVersion error = %v, want ErrLockConflict", err)
+	}
+	got, found, err := s.LockedSummary(ctx, session.ID)
+	if err != nil || !found || got.Version != 1 || got.Content != "first summary" {
+		t.Fatalf("after stale CAS LockedSummary = %+v, %v, %v", got, found, err)
+	}
+	sv, _ = s.SessionVersion(ctx, session.ID)
+	if sv.CompactVersion != 1 {
+		t.Fatalf("compact_version changed after rolled-back conflict: %d", sv.CompactVersion)
+	}
+
+	// Wrong expectSessionVersion (a recycle happened after the read): rejected.
+	_, err = s.LockVersion(ctx, session.ID, LockRequest{
+		ExpectedVersion: 1, ExpectUnlock: 1, ExpectSessionVersion: 0,
+		New: Summary{FromSeq: 11, ToSeq: 20, Content: "recycle conflict", Turns: 2, Model: "m", Kind: "summary"}, Reason: ReasonCompress,
+	})
+	if !errors.Is(err, ErrRecycleConflict) {
+		t.Fatalf("expectSessionVersion mismatch error = %v, want ErrRecycleConflict", err)
+	}
+	got, _, _ = s.LockedSummary(ctx, session.ID)
+	if got.Version != 1 {
+		t.Fatalf("after recycle conflict locked version = %d, want 1", got.Version)
+	}
+
+	// Second event: supersedes the first row, old row unlocked.
+	res2, err := s.LockVersion(ctx, session.ID, LockRequest{
+		ExpectedVersion: 1, ExpectUnlock: 1, ExpectSessionVersion: 1,
+		New: Summary{FromSeq: 1, ToSeq: 20, Content: "second summary", Turns: 4, Model: "m", Kind: "summary",
+			Supersedes: res.Row.ID, StubMap: []Stub{{Seq: 3, Text: "stub"}}, PromptVersion: "summary-v1", WatermarkPct: 60, InputHash: "ih2"},
+		Reason: ReasonCompress,
+	})
+	if err != nil {
+		t.Fatalf("LockVersion(second): %v", err)
+	}
+	if res2.Row.Version != 2 || res2.Row.Supersedes != res.Row.ID || res2.Row.ToSeq != 20 || res2.CompactVersion != 2 {
+		t.Fatalf("second LockResult = %+v", res2)
+	}
+	if len(res2.Row.StubMap) != 1 || res2.Row.StubMap[0].Seq != 3 || res2.Row.StubMap[0].Text != "stub" {
+		t.Fatalf("stub_map not persisted: %#v", res2.Row.StubMap)
+	}
+	locked, found, err := s.LockedSummary(ctx, session.ID)
+	if err != nil || !found || locked.ID != res2.Row.ID || locked.Version != 2 {
+		t.Fatalf("LockedSummary after second = %+v, %v, %v", locked, found, err)
+	}
+	type oldRow struct {
+		Locked     *bool   `json:"locked"`
+		LockedSlot *string `json:"locked_slot"`
+	}
+	olds, err := list[oldRow](ctx, s.db, `SELECT locked, locked_slot FROM type::record($id);`, map[string]any{"id": res.Row.ID})
+	if err != nil || len(olds) != 1 || olds[0].Locked == nil || *olds[0].Locked || olds[0].LockedSlot != nil {
+		t.Fatalf("old row after second = %+v, %v", olds, err)
+	}
+
+	// kind=stub: input_hash must be NONE, stub_map [] accepted, cache_key NONE.
+	stubRes, err := s.LockVersion(ctx, session.ID, LockRequest{
+		ExpectedVersion: 2, ExpectUnlock: 1, ExpectSessionVersion: 2,
+		New: Summary{FromSeq: 1, ToSeq: 20, Content: "second summary", Turns: 4, Model: "m", Kind: "stub",
+			StubMap: []Stub{}, PromptVersion: "summary-v1", WatermarkPct: 60, InputHash: "must-be-dropped"},
+		Reason: ReasonStub,
+	})
+	if err != nil {
+		t.Fatalf("LockVersion(stub): %v", err)
+	}
+	if stubRes.Row.Version != 3 || stubRes.CompactVersion != 3 || stubRes.Row.Kind != "stub" {
+		t.Fatalf("stub LockResult = %+v", stubRes)
+	}
+	if stubRes.Row.InputHash != "" || stubRes.Row.CacheKey != "" {
+		t.Fatalf("stub row input_hash/cache_key = %q/%q, want NONE", stubRes.Row.InputHash, stubRes.Row.CacheKey)
+	}
+}
+
+// TestLockVersionAfterRecyclesDoesNotRegress: B1. A locked row v1 with
+// compact_version 3 (two recycles) -> new row v2, compact_version 4; then
+// v3 / 5. compact_version never goes backwards.
+func TestLockVersionAfterRecyclesDoesNotRegress(t *testing.T) {
+	s, ctx := freshTestStore(t)
+	session, err := s.CreateSession(ctx, "回收后版本")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	seedLocked(t, s, ctx, session.ID, 1, 10, 3, "summary", ReasonCompress)
+
+	res, err := s.LockVersion(ctx, session.ID, LockRequest{
+		ExpectedVersion: 1, ExpectUnlock: 1, ExpectSessionVersion: 3,
+		New: Summary{FromSeq: 1, ToSeq: 20, Content: "after two recycles", Turns: 2, Model: "m", Kind: "summary", StubMap: []Stub{}, PromptVersion: "summary-v1", WatermarkPct: 60}, Reason: ReasonCompress,
+	})
+	if err != nil {
+		t.Fatalf("LockVersion after recycles: %v", err)
+	}
+	if res.Row.Version != 2 || res.CompactVersion != 4 {
+		t.Fatalf("after two recycles: row version=%d compact_version=%d, want 2/4", res.Row.Version, res.CompactVersion)
+	}
+	res2, err := s.LockVersion(ctx, session.ID, LockRequest{
+		ExpectedVersion: 2, ExpectUnlock: 1, ExpectSessionVersion: 4,
+		New: Summary{FromSeq: 1, ToSeq: 30, Content: "again", Turns: 3, Model: "m", Kind: "summary", StubMap: []Stub{}, PromptVersion: "summary-v1", WatermarkPct: 60}, Reason: ReasonCompress,
+	})
+	if err != nil {
+		t.Fatalf("LockVersion again: %v", err)
+	}
+	if res2.Row.Version != 3 || res2.CompactVersion != 5 {
+		t.Fatalf("second event: row version=%d compact_version=%d, want 3/5", res2.Row.Version, res2.CompactVersion)
+	}
+	sv, err := s.SessionVersion(ctx, session.ID)
+	if err != nil || sv.CompactVersion != 5 {
+		t.Fatalf("SessionVersion = %+v, %v; want 5", sv, err)
+	}
+}
+
+// TestAdoptLegacyTailTransaction: B2. A legacy tail newer than the locked row
+// is promoted; replaying returns adopted=false; CAS failures are rejected.
+func TestAdoptLegacyTailTransaction(t *testing.T) {
+	s, ctx := freshTestStore(t)
+	session, err := s.CreateSession(ctx, "补锁")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	seedLocked(t, s, ctx, session.ID, 1, 10, 1, "legacy", ReasonLegacy)
+	// Two legacy tails; the larger to_seq wins.
+	if _, err := surrealdb.Query[any](ctx, s.db, `
+		CREATE conversation_summary SET session = type::record($sid), from_seq = 11, to_seq = 30,
+			content = 'tail1', turns = 2, model = 'm', created_at = time::now(), locked = false, kind = 'legacy';`,
+		map[string]any{"sid": session.ID}); err != nil {
+		t.Fatalf("insert tail1: %v", err)
+	}
+	if _, err := surrealdb.Query[any](ctx, s.db, `
+		CREATE conversation_summary SET session = type::record($sid), from_seq = 31, to_seq = 40,
+			content = 'tail2', turns = 2, model = 'm', created_at = time::now(), locked = false, kind = 'legacy';`,
+		map[string]any{"sid": session.ID}); err != nil {
+		t.Fatalf("insert tail2: %v", err)
+	}
+
+	// Wrong expectSessionVersion: recycle conflict, nothing changes.
+	if _, _, err := s.AdoptLegacyTail(ctx, session.ID, 1, 9); !errors.Is(err, ErrRecycleConflict) {
+		t.Fatalf("AdoptLegacyTail(wrong sv) = %v, want ErrRecycleConflict", err)
+	}
+	// Wrong expectLockedVersion: lock conflict.
+	if _, _, err := s.AdoptLegacyTail(ctx, session.ID, 7, 1); !errors.Is(err, ErrLockConflict) {
+		t.Fatalf("AdoptLegacyTail(wrong locked version) = %v, want ErrLockConflict", err)
+	}
+
+	res, adopted, err := s.AdoptLegacyTail(ctx, session.ID, 1, 1)
+	if err != nil || !adopted {
+		t.Fatalf("AdoptLegacyTail = %+v, %v, %v", res, adopted, err)
+	}
+	if res.Row.Content != "tail2" || res.Row.ToSeq != 40 || res.Row.Version != 2 || !res.Row.Locked || res.Row.Kind != "legacy" || res.Row.LockedSlot != session.ID {
+		t.Fatalf("adopted row = %+v", res.Row)
+	}
+	if res.CompactVersion != 2 {
+		t.Fatalf("CompactVersion = %d, want 2", res.CompactVersion)
+	}
+	sv, err := s.SessionVersion(ctx, session.ID)
+	if err != nil || sv.CompactVersion != 2 || sv.CompactVersionReason != ReasonLegacy {
+		t.Fatalf("SessionVersion after adopt = %+v, %v", sv, err)
+	}
+	locked, found, err := s.LockedSummary(ctx, session.ID)
+	if err != nil || !found || locked.ID != res.Row.ID || locked.Version != 2 || locked.LegacyTailPending {
+		t.Fatalf("LockedSummary after adopt = %+v, %v, %v", locked, found, err)
+	}
+	// Replay: tail1 is still a legacy tail but older than the locked row, so
+	// nothing to adopt.
+	if _, adopted, err := s.AdoptLegacyTail(ctx, session.ID, 2, 2); err != nil || adopted {
+		t.Fatalf("AdoptLegacyTail replay = adopted %v, err %v; want false, nil", adopted, err)
+	}
+	sv, _ = s.SessionVersion(ctx, session.ID)
+	if sv.CompactVersion != 2 {
+		t.Fatalf("compact_version changed on replay: %d", sv.CompactVersion)
+	}
+
+	// A following LockVersion continues the version chain: row v3, compact 3.
+	res2, err := s.LockVersion(ctx, session.ID, LockRequest{
+		ExpectedVersion: 2, ExpectUnlock: 1, ExpectSessionVersion: 2,
+		New:    Summary{FromSeq: 41, ToSeq: 50, Content: "event summary", Turns: 2, Model: "m", Kind: "summary", StubMap: []Stub{}, PromptVersion: "summary-v1", WatermarkPct: 60},
+		Reason: ReasonCompress,
+	})
+	if err != nil {
+		t.Fatalf("LockVersion after adopt: %v", err)
+	}
+	if res2.Row.Version != 3 || res2.CompactVersion != 3 {
+		t.Fatalf("LockVersion after adopt = row %d / compact %d, want 3/3", res2.Row.Version, res2.CompactVersion)
+	}
+}
+
+// TestAdoptLegacyTailNoTail: with only a locked row and no legacy tail the
+// call reports adopted=false and writes nothing.
+func TestAdoptLegacyTailNoTail(t *testing.T) {
+	s, ctx := freshTestStore(t)
+	session, err := s.CreateSession(ctx, "无尾行")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	seedLocked(t, s, ctx, session.ID, 1, 10, 1, "summary", ReasonCompress)
+	if _, adopted, err := s.AdoptLegacyTail(ctx, session.ID, 1, 1); err != nil || adopted {
+		t.Fatalf("AdoptLegacyTail(no tail) = adopted %v, err %v", adopted, err)
+	}
+	sv, _ := s.SessionVersion(ctx, session.ID)
+	if sv.CompactVersion != 1 {
+		t.Fatalf("compact_version = %d, want 1", sv.CompactVersion)
 	}
 }
