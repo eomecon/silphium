@@ -9,6 +9,35 @@ import (
 // ContentType represents the type of content.
 type ContentType int
 
+// Pre-compiled regular expressions for performance
+var (
+	// Code patterns
+	codeRegexes = []*regexp.Regexp{
+		regexp.MustCompile(`func\s+\w+\s*\(`),           // Go function
+		regexp.MustCompile(`def\s+\w+\s*\(`),            // Python function
+		regexp.MustCompile(`class\s+\w+`),               // Class definition
+		regexp.MustCompile(`import\s+`),                 // Import statement
+		regexp.MustCompile(`package\s+`),                // Package declaration
+		regexp.MustCompile(`const\s+`),                  // Constant declaration
+		regexp.MustCompile(`var\s+`),                    // Variable declaration
+		regexp.MustCompile(`if\s+\(.+\)\s*\{`),         // If statement with braces
+		regexp.MustCompile(`for\s+\(.+;.+;.+\)\s*\{`),  // For loop with braces
+		regexp.MustCompile(`return\s+`),                 // Return statement
+		regexp.MustCompile(`=>\s*`),                     // Arrow function
+		regexp.MustCompile(`::\w+`),                     // Scope resolution
+	}
+
+	// Log patterns
+	logRegexes = []*regexp.Regexp{
+		regexp.MustCompile(`\d{4}-\d{2}-\d{2}`),                // Date
+		regexp.MustCompile(`\d{2}:\d{2}:\d{2}`),                // Time
+		regexp.MustCompile(`\[(INFO|WARN|ERROR|DEBUG|TRACE)\]`), // Log level
+		regexp.MustCompile(`level=(info|warn|error|debug)`),     // Log level alternative
+		regexp.MustCompile(`^\d{4}/\d{2}/\d{2}`),                // Date alternative
+		regexp.MustCompile(`^\[?\d{2}:\d{2}:\d{2}`),             // Time alternative
+	}
+)
+
 const (
 	TypeUnknown ContentType = iota
 	TypeJSON
@@ -48,24 +77,9 @@ func isJSON(content string) bool {
 
 // isCode checks if content looks like code.
 func isCode(content string) bool {
-	// Common code patterns
-	codePatterns := []string{
-		`func\s+\w+\s*\(`,           // Go function
-		`def\s+\w+\s*\(`,           // Python function
-		`class\s+\w+`,              // Class definition
-		`import\s+`,                // Import statement
-		`package\s+`,               // Package declaration
-		`const\s+`,                 // Constant declaration
-		`var\s+`,                   // Variable declaration
-		`if\s+\(.+\)\s*\{`,        // If statement with braces
-		`for\s+\(.+;.+;.+\)\s*\{`, // For loop with braces
-		`return\s+`,                // Return statement
-		`=>\s*`,                    // Arrow function
-		`::\w+`,                    // Scope resolution
-	}
-
-	for _, pattern := range codePatterns {
-		if matched, _ := regexp.MatchString(pattern, content); matched {
+	// Check against pre-compiled code patterns
+	for _, re := range codeRegexes {
+		if re.MatchString(content) {
 			return true
 		}
 	}
@@ -89,16 +103,6 @@ func isCode(content string) bool {
 
 // isLog checks if content looks like log output.
 func isLog(content string) bool {
-	// Common log patterns
-	logPatterns := []string{
-		`\d{4}-\d{2}-\d{2}`,                    // Date
-		`\d{2}:\d{2}:\d{2}`,                    // Time
-		`\[(INFO|WARN|ERROR|DEBUG|TRACE)\]`,     // Log level
-		`level=(info|warn|error|debug)`,        // Log level alternative
-		`^\d{4}/\d{2}/\d{2}`,                   // Date alternative
-		`^\[?\d{2}:\d{2}:\d{2}`,                // Time alternative
-	}
-
 	lines := strings.Split(content, "\n")
 	if len(lines) < 3 {
 		return false
@@ -112,8 +116,8 @@ func isLog(content string) bool {
 
 	matchCount := 0
 	for _, line := range checkLines {
-		for _, pattern := range logPatterns {
-			if matched, _ := regexp.MatchString(pattern, line); matched {
+		for _, re := range logRegexes {
+			if re.MatchString(line) {
 				matchCount++
 				break
 			}

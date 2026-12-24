@@ -7,18 +7,29 @@ import (
 	"testing"
 )
 
-// newTestGatewayConfig creates a GatewayConfig that uses a temporary directory.
-func newTestGatewayConfig(t *testing.T) *GatewayConfig {
+// newTestGatewayConfig creates a Config that uses a temporary directory.
+func newTestGatewayConfig(t *testing.T) *Config {
 	t.Helper()
 	tmpDir := t.TempDir()
-	return &GatewayConfig{
-		Port:         29999,
-		Upstream:     "http://127.0.0.1:29998/v1",
-		Host:         "127.0.0.1",
-		Compress:     true,
-		CompressMin:  1500,
-		CompressKeep: 4,
-		LogFile:      filepath.Join(tmpDir, "gateway", "gateway.log"),
+	return &Config{
+		DB: DBConfig{
+			Bind:    "127.0.0.1:29999",
+			User:    "root",
+			Pass:    "root",
+			NS:      "testns",
+			DB:      "testdb",
+			DataDir: filepath.Join(tmpDir, "db"),
+			LogFile: filepath.Join(tmpDir, "db", "db.log"),
+		},
+		Gateway: GatewayConfig{
+			Port:         29999,
+			Upstream:     "http://127.0.0.1:29998/v1",
+			Host:         "127.0.0.1",
+			Compress:     true,
+			CompressMin:  1500,
+			CompressKeep: 4,
+			LogFile:      filepath.Join(tmpDir, "gateway", "gateway.log"),
+		},
 	}
 }
 
@@ -40,8 +51,8 @@ func TestNewGatewayService(t *testing.T) {
 		t.Fatal("pidFile is nil")
 	}
 
-	// PID file should live in the same directory as LogFile.
-	expected := filepath.Join(filepath.Dir(cfg.LogFile), "gateway.pid")
+	// PID file should live in the same directory as Gateway.LogFile.
+	expected := filepath.Join(filepath.Dir(cfg.Gateway.LogFile), "gateway.pid")
 	if svc.pidFile.Path() != expected {
 		t.Errorf("pidFile.Path() = %s, want %s", svc.pidFile.Path(), expected)
 	}
@@ -267,7 +278,7 @@ func TestGatewayService_PIDFilePath(t *testing.T) {
 	cfg := newTestGatewayConfig(t)
 	svc := NewGatewayService(cfg)
 
-	want := filepath.Join(filepath.Dir(cfg.LogFile), "gateway.pid")
+	want := filepath.Join(filepath.Dir(cfg.Gateway.LogFile), "gateway.pid")
 	if got := svc.pidFile.Path(); got != want {
 		t.Errorf("PID file path = %s, want %s", got, want)
 	}
@@ -310,24 +321,93 @@ func TestGatewayStart_AutoDependency(t *testing.T) {
 
 func TestGatewayConfig_CompressDisabled(t *testing.T) {
 	cfg := newTestGatewayConfig(t)
-	cfg.Compress = false
+	cfg.Gateway.Compress = false
 
 	svc := NewGatewayService(cfg)
 	if svc == nil {
 		t.Fatal("NewGatewayService returned nil")
 	}
 	// Just verify the config is stored correctly.
-	if svc.config.Compress != false {
+	if svc.config.Gateway.Compress != false {
 		t.Error("Compress should be false")
 	}
 }
 
 func TestGatewayConfig_CustomPort(t *testing.T) {
 	cfg := newTestGatewayConfig(t)
-	cfg.Port = 8080
+	cfg.Gateway.Port = 8080
 
 	svc := NewGatewayService(cfg)
-	if svc.config.Port != 8080 {
-		t.Errorf("Port = %d, want 8080", svc.config.Port)
+	if svc.config.Gateway.Port != 8080 {
+		t.Errorf("Port = %d, want 8080", svc.config.Gateway.Port)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// DB config propagation
+// ---------------------------------------------------------------------------
+
+func TestGatewayConfig_DBConfigPropagation(t *testing.T) {
+	cfg := newTestGatewayConfig(t)
+	cfg.DB.Bind = "127.0.0.1:30000"
+	cfg.DB.User = "testuser"
+	cfg.DB.Pass = "testpass"
+	cfg.DB.NS = "testns"
+	cfg.DB.DB = "testdb"
+
+	svc := NewGatewayService(cfg)
+
+	// Verify DB config is accessible
+	if svc.config.DB.Bind != "127.0.0.1:30000" {
+		t.Errorf("DB.Bind = %s, want 127.0.0.1:30000", svc.config.DB.Bind)
+	}
+	if svc.config.DB.User != "testuser" {
+		t.Errorf("DB.User = %s, want testuser", svc.config.DB.User)
+	}
+	if svc.config.DB.Pass != "testpass" {
+		t.Errorf("DB.Pass = %s, want testpass", svc.config.DB.Pass)
+	}
+	if svc.config.DB.NS != "testns" {
+		t.Errorf("DB.NS = %s, want testns", svc.config.DB.NS)
+	}
+	if svc.config.DB.DB != "testdb" {
+		t.Errorf("DB.DB = %s, want testdb", svc.config.DB.DB)
+	}
+}
+
+func TestGatewayConfig_CustomDBConfig(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfg := &Config{
+		DB: DBConfig{
+			Bind:    "192.168.1.100:20180",
+			User:    "customuser",
+			Pass:    "custompass",
+			NS:      "customns",
+			DB:      "customdb",
+			DataDir: filepath.Join(tmpDir, "custom-db"),
+			LogFile: filepath.Join(tmpDir, "custom-db", "db.log"),
+		},
+		Gateway: GatewayConfig{
+			Port:         20188,
+			Upstream:     "http://127.0.0.1:10178/v1",
+			Host:         "127.0.0.1",
+			Compress:     true,
+			CompressMin:  1500,
+			CompressKeep: 4,
+			LogFile:      filepath.Join(tmpDir, "gateway", "gateway.log"),
+		},
+	}
+
+	svc := NewGatewayService(cfg)
+
+	// Verify custom DB config is preserved
+	if svc.config.DB.Bind != "192.168.1.100:20180" {
+		t.Errorf("DB.Bind = %s, want 192.168.1.100:20180", svc.config.DB.Bind)
+	}
+	if svc.config.DB.User != "customuser" {
+		t.Errorf("DB.User = %s, want customuser", svc.config.DB.User)
+	}
+	if svc.config.DB.DataDir != filepath.Join(tmpDir, "custom-db") {
+		t.Errorf("DB.DataDir = %s, want %s", svc.config.DB.DataDir, filepath.Join(tmpDir, "custom-db"))
 	}
 }

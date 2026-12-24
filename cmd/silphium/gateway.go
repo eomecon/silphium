@@ -21,7 +21,7 @@ func runGateway(args []string) error {
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	svc := service.NewGatewayService(&cfg.Gateway)
+	svc := service.NewGatewayService(cfg)
 
 	switch args[0] {
 	case "start":
