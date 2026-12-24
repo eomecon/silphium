@@ -43,6 +43,7 @@ func TestReplayCompact(t *testing.T) {
 		{Name: "40-b2000", Turns: 40, Runes: 240, Budget: 2000},
 		{Name: "40-tools-b3000", Turns: 40, Runes: 240, Budget: 3000, ToolRunes: 1600},
 		{Name: "32k", Turns: 400, Runes: 300, Budget: 32000},
+		{Name: "400-b8000", Turns: 400, Runes: 300, Budget: 8000},
 	}
 	for _, sc := range scenarios {
 		metrics, err := runReplay(sc, outDir)
