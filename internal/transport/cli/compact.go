@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/eomecon/silphium/internal/compact"
 	"github.com/eomecon/silphium/internal/store"
@@ -37,6 +38,7 @@ func (a *App) context(ctx context.Context, sessionID, currentTurnID string) ([]s
 	if err != nil {
 		return nil, "", err
 	}
+	a.lastVersion = res.Version
 	a.reportCompact(res)
 	return fromCompact(res.History), digestOf(res), nil
 }
@@ -56,6 +58,10 @@ func digestOf(res compact.Result) string {
 // reportCompact prints one dim line per compaction, never a paragraph. Silence
 // is reserved for the normal case (context already fits).
 func (a *App) reportCompact(res compact.Result) {
+	if a.Compactor != nil && !a.Compactor.IsLegacy() {
+		a.reportCompactEvent(res)
+		return
+	}
 	switch {
 	case res.Skipped:
 		return
@@ -71,11 +77,50 @@ func (a *App) reportCompact(res compact.Result) {
 	}
 }
 
+// reportCompactEvent is the event-mode report (design 3.5): a conflict line,
+// a stub-only line, or a summary line, each with the row version, watermark
+// and before -> after estimate.
+func (a *App) reportCompactEvent(res compact.Result) {
+	if res.Conflict {
+		fmt.Fprintf(a.Out, "\033[2m另一终端已完成压缩（版本 v%d→v%d），本轮跳过\033[0m\n", res.ConflictFrom, res.ConflictTo)
+		return
+	}
+	if res.Skipped {
+		return
+	}
+	if res.Truncated {
+		fmt.Fprintf(a.Out, "\033[2m%s\033[0m\n", res.Note)
+		return
+	}
+	budget := a.Compactor.TokenBudget()
+	watermark := res.Watermark
+	if watermark == 0 {
+		watermark = a.Compactor.WatermarkPercentResolved()
+	}
+	if res.Kind == "stub" || (res.Locked && res.Stubbed > 0 && res.Turns == 0) {
+		fmt.Fprintf(a.Out, "\033[2m上下文压缩：v%d 锁定（工具占位），%d 段工具输出 → stub，发送估算 %d → %d tokens（预算 %d，水位 %d%%）%s\033[0m\n",
+			res.LockedRowVersion, res.Stubbed, res.Before, res.After, budget, watermark, noteSuffix(res))
+		return
+	}
+	if res.Locked && (res.Turns > 0 || res.After != res.Before) {
+		fmt.Fprintf(a.Out, "\033[2m上下文压缩：v%d 锁定，seq %d–%d（本次 %d 轮）→ 摘要 %d 字符，发送估算 %d → %d tokens（预算 %d，水位 %d%%），切点 seq %d%s\033[0m\n",
+			res.LockedRowVersion, res.FromSeq, res.ToSeq, res.Turns, len([]rune(res.Summary.Content)),
+			res.Before, res.After, budget, watermark, res.CutSeq, noteSuffix(res))
+		return
+	}
+	if res.Note != "" {
+		fmt.Fprintf(a.Out, "\033[2m上下文压缩：%s\033[0m\n", res.Note)
+	}
+}
+
 // noteSuffix names the ladder rung in one phrase, or nothing on the normal path.
 func noteSuffix(res compact.Result) string {
 	var parts []string
 	if res.Fallback {
 		parts = append(parts, "兜底摘要")
+	}
+	if res.FromCache {
+		parts = append(parts, "缓存命中")
 	}
 	if res.Note != "" {
 		parts = append(parts, res.Note)
@@ -87,8 +132,10 @@ func noteSuffix(res compact.Result) string {
 }
 
 // forceCompact implements /compact [instructions]: one compaction pass now,
-// whether or not the budget is exceeded.
-func (a *App) forceCompact(ctx context.Context, focus string) {
+// whether or not the budget is exceeded. --fresh and --no-cache are parsed
+// from the line's leading tokens (design 3.5).
+func (a *App) forceCompact(ctx context.Context, line string) {
+	fresh, _, focus := parseCompactArgs(line)
 	if a.Compactor == nil {
 		fmt.Fprintln(a.Out, "压缩未启用（echo 模式或没有配置模型）。")
 		return
@@ -97,26 +144,57 @@ func (a *App) forceCompact(ctx context.Context, focus string) {
 		fmt.Fprintln(a.Out, "没有进行中的会话，先 chat 再 /compact。")
 		return
 	}
+	if fresh && a.Compactor.IsLegacy() {
+		fmt.Fprintln(a.Out, "legacy 模式不支持 --fresh，已按普通 /compact 处理。")
+		fresh = false
+	}
 	turns, err := a.Store.ReplayTurns(ctx, a.sessionID)
 	if err != nil {
 		fmt.Fprintf(a.Out, "读取会话失败: %v\n", err)
 		return
 	}
 
-	res, err := a.Compactor.Prepare(ctx, a.sessionID, compactTurns(turns), true, focus)
+	var res compact.Result
+	if fresh {
+		res, err = a.Compactor.PrepareFresh(ctx, a.sessionID, compactTurns(turns), focus, false)
+	} else {
+		res, err = a.Compactor.Prepare(ctx, a.sessionID, compactTurns(turns), true, focus)
+	}
 	if err != nil {
 		fmt.Fprintf(a.Out, "压缩失败: %v\n", err)
 		return
 	}
+	a.lastVersion = res.Version
 
 	fmt.Fprintf(a.Out, "压缩前发送估算: %d tokens（预算 %d，共 %d 轮可回放）\n",
 		res.Before, a.Compactor.TokenBudget(), len(turns))
+	if res.Conflict {
+		fmt.Fprintf(a.Out, "另一终端已完成压缩（版本 v%d→v%d），本轮跳过\n", res.ConflictFrom, res.ConflictTo)
+		return
+	}
 	if res.Truncated {
 		fmt.Fprintf(a.Out, "%s\n", res.Note)
 		return
 	}
 	if res.Turns == 0 {
 		fmt.Fprintf(a.Out, "没有可压缩的中间段：%s\n", res.Note)
+		return
+	}
+	if !a.Compactor.IsLegacy() {
+		if res.Kind == "stub" {
+			fmt.Fprintf(a.Out, "已锁定 v%d（工具占位，本次 %d 轮）：%d 段工具输出 → stub，保留 seq %d 之后原文，水位 %d%%\n",
+				res.LockedRowVersion, res.Turns, res.Stubbed, res.CutSeq, res.Watermark)
+		} else {
+			fmt.Fprintf(a.Out, "已锁定 v%d：seq %d–%d（本次 %d 轮）→ 摘要 %d 字符，模型 %s，保留 seq %d 之后原文，水位 %d%%\n",
+				res.LockedRowVersion, res.FromSeq, res.ToSeq, res.Turns, len([]rune(res.Summary.Content)), summaryModel(res), res.CutSeq, res.Watermark)
+		}
+		fmt.Fprintf(a.Out, "压缩后发送估算: %d tokens%s\n", res.After, truncationMark(res))
+		if res.Summary.Focus != "" {
+			fmt.Fprintf(a.Out, "焦点: %s\n", res.Summary.Focus)
+		}
+		if res.Fallback {
+			fmt.Fprintln(a.Out, "这次是兜底摘要：摘要模型失败，原文仍可用 /history 查看。")
+		}
 		return
 	}
 	fmt.Fprintf(a.Out, "已压缩 seq %d–%d（本次 %d 轮）→ 摘要 %d 字符，模型 %s，保留 seq %d 之后原文\n",
@@ -150,8 +228,16 @@ func summaryModel(res compact.Result) string {
 // The focus is part of it: "/history" is person-facing, and knowing that the
 // earlier text was folded under a particular focus is what makes a surprising
 // answer explainable.
+//
+// In event mode it prints the locked version line (design 3.5); without a
+// locked version (compact_version 0) nothing is printed, so "v0" never shows.
+// Legacy mode keeps the old wording.
 func (a *App) printSummaryBanner(ctx context.Context) {
 	if a.Compactor == nil || a.sessionID == "" {
+		return
+	}
+	if !a.Compactor.IsLegacy() {
+		a.printLockedBanner(ctx)
 		return
 	}
 	summary, found, err := a.Compactor.Latest(ctx, a.sessionID)
@@ -166,9 +252,73 @@ func (a *App) printSummaryBanner(ctx context.Context) {
 		summary.FromSeq, summary.ToSeq, summary.Turns, focus, summary.Model)
 }
 
-// focusFromLine is the instruction part of "/compact 聚焦认证重构".
-func focusFromLine(line string) string {
-	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "/compact"))
+// printLockedBanner prints "锁定版本: v<N> · seq <from>–<to> · <N> 轮前锁定 ·
+// 模型 <model> · 焦点: <focus|无>" for the locked version of the session.
+func (a *App) printLockedBanner(ctx context.Context) {
+	summary, found, err := a.Compactor.Locked(ctx, a.sessionID)
+	if err != nil || !found {
+		return
+	}
+	// A legacy tail (not yet adopted) has no version; the banner describes
+	// the locked row, so show v0 only when nothing is locked yet.
+	if summary.Version == 0 && !summary.LegacyTailPending {
+		return
+	}
+	focus := "无"
+	if summary.Focus != "" {
+		focus = summary.Focus
+	}
+	line := fmt.Sprintf("锁定版本: v%d · seq %d–%d", summary.Version, summary.FromSeq, summary.ToSeq)
+	if !summary.LockedAt.IsZero() {
+		if d := time.Since(summary.LockedAt); d > 0 {
+			line += fmt.Sprintf(" · %s前锁定", humanAgo(d))
+		}
+	}
+	line += fmt.Sprintf(" · 模型 %s · 焦点: %s", summaryModelFromRow(summary), focus)
+	fmt.Fprintln(a.Out, line)
+}
+
+func summaryModelFromRow(s compact.Summary) string {
+	if s.Model == "" {
+		return "未知"
+	}
+	return s.Model
+}
+
+// humanAgo renders a duration the way the banner says "N 轮前锁定".
+func humanAgo(d time.Duration) string {
+	switch {
+	case d >= time.Hour:
+		return fmt.Sprintf("%d 小时", int(d.Hours()))
+	case d >= time.Minute:
+		return fmt.Sprintf("%d 分钟", int(d.Minutes()))
+	default:
+		return fmt.Sprintf("%d 秒", int(d.Seconds()))
+	}
+}
+
+// parseCompactArgs splits "/compact [--fresh] [--no-cache] [focus...]". Only
+// leading tokens are flags; everything else is the focus instruction.
+func parseCompactArgs(line string) (fresh, noCache bool, focus string) {
+	body := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "/compact"))
+	for {
+		fields := strings.Fields(body)
+		if len(fields) == 0 {
+			return fresh, noCache, ""
+		}
+		switch fields[0] {
+		case "--fresh":
+			fresh = true
+		case "--no-cache":
+			noCache = true
+		default:
+			return fresh, noCache, strings.TrimSpace(body)
+		}
+		if len(fields) == 1 {
+			return fresh, noCache, ""
+		}
+		body = strings.TrimSpace(body[len(fields[0]):])
+	}
 }
 
 // compactTurns maps stored turns to the compactor's own type.

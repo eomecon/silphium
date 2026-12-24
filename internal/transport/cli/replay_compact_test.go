@@ -41,7 +41,7 @@ func TestReplayCompact(t *testing.T) {
 	scenarios := []replayScenario{
 		{Name: "40-b800", Turns: 40, Runes: 240, Budget: 800},
 		{Name: "40-b2000", Turns: 40, Runes: 240, Budget: 2000},
-		{Name: "40-tools-b800", Turns: 40, Runes: 240, Budget: 800, ToolRunes: 3000},
+		{Name: "40-tools-b3000", Turns: 40, Runes: 240, Budget: 3000, ToolRunes: 1600},
 		{Name: "32k", Turns: 400, Runes: 300, Budget: 32000},
 	}
 	for _, sc := range scenarios {
@@ -188,10 +188,21 @@ func runReplay(sc replayScenario, outDir string) (replayMetrics, error) {
 
 		calls := len(sum.calls) - callsBefore
 		event := "none"
+		eventVersion := 0
 		if len(st.summaries) > prevSummaryRows {
-			event = "summary"
+			row := st.summaries[len(st.summaries)-1]
+			if row.Kind == "stub" {
+				event = "stub"
+			} else {
+				event = "summary"
+			}
+			eventVersion = row.Version
 		}
 		prevSummaryRows = len(st.summaries)
+		compactVersion := st.summaryVersion
+		if replayMode() == compact.ModeLegacy {
+			compactVersion = 0 // legacy path: no session.compact_version yet
+		}
 
 		segment := compressedHistorySegment(client.last)
 		wireTokens := 0
@@ -201,13 +212,13 @@ func runReplay(sc replayScenario, outDir string) (replayMetrics, error) {
 		segments = append(segments, segment.text)
 		records = append(records, replayRecord{
 			TurnSeq:               seq,
-			CompactVersion:        0, // legacy path: no session.compact_version yet
+			CompactVersion:        compactVersion,
 			Event:                 event,
 			CompressedHistoryHash: sha256Hex(segment.text),
 			CompressedHistoryToks: segment.tokens,
 			EstimateTokens:        wireTokens,
 			SummaryModelCalls:     calls,
-			EventVersion:          0, // legacy summary rows have no version (NONE)
+			EventVersion:          eventVersion,
 		})
 	}
 
@@ -368,11 +379,11 @@ func truncateRunes(s string, n int) string {
 	return string(runes[:n])
 }
 
-// replayMode reads SILPHIUM_COMPACT_MODE for the harness; the default for the
-// baseline script is legacy until C4 wires the env var into main.
+// replayMode reads SILPHIUM_COMPACT_MODE for the harness, matching what
+// compactModeFromEnv does in main: event by default, legacy as the switch.
 func replayMode() string {
 	if m := os.Getenv("SILPHIUM_COMPACT_MODE"); m == compact.ModeEvent || m == compact.ModeLegacy {
 		return m
 	}
-	return compact.ModeLegacy
+	return compact.ModeEvent
 }

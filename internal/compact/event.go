@@ -447,6 +447,12 @@ func firstSeq(turns []Turn) int {
 	return turns[0].Seq
 }
 
+// IsLegacy reports whether this compactor runs the legacy progressive path.
+func (c *Compactor) IsLegacy() bool { return c.mode() == ModeLegacy }
+
+// WatermarkPercentResolved returns the resolved watermark percent (0 -> 60).
+func (c *Compactor) WatermarkPercentResolved() int { return c.watermarkPercent() }
+
 // eventOnce runs one event: freeze stubs, split at the watermark, either lock
 // a stub-only version or fold the middle, then lock the new version. On a CAS
 // conflict it takes the conflict path (design 4.5).
