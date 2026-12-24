@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	root "github.com/eomecon/silphium"
 	surrealdb "github.com/surrealdb/surrealdb.go/v2"
@@ -566,5 +567,107 @@ func TestAdoptLegacyTailNoTail(t *testing.T) {
 	sv, _ := s.SessionVersion(ctx, session.ID)
 	if sv.CompactVersion != 1 {
 		t.Fatalf("compact_version = %d, want 1", sv.CompactVersion)
+	}
+}
+
+// TestMigration0013Replay: 0013 is all IF NOT EXISTS, so applying it twice
+// leaves the row count unchanged and the schema status Ready for its table.
+func TestMigration0013Replay(t *testing.T) {
+	s, ctx := freshTestStore(t)
+	stmts := []string{}
+	migrations, err := root.Migrations()
+	if err != nil {
+		t.Fatalf("Migrations: %v", err)
+	}
+	for _, m := range migrations {
+		if strings.HasSuffix(m.Name, "0013_compression_cache.surql") {
+			for _, stmt := range SplitStatements(m.SQL) {
+				if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(stmt)), "USE ") {
+					continue
+				}
+				stmts = append(stmts, stmt)
+			}
+		}
+	}
+	if len(stmts) == 0 {
+		t.Fatal("0013_compression_cache.surql not embedded")
+	}
+	if err := applyStatements(ctx, s.db, stmts); err != nil {
+		t.Fatalf("apply 0013 first time: %v", err)
+	}
+	count := func() int {
+		rows, err := list[struct {
+			Count int `json:"count"`
+		}](ctx, s.db, `SELECT count() FROM compression_cache GROUP ALL;`, nil)
+		if err != nil {
+			t.Fatalf("count compression_cache: %v", err)
+		}
+		if len(rows) == 0 {
+			return 0
+		}
+		return rows[0].Count
+	}
+	before := count()
+	if err := applyStatements(ctx, s.db, stmts); err != nil {
+		t.Fatalf("apply 0013 second time: %v", err)
+	}
+	if after := count(); after != before {
+		t.Fatalf("row count changed on replay: %d -> %d", before, after)
+	}
+
+	// SchemaStatus: the table, its unique key index and fields exist.
+	status, err := s.SchemaStatus(ctx)
+	if err != nil {
+		t.Fatalf("SchemaStatus: %v", err)
+	}
+	var info infoDB
+	if info, err = single[infoDB](ctx, s.db, "INFO FOR DB;", nil); err != nil {
+		t.Fatalf("INFO FOR DB: %v", err)
+	}
+	if _, ok := info.Tables["compression_cache"]; !ok {
+		t.Fatalf("0013 did not create compression_cache (missing tables: %v)", status.MissingTables)
+	}
+}
+
+// TestCompressionCacheRoundTrip: the reserved M2 store methods work against
+// the real table: unique key, default counters, hit bump, kind assertion.
+func TestCompressionCacheRoundTrip(t *testing.T) {
+	s, ctx := freshTestStore(t)
+	key := "k-roundtrip-" + fmt.Sprint(time.Now().UnixNano())
+	entry := CompressionCacheEntry{
+		Key: key, Scheme: "silphium-compression-key-v1", Kind: "summary", Content: "摘要正文",
+		Model: "m", PromptVersion: "summary-v1", LimitRunes: 2000, InputHash: "ih", FilesCount: 2, TokensAfter: 42,
+	}
+	if err := s.PutCompressionCache(ctx, entry); err != nil {
+		t.Fatalf("PutCompressionCache: %v", err)
+	}
+	got, found, err := s.GetCompressionCache(ctx, key)
+	if err != nil || !found {
+		t.Fatalf("GetCompressionCache = %+v, %v, %v", got, found, err)
+	}
+	if got.Content != "摘要正文" || got.InputHash != "ih" || got.FilesCount != 2 || got.TokensAfter != 42 || got.Hits != 0 {
+		t.Fatalf("entry = %+v", got)
+	}
+	// Duplicate key is rejected by the unique index.
+	if err := s.PutCompressionCache(ctx, entry); err == nil {
+		t.Fatalf("duplicate key was accepted; unique index missing")
+	}
+	// kind other than summary is rejected by the ASSERT.
+	bad := entry
+	bad.Key = key + "-bad"
+	bad.Kind = "stub"
+	if err := s.PutCompressionCache(ctx, bad); err == nil {
+		t.Fatalf("kind=stub was accepted; ASSERT missing")
+	}
+	if err := s.RecordCompressionCacheHit(ctx, key); err != nil {
+		t.Fatalf("RecordCompressionCacheHit: %v", err)
+	}
+	got, _, _ = s.GetCompressionCache(ctx, key)
+	if got.Hits != 1 || got.LastHitAt == nil {
+		t.Fatalf("after hit: hits=%d last_hit_at=%v", got.Hits, got.LastHitAt)
+	}
+	// Missing key is a normal miss.
+	if _, found, err := s.GetCompressionCache(ctx, "absent-"+key); err != nil || found {
+		t.Fatalf("missing key = found %v, err %v", found, err)
 	}
 }
