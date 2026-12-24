@@ -116,10 +116,11 @@ silphium gateway reload # reload configuration
 ```
 
 **Gateway** provides an OpenAI-compatible API proxy on port 20188 with tool output compression:
-- Intercepts `/v1/chat/completions` requests
+- Proxies `/v1/messages` (Anthropic), `/v1/responses` (OpenAI Responses), `/v1/chat/completions`
 - Compresses tool outputs (JSON, code, logs, prose) before forwarding to upstream
 - Reduces token usage by 50-70% for tool-heavy conversations
 - Auto-starts DB dependency if not running
+- Observability: `GET /stats` (JSON metrics) and `GET /ui` (dashboard page; also served at `/`)
 
 Configuration file: `~/.silphium/config.toml`
 

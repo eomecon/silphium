@@ -25,6 +25,7 @@ type Server struct {
 	mu         sync.RWMutex
 	requests   int64
 	compressed int64
+	metrics    *Metrics
 }
 
 // NewServer creates a new gateway server.
@@ -40,6 +41,7 @@ func NewServer(cfg *service.GatewayConfig) *Server {
 		compressor: compress.NewCompressor(cfg.CompressMin, cfg.CompressKeep),
 		client:     &http.Client{Timeout: 30 * time.Second, Transport: transport},
 		startTime:  time.Now(),
+		metrics:    NewMetrics(100),
 	}
 }
 
@@ -49,6 +51,11 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// Health endpoint
 	mux.HandleFunc("/health", s.handleHealth)
+
+	// Observability endpoints
+	mux.HandleFunc("/stats", s.handleStats)
+	mux.HandleFunc("/ui", s.handleUI)
+	mux.HandleFunc("/", s.handleUI) // bare root also serves the dashboard
 
 	// Proxy endpoints: OpenAI Chat, Anthropic Messages, OpenAI Responses.
 	mux.HandleFunc("/v1/chat/completions", s.handleChatCompletions)
@@ -99,6 +106,25 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleStats serves the full metrics snapshot as JSON.
+func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
+	snap := s.metrics.Snapshot()
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	if err := json.NewEncoder(w).Encode(snap); err != nil {
+		fmt.Printf("encode stats response: %v\n", err)
+	}
+}
+
+// handleUI serves the self-contained observability dashboard. It polls /stats.
+func (s *Server) handleUI(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if _, err := io.WriteString(w, dashboardHTML); err != nil {
+		fmt.Printf("write ui: %v\n", err)
+	}
+}
+
 // handleChatCompletions handles OpenAI Chat completion requests.
 func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	s.proxy(w, r, "/v1/chat/completions", s.compressor.CompressRequest)
@@ -128,28 +154,35 @@ func (s *Server) proxy(
 	s.requests++
 	s.mu.Unlock()
 
+	start := time.Now()
+
 	// Read request body
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
+		s.metrics.RecordRequest(path, http.StatusBadRequest, 0, 0, false, time.Since(start), "read body failed")
 		http.Error(w, "read body failed", http.StatusBadRequest)
 		return
 	}
 	defer r.Body.Close()
+	inBytes := int64(len(body))
 
 	// Parse request
 	var req map[string]interface{}
 	if err := json.Unmarshal(body, &req); err != nil {
+		s.metrics.RecordRequest(path, http.StatusBadRequest, inBytes, 0, false, time.Since(start), "invalid JSON")
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return
 	}
 
 	// Compress if enabled
+	compressed := false
 	if s.config.Compress {
-		if compressed, ok := compress(req); ok {
+		if compressedReq, ok := compress(req); ok {
 			s.mu.Lock()
 			s.compressed++
 			s.mu.Unlock()
-			req = compressed
+			req = compressedReq
+			compressed = true
 		}
 	}
 
@@ -158,6 +191,7 @@ func (s *Server) proxy(
 	upstreamURL := upstreamBase + path
 	proxyReq, err := http.NewRequest("POST", upstreamURL, nil)
 	if err != nil {
+		s.metrics.RecordRequest(path, http.StatusInternalServerError, inBytes, 0, compressed, time.Since(start), "create proxy request failed")
 		http.Error(w, "create proxy request failed", http.StatusInternalServerError)
 		return
 	}
@@ -172,19 +206,26 @@ func (s *Server) proxy(
 	// Marshal compressed request
 	newBody, err := json.Marshal(req)
 	if err != nil {
+		s.metrics.RecordRequest(path, http.StatusInternalServerError, inBytes, 0, compressed, time.Since(start), "marshal request failed")
 		http.Error(w, "marshal request failed", http.StatusInternalServerError)
 		return
 	}
+	outBytes := int64(len(newBody))
 	proxyReq.Body = io.NopCloser(bytes.NewReader(newBody))
-	proxyReq.ContentLength = int64(len(newBody))
+	proxyReq.ContentLength = outBytes
 
 	// Send request using shared client (reuses connections)
 	resp, err := s.client.Do(proxyReq)
 	if err != nil {
+		s.metrics.RecordRequest(path, http.StatusBadGateway, inBytes, outBytes, compressed, time.Since(start), "upstream request failed")
 		http.Error(w, "upstream request failed", http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
+
+	// Record the request now that we have the upstream status. Response bytes
+	// are counted on the way out below.
+	s.metrics.RecordRequest(path, resp.StatusCode, inBytes, outBytes, compressed, time.Since(start), "")
 
 	// Copy response headers
 	for k, vs := range resp.Header {
