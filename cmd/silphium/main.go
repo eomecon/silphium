@@ -63,6 +63,10 @@ func run(args []string) error {
 		return runPrune(args[1:])
 	case "update":
 		return runUpdate(args[1:])
+	case "db":
+		return runDB(args[1:])
+	case "gateway":
+		return runGateway(args[1:])
 	case "version", "-v", "--version":
 		fmt.Println(version)
 		return nil
@@ -83,6 +87,8 @@ func usage() {
   silphium sessions 列出会话（按最后活动倒序）
   silphium prune    释放长期没用过的会话（默认 dry-run）
   silphium update   换二进制并迁移 schema（一条命令完成升级）
+  silphium db       管理 SurrealDB（start/stop/status/restart/reload/schema）
+  silphium gateway  管理 API 网关（start/stop/status/restart/reload）
   silphium version  打印版本
 
 sessions 参数:
@@ -386,7 +392,7 @@ func humanWindow(d time.Duration) string {
 // archiveSummarizer builds the model half a prune needs. One constructor so the
 // startup pass and the manual subcommand cannot drift apart.
 func archiveSummarizer(s *store.Store, memories *memory.Memory) (store.ArchiveSummarizer, error) {
-	cfg, err := llm.FromEnv()
+	cfg, err := llmFromEnv()
 	if err != nil {
 		return nil, err
 	}
@@ -606,7 +612,7 @@ func turnCount(ctx context.Context, s *store.Store, sessionID string) int {
 // App.Out differ between them: the callback arrives from the caller because the
 // TUI's version is a round trip through its own program.
 func wireModel(app *cli.App, s *store.Store, memories *memory.Memory, approve func(context.Context, tools.Approval) (tools.Decision, error), maxTurns int) (llm.Config, error) {
-	cfg, err := llm.FromEnv()
+	cfg, err := llmFromEnv()
 	if err != nil {
 		return cfg, err
 	}
