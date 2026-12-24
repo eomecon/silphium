@@ -28,6 +28,8 @@ var requiredIndexes = map[string][]string{
 	"memory":    {"memory_dedupe", "memory_content_ft"},
 	"doc":       {"doc_title_ft", "doc_body_ft"},
 	"task_run":  {"task_run_session", "task_run_turn"},
+	// 0012: one locked row per session is enforced by this unique index.
+	"conversation_summary": {"conversation_summary_locked_slot"},
 }
 
 // requiredFields maps a table to fields doctor expects on it. Fields added by a
@@ -44,9 +46,14 @@ var requiredFields = map[string][]string{
 	// session is SCHEMAFULL: without these, AppendTurn's best-effort
 	// last_active_at update fails silently and the list keeps created_at order,
 	// and an archive cannot record what the session was about.
-	"session": {"last_active_at", "archived_at", "archived_summary"},
+	"session": {"last_active_at", "archived_at", "archived_summary",
+		"compact_version", "compact_version_at", "compact_version_reason", "last_sent_version"},
 	"memory": {"pinned", "importance", "valid_until", "deleted_at",
 		"use_count", "last_used_at", "tags", "valid_from", "source_task"},
+	// 0012 locked-version fields: without them a SCHEMAFULL conversation_summary
+	// rejects every locked write and the 0012 backfill cannot mark a row.
+	"conversation_summary": {"version", "locked", "locked_slot", "kind", "stub_map",
+		"input_hash", "cache_key", "prompt_version", "watermark_pct"},
 }
 
 // SchemaStatus reports what the database is missing.

@@ -74,6 +74,20 @@ type Session struct {
 	// turns were released. nil for a live session, or for one released without
 	// a model.
 	ArchivedSummary *string
+
+	// CompactVersion is the context version: the version of history the model
+	// has seen. It is bumped by a compaction event, a manual /compact, a stub
+	// event, a legacy-tail adoption and (M3) session recycle. It is not the
+	// same number as conversation_summary.version.
+	CompactVersion int
+	// CompactVersionAt is when CompactVersion last changed; nil for backfilled
+	// rows (0012 sets it to NONE).
+	CompactVersionAt *time.Time
+	// CompactVersionReason is compress | stub | manual | recycle | legacy.
+	CompactVersionReason string
+	// LastSentVersion is the context version carried by the last complete
+	// reply (M3); nil until then.
+	LastSentVersion *int
 }
 
 // SessionSummary is one row of the session list: identity, size, and when it
@@ -182,7 +196,7 @@ func (s *Store) CreateSession(ctx context.Context, title string) (Session, error
 // Session loads one session by record id (for example "session:abc").
 func (s *Store) Session(ctx context.Context, id string) (Session, error) {
 	rows, err := list[sessionRow](ctx, s.db,
-		`SELECT id, title, created_at, last_active_at, archived, archived_at, archived_summary FROM type::record($sid);`,
+		`SELECT id, title, created_at, last_active_at, archived, archived_at, archived_summary, compact_version, compact_version_at, compact_version_reason, last_sent_version FROM type::record($sid);`,
 		map[string]any{"sid": id})
 	if err != nil {
 		return Session{}, err
@@ -213,7 +227,7 @@ func (s *Store) SessionByRef(ctx context.Context, ref string) (Session, error) {
 	}
 
 	rows, err := list[sessionRow](ctx, s.db,
-		`SELECT id, title, created_at, last_active_at, archived, archived_at, archived_summary FROM session WHERE string::starts_with(meta::id(id), $prefix) ORDER BY created_at DESC;`,
+		`SELECT id, title, created_at, last_active_at, archived, archived_at, archived_summary, compact_version, compact_version_at, compact_version_reason, last_sent_version FROM session WHERE string::starts_with(meta::id(id), $prefix) ORDER BY created_at DESC;`,
 		map[string]any{"prefix": key})
 	if err != nil {
 		return Session{}, err
@@ -279,7 +293,7 @@ func (s *Store) DeleteSession(ctx context.Context, id string) error {
 // one the user means.
 func (s *Store) LatestSession(ctx context.Context) (Session, error) {
 	rows, err := list[sessionRow](ctx, s.db,
-		`SELECT id, title, created_at, last_active_at, archived, archived_at FROM session WHERE archived = false ORDER BY last_active_at DESC LIMIT 1;`,
+		`SELECT id, title, created_at, last_active_at, archived, archived_at, compact_version, compact_version_at, compact_version_reason, last_sent_version FROM session WHERE archived = false ORDER BY last_active_at DESC LIMIT 1;`,
 		nil)
 	if err != nil {
 		return Session{}, err
@@ -366,7 +380,7 @@ func (s *Store) PruneSessions(ctx context.Context, olderThan time.Duration, appl
 	}
 	cutoff := time.Now().Add(-olderThan)
 	rows, err := list[sessionRow](ctx, s.db, `
-		SELECT id, title, created_at, last_active_at, archived, archived_at FROM session
+		SELECT id, title, created_at, last_active_at, archived, archived_at, compact_version, compact_version_at, compact_version_reason, last_sent_version FROM session
 		WHERE archived = false AND (last_active_at ?? created_at) < $cutoff
 		ORDER BY last_active_at ASC;`,
 		map[string]any{"cutoff": cutoff})
@@ -721,17 +735,22 @@ func (s *Store) turns(ctx context.Context, sessionID string, limit int, replayOn
 // row types mirror the schema and are decoded straight from SurrealDB.
 
 type sessionRow struct {
-	ID           *models.RecordID `json:"id,omitempty"`
-	Title        string           `json:"title"`
-	CreatedAt    time.Time        `json:"created_at"`
+	ID              *models.RecordID `json:"id,omitempty"`
+	Title           string           `json:"title"`
+	CreatedAt       time.Time        `json:"created_at"`
 	LastActiveAt    *time.Time       `json:"last_active_at"`
 	Archived        bool             `json:"archived"`
 	ArchivedAt      *time.Time       `json:"archived_at"`
 	ArchivedSummary *string          `json:"archived_summary"`
+
+	CompactVersion       int        `json:"compact_version"`
+	CompactVersionAt     *time.Time `json:"compact_version_at"`
+	CompactVersionReason *string    `json:"compact_version_reason"`
+	LastSentVersion      *int       `json:"last_sent_version"`
 }
 
 func (r sessionRow) session() Session {
-	return Session{
+	out := Session{
 		ID:              recordID(r.ID),
 		Title:           r.Title,
 		CreatedAt:       r.CreatedAt,
@@ -739,7 +758,15 @@ func (r sessionRow) session() Session {
 		Archived:        r.Archived,
 		ArchivedAt:      r.ArchivedAt,
 		ArchivedSummary: r.ArchivedSummary,
+
+		CompactVersion:   r.CompactVersion,
+		CompactVersionAt: r.CompactVersionAt,
+		LastSentVersion:  r.LastSentVersion,
 	}
+	if r.CompactVersionReason != nil {
+		out.CompactVersionReason = *r.CompactVersionReason
+	}
+	return out
 }
 
 // sessionListRow is one row of the list query: a session plus its turn count,
