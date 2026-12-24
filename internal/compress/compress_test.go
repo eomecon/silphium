@@ -374,3 +374,56 @@ func TestCompressRequest(t *testing.T) {
 		t.Error("Old tool message should be compressed")
 	}
 }
+
+// Benchmark tests for regex performance optimization
+func BenchmarkDetectContentType_Code(b *testing.B) {
+	code := `package main
+
+import "fmt"
+
+func main() {
+	fmt.Println("Hello")
+}`
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		DetectContentType(code)
+	}
+}
+
+func BenchmarkDetectContentType_Log(b *testing.B) {
+	log := `2024-01-15 10:30:45 INFO Starting server
+2024-01-15 10:30:46 DEBUG Loading config
+2024-01-15 10:30:47 ERROR Failed to connect
+2024-01-15 10:30:48 WARN Low memory
+2024-01-15 10:30:49 INFO Processing request`
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		DetectContentType(log)
+	}
+}
+
+func BenchmarkIsCode(b *testing.B) {
+	code := `package main
+
+import "fmt"
+
+func main() {
+	fmt.Println("Hello")
+}`
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		isCode(code)
+	}
+}
+
+func BenchmarkIsLog(b *testing.B) {
+	log := `2024-01-15 10:30:45 INFO Starting server
+2024-01-15 10:30:46 DEBUG Loading config
+2024-01-15 10:30:47 ERROR Failed to connect
+2024-01-15 10:30:48 WARN Low memory
+2024-01-15 10:30:49 INFO Processing request`
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		isLog(log)
+	}
+}

@@ -28,12 +28,19 @@ func NewDBService(cfg *DBConfig) *DBService {
 
 // Start starts the database service.
 func (s *DBService) Start(ctx context.Context) error {
-	// Check if already running
+	// Acquire exclusive lock to prevent TOCTOU race condition
+	unlock, err := s.pidFile.Lock()
+	if err != nil {
+		return fmt.Errorf("acquire pid lock: %w", err)
+	}
+	defer unlock()
+
+	// Check if already running (now protected by lock)
 	if pid, err := s.pidFile.Read(); err == nil {
 		if IsRunning(pid) {
 			return fmt.Errorf("DB already running (PID %d)", pid)
 		}
-		// Stale PID file
+		// Stale_PID file
 		s.pidFile.Remove()
 	}
 
@@ -190,7 +197,7 @@ func findSurrealBin() (string, error) {
 	// Check common locations
 	paths := []string{
 		"surreal",
-		filepath.Join(os.Getenv("HOME"), ".local", "bin", "surreal"),
+		filepath.Join(HomeDir(), ".local", "bin", "surreal"),
 		"/usr/local/bin/surreal",
 		"/opt/homebrew/bin/surreal",
 	}

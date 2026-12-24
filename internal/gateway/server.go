@@ -20,6 +20,7 @@ type Server struct {
 	config     *service.GatewayConfig
 	httpServer *http.Server
 	compressor *compress.Compressor
+	client     *http.Client
 	startTime  time.Time
 	mu         sync.RWMutex
 	requests   int64
@@ -28,9 +29,16 @@ type Server struct {
 
 // NewServer creates a new gateway server.
 func NewServer(cfg *service.GatewayConfig) *Server {
+	// Shared HTTP client with connection pooling so requests reuse TCP connections
+	transport := &http.Transport{
+		MaxIdleConns:        100,
+		MaxIdleConnsPerHost: 20,
+		IdleConnTimeout:     90 * time.Second,
+	}
 	return &Server{
 		config:     cfg,
 		compressor: compress.NewCompressor(cfg.CompressMin, cfg.CompressKeep),
+		client:     &http.Client{Timeout: 30 * time.Second, Transport: transport},
 		startTime:  time.Now(),
 	}
 }
@@ -84,7 +92,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(health)
+	if err := json.NewEncoder(w).Encode(health); err != nil {
+		fmt.Printf("encode health response: %v\n", err)
+	}
 }
 
 // handleChatCompletions handles chat completion requests.
@@ -144,21 +154,52 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	proxyReq.Body = io.NopCloser(bytes.NewReader(newBody))
 	proxyReq.ContentLength = int64(len(newBody))
 
-	// Send request
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(proxyReq)
+	// Send request using shared client (reuses connections)
+	resp, err := s.client.Do(proxyReq)
 	if err != nil {
 		http.Error(w, "upstream request failed", http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
 
-	// Copy response headers
-	for k, v := range resp.Header {
-		w.Header()[k] = v
+	// Copy response headers using Set to avoid overwriting issues
+	for k, vs := range resp.Header {
+		for _, v := range vs {
+			w.Header().Add(k, v)
+		}
 	}
 	w.WriteHeader(resp.StatusCode)
 
-	// Stream response
-	io.Copy(w, resp.Body)
+	// Detect SSE streaming response
+	contentType := resp.Header.Get("Content-Type")
+	if strings.HasPrefix(contentType, "text/event-stream") {
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			http.Error(w, "streaming not supported", http.StatusInternalServerError)
+			return
+		}
+
+		buf := make([]byte, 4096)
+		for {
+			n, readErr := resp.Body.Read(buf)
+			if n > 0 {
+				if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+					fmt.Printf("write SSE chunk: %v\n", writeErr)
+					return
+				}
+				flusher.Flush()
+			}
+			if readErr != nil {
+				if readErr != io.EOF {
+					fmt.Printf("read SSE stream: %v\n", readErr)
+				}
+				return
+			}
+		}
+	}
+
+	// Stream non-SSE response
+	if _, err := io.Copy(w, resp.Body); err != nil {
+		fmt.Printf("copy response body: %v\n", err)
+	}
 }

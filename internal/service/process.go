@@ -58,7 +58,7 @@ func StartProcess(name string, args []string, logFile string) (int, error) {
 // WaitForPort waits for a port to become available.
 func WaitForPort(host string, port int, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
-	addr := fmt.Sprintf("%s:%d", host, port)
+	addr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
 
 	for time.Now().Before(deadline) {
 		// Try to connect

@@ -11,16 +11,72 @@ import (
 	"time"
 )
 
-// PIDFile manages a PID file for a service.
+// PIDFile manages a PID file for a service with file locking to prevent
+// TOCTOU (Time-of-Check-Time-of-Use) race conditions.
 type PIDFile struct {
-	path string
+	path     string
+	lockPath string
+	lockFile *os.File // held while the service is running; released on exit
 }
 
 // NewPIDFile creates a new PID file manager.
 func NewPIDFile(dir, name string) *PIDFile {
 	return &PIDFile{
-		path: filepath.Join(dir, name+".pid"),
+		path:     filepath.Join(dir, name+".pid"),
+		lockPath: filepath.Join(dir, name+".pid.lock"),
 	}
+}
+
+// Lock acquires an exclusive file lock on the PID lock file.
+// This must be called before checking/writing the PID to ensure atomicity.
+// The lock is held via the returned unlock function, which should be deferred
+// or called when the service stops.
+func (p *PIDFile) Lock() (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(p.lockPath), 0755); err != nil {
+		return nil, fmt.Errorf("create pid lock dir: %w", err)
+	}
+
+	f, err := os.OpenFile(p.lockPath, os.O_CREATE|os.O_RDWR, 0644)
+	if err != nil {
+		return nil, fmt.Errorf("open pid lock file: %w", err)
+	}
+
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("acquire pid lock: %w", err)
+	}
+
+	p.lockFile = f
+
+	unlock := func() {
+		if p.lockFile != nil {
+			syscall.Flock(int(p.lockFile.Fd()), syscall.LOCK_UN)
+			p.lockFile.Close()
+			p.lockFile = nil
+		}
+	}
+
+	return unlock, nil
+}
+
+// IsLocked checks if the PID lock is currently held.
+// Returns true if another process holds the lock, false if no lock is held
+// or if the lock holder has exited (stale lock).
+func (p *PIDFile) IsLocked() bool {
+	f, err := os.OpenFile(p.lockPath, os.O_RDONLY, 0644)
+	if err != nil {
+		return false // No lock file exists
+	}
+	defer f.Close()
+
+	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err != nil {
+		return true // Lock is held by another process
+	}
+
+	// We got the lock, release it immediately
+	syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
 }
 
 // Write writes the PID to the file atomically.
