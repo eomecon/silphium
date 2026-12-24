@@ -201,6 +201,9 @@ func TestDBStart_SurrealNotFound(t *testing.T) {
 		t.Skip("surreal binary is installed; cannot test not-found path")
 	}
 
+	// Disable auto-install so a missing binary is an error rather than a download.
+	t.Setenv("SILPHIUM_NO_INSTALL", "1")
+
 	err := svc.Start(context.Background())
 	if err == nil {
 		t.Fatal("Start() should fail when surreal binary is missing")
@@ -219,6 +222,11 @@ func TestDBStart_CreatesDataDir(t *testing.T) {
 	// If the surreal binary is installed, Start() actually launches it and
 	// blocks until the health check passes; stop it afterwards so it does not
 	// outlive the test and interfere with the other tests on this port.
+	// On a machine without surreal, forbid auto-install so the test does not
+	// trigger a download.
+	if _, err := findSurrealBin(); err != nil {
+		t.Setenv("SILPHIUM_NO_INSTALL", "1")
+	}
 	err := svc.Start(context.Background())
 	if err == nil {
 		t.Cleanup(func() { _ = svc.Stop() })
@@ -281,6 +289,7 @@ func TestDBEnsureRunning_NotRunning_NoBinary(t *testing.T) {
 	if _, err := findSurrealBin(); err == nil {
 		t.Skip("surreal binary is installed; cannot test not-found path")
 	}
+	t.Setenv("SILPHIUM_NO_INSTALL", "1")
 
 	err := svc.EnsureRunning(context.Background())
 	if err == nil {
@@ -298,6 +307,7 @@ func TestDBRestart_NotRunning_NoBinary(t *testing.T) {
 	if _, err := findSurrealBin(); err == nil {
 		t.Skip("surreal binary is installed; cannot test not-found path")
 	}
+	t.Setenv("SILPHIUM_NO_INSTALL", "1")
 
 	err := svc.Restart(context.Background())
 	if err == nil {
@@ -315,6 +325,7 @@ func TestDBReload_NotRunning_NoBinary(t *testing.T) {
 	if _, err := findSurrealBin(); err == nil {
 		t.Skip("surreal binary is installed; cannot test not-found path")
 	}
+	t.Setenv("SILPHIUM_NO_INSTALL", "1")
 
 	err := svc.Reload(context.Background())
 	if err == nil {

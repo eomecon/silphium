@@ -263,6 +263,7 @@ func TestGatewayRestart_NotRunning(t *testing.T) {
 	if _, err := findSurrealBin(); err == nil {
 		t.Skip("surreal binary is installed; cannot test auto-dependency failure")
 	}
+	t.Setenv("SILPHIUM_NO_INSTALL", "1")
 
 	err := svc.Restart(context.Background())
 	if err == nil {
@@ -305,6 +306,7 @@ func TestGatewayStart_AutoDependency(t *testing.T) {
 	if _, err := findSurrealBin(); err == nil {
 		t.Skip("surreal binary is installed; cannot test auto-dependency failure")
 	}
+	t.Setenv("SILPHIUM_NO_INSTALL", "1")
 
 	err := svc.Start(context.Background())
 	if err == nil {

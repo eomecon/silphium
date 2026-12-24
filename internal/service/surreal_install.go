@@ -26,6 +26,8 @@ func surrealInstallDir() string {
 
 // EnsureSurrealBin returns the path to a usable surreal binary, downloading
 // one into ~/.local/bin when none is found on PATH or in the usual locations.
+// Set SILPHIUM_NO_INSTALL=1 to forbid automatic downloads: then a missing
+// binary is an error instead.
 func EnsureSurrealBin(logf func(format string, args ...any)) (string, error) {
 	if bin, err := findSurrealBin(); err == nil {
 		return bin, nil
@@ -33,6 +35,10 @@ func EnsureSurrealBin(logf func(format string, args ...any)) (string, error) {
 
 	if logf == nil {
 		logf = func(string, ...any) {}
+	}
+
+	if os.Getenv("SILPHIUM_NO_INSTALL") != "" {
+		return "", fmt.Errorf("surreal binary not found (auto-install disabled by SILPHIUM_NO_INSTALL)")
 	}
 
 	asset, ok := surrealAssetFor(runtime.GOOS, runtime.GOARCH)
