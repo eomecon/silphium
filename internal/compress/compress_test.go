@@ -503,6 +503,42 @@ func TestCompressAnthropicRequest_NonToolUntouched(t *testing.T) {
 	}
 }
 
+func TestCompressResponsesRequest(t *testing.T) {
+	compressor := NewCompressor(100, 1)
+
+	bigTool := strings.Repeat("2024-01-15 10:30:45 ERROR boom\n", 20)
+	req := map[string]interface{}{
+		"input": []interface{}{
+			map[string]interface{}{
+				"type":    "function_call_output",
+				"call_id": "call_1",
+				"output":  bigTool,
+			},
+			map[string]interface{}{
+				"type":    "function_call_output",
+				"call_id": "call_2",
+				"output":  "recent result",
+			},
+		},
+	}
+
+	result, compressed := compressor.CompressResponsesRequest(req)
+	if !compressed {
+		t.Fatal("Should compress old function_call_output")
+	}
+	items := result["input"].([]interface{})
+	first := items[0].(map[string]interface{})
+	out, _ := first["output"].(string)
+	if !strings.Contains(out, "[compressed]") {
+		t.Error("Old output should be compressed")
+	}
+	// Recent output must stay intact.
+	second := items[1].(map[string]interface{})
+	if second["output"] != "recent result" {
+		t.Error("Recent output should not be compressed")
+	}
+}
+
 // Benchmark tests for regex performance optimization
 func BenchmarkDetectContentType_Code(b *testing.B) {
 	code := `package main
