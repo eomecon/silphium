@@ -64,11 +64,16 @@ func DefaultConfig() *Config {
 	}
 }
 
-// LoadConfig loads configuration from file.
+// LoadConfig loads configuration from file. When the file does not exist yet,
+// it writes the default configuration there first, so the user has a file to
+// edit and the defaults are visible.
 func LoadConfig(path string) (*Config, error) {
 	cfg := DefaultConfig()
 
 	if _, err := os.Stat(path); os.IsNotExist(err) {
+		if err := SaveConfig(path, cfg); err != nil {
+			return nil, fmt.Errorf("write default config: %w", err)
+		}
 		return cfg, nil
 	}
 
