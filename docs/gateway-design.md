@@ -130,7 +130,7 @@ api_type = "openai"        # openai（默认）或 anthropic
 models = ["deepseek-chat"]
 ```
 
-`vendor` 可选 `auto`（默认，按 Base URL 识别）、`bailian`、`deepseek`、`volcengine`、`moonshot`、`zhipu`、`openai`、`anthropic`、`generic`；也可用 `model_vendors` 为单个模型覆盖厂商，适合统一透明代理网关。显式 `generic` 会关闭厂商适配。火山引擎方舟的 OpenAI 兼容地址为 `https://ark.cn-beijing.volces.com/api/v3`，Anthropic Messages 兼容地址为 `https://ark.cn-beijing.volces.com/api/compatible`；适配层会规范路径、深度思考与 effort、工具选择、developer 角色及上下文缓存标记。
+`vendor` 可选 `auto`（默认，按 Base URL 识别）、`bailian`、`deepseek`、`volcengine`、`minimax`、`moonshot`、`zhipu`、`openai`、`anthropic`、`generic`；也可用 `model_vendors` 为单个模型覆盖厂商，适合统一透明代理网关。显式 `generic` 会关闭厂商适配。火山引擎方舟的 OpenAI 兼容地址为 `https://ark.cn-beijing.volces.com/api/v3`，Anthropic Messages 兼容地址为 `https://ark.cn-beijing.volces.com/api/compatible`；MiniMax 的 OpenAI 兼容地址为 `https://api.minimax.cn/v1`，Anthropic Messages 兼容地址为 `https://api.minimax.cn/anthropic`。适配层会规范路径、深度思考与 effort、工具选择、developer 角色及上下文缓存标记。
 
 ### 命令行参数（覆盖配置文件）
 

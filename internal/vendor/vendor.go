@@ -7,6 +7,7 @@ const (
 	Bailian    = "bailian"
 	DeepSeek   = "deepseek"
 	Volcengine = "volcengine"
+	MiniMax    = "minimax"
 	Moonshot   = "moonshot"
 	Zhipu      = "zhipu"
 	OpenAI     = "openai"
@@ -19,6 +20,7 @@ var known = map[string]struct{}{
 	Bailian:    {},
 	DeepSeek:   {},
 	Volcengine: {},
+	MiniMax:    {},
 	Moonshot:   {},
 	Zhipu:      {},
 	OpenAI:     {},

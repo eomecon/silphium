@@ -55,7 +55,7 @@ func setGatewayProvider(args []string) error {
 	baseURL := fs.String("base-url", "", "provider API base URL")
 	apiKey := fs.String("api-key", "", "provider API key")
 	apiType := fs.String("api-type", "", "openai or anthropic")
-	vendor := fs.String("vendor", "", "provider vendor (auto, bailian, deepseek, volcengine, moonshot, zhipu, openai, anthropic, generic)")
+	vendor := fs.String("vendor", "", "provider vendor (auto, bailian, deepseek, volcengine, minimax, moonshot, zhipu, openai, anthropic, generic)")
 	modelVendorsRaw := fs.String("model-vendors", "", "per-model vendor overrides, e.g. m1=bailian,m2=deepseek")
 	modelsRaw := fs.String("models", "", "comma-separated model names")
 
