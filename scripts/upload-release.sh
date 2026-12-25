@@ -1,17 +1,17 @@
 #!/bin/bash
 # Upload release artifacts to GitHub, Gitee, and GitCode
-# Usage: ./scripts/upload-release.sh <version>
+# Usage: ./scripts/upload-release.sh [version]
+# Version defaults to the top release heading in docs/CHANGELOG.md.
 # Example: ./scripts/upload-release.sh 0.1.0
 
 set -euo pipefail
 
-if [ $# -lt 1 ]; then
-    echo "Usage: $0 <version>"
-    echo "Example: $0 0.1.0"
-    exit 1
+if [ $# -ge 1 ]; then
+    VERSION="$1"
+else
+    VERSION="$(scripts/version.sh)"
 fi
 
-VERSION="$1"
 TAG="v$VERSION"
 DIST_DIR="dist"
 GITHUB_REPO="eomecon/silphium"
@@ -29,7 +29,7 @@ fi
 
 release_notes() {
     local notes
-    notes=$(awk "/^## $VERSION/{flag=1;next}/^## /{flag=0}flag" CHANGELOG.md 2>/dev/null | sed '/^$/d')
+    notes=$(awk "/^## $VERSION/{flag=1;next}/^## /{flag=0}flag" docs/CHANGELOG.md 2>/dev/null | sed '/^$/d')
     if [ -z "$notes" ]; then
         notes="Release $VERSION"
     fi

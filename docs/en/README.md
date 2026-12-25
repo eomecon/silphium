@@ -1,7 +1,7 @@
 # silphium
 
 <p align="right">
-  <a href="../../README.md"><img alt="简体中文" src="https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-%E2%86%90-6e7781?style=flat-square"></a>
+  <a href="../README.zh-CN.md"><img alt="简体中文" src="https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-%E2%86%90-6e7781?style=flat-square"></a>
   <img alt="English" src="https://img.shields.io/badge/English-%E2%9C%93-2f81f7?style=flat-square">
 </p>
 

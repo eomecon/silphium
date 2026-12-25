@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.7 - 2026-12-26
+
+这一版为 Gateway 增加自动协议转发，修复 Claude Code 请求 OpenAI 兼容厂商时的 `400 url error`，并统一文档与版本号来源。
+
+- **Gateway 自动协议转发**：新增 `internal/protocol`，按客户端入口与厂商 `api_type` 自动在 Anthropic Messages、OpenAI Chat Completions、OpenAI Responses 之间双向转换请求、非流式响应、错误与 SSE 流；同一协议继续原样透传并保留压缩。Claude Code 通过 `/v1/messages` 访问 OpenAI 兼容厂商时，Gateway 自动转发到 `/v1/chat/completions`。
+- **流式与鉴权适配**：流式转换支持文本、思考内容、工具调用与用量统计，统一 finish_reason 并映射工具调用索引；识别上游 SSE 内嵌错误事件。桥接请求按厂商类型设置 `Authorization` / `x-api-key` / `anthropic-version`，避免 Anthropic 专有请求头泄漏到 OpenAI 厂商。
+- **文档与版本来源整理**：`README.zh-CN.md`、`CHANGELOG.md` 与归档文档迁入 `docs/`；版本号统一取自 `docs/CHANGELOG.md` 顶部发布标题并移除 `VERSION` 文件，发布脚本、工作流与 README 同步更新。
+
 ## 0.5.6 - 2026-12-26
 
 这一版为百炼 Token Plan 增加配额用量展示与快捷配置，可在 Gateway 仪表盘直接查看用量并跳转百炼后台。

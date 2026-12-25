@@ -1,10 +1,10 @@
 #!/bin/sh
-# Render the body of a GitHub release from CHANGELOG.md.
+# Render the body of a GitHub release from docs/CHANGELOG.md.
 #
 #   scripts/release-notes.sh <version> [dist-dir]
 #
 # <version> is the tag without the leading "v" (0.1.0 for tag v0.1.0). The body
-# is the "## <version>" section of CHANGELOG.md, copied verbatim so relative
+# is the "## <version>" section of docs/CHANGELOG.md, copied verbatim so relative
 # links keep working, followed by a "制品" section built from dist/: install
 # command, archive names and the SHA-256 values from dist/checksums.txt.
 #
@@ -34,8 +34,8 @@ esac
 dist=${2:-dist}
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-changelog=$root/CHANGELOG.md
-[ -f "$changelog" ] || die "no CHANGELOG.md next to the script ($changelog)"
+changelog=$root/docs/CHANGELOG.md
+[ -f "$changelog" ] || die "no docs/CHANGELOG.md next to the script ($changelog)"
 
 tmp=$(mktemp "${TMPDIR:-/tmp}/silphium-notes.XXXXXX")
 trap 'rm -f "$tmp"' EXIT HUP INT TERM
@@ -47,7 +47,7 @@ awk -v want="$version" '
 	$0 ~ ("^## " want "([[:space:]]|$)") { on = 1; print }
 ' "$changelog" >"$tmp"
 
-[ -s "$tmp" ] || die "tag v$version 在 CHANGELOG.md 里没有对应段落，先补 CHANGELOG"
+[ -s "$tmp" ] || die "tag v$version 在 docs/CHANGELOG.md 里没有对应段落，先补 docs/CHANGELOG.md"
 
 # Drop trailing blank lines; keep the section's own spacing untouched.
 awk '

@@ -1,7 +1,7 @@
 # silphium
 
 <p align="right">
-  <a href="README.zh-CN.md">简体中文</a> | <strong>English</strong>
+  <a href="docs/README.zh-CN.md">简体中文</a> | <strong>English</strong>
 </p>
 
 [![go](https://img.shields.io/badge/go-1.27%2B-blue)](go.mod)

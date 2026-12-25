@@ -1,3 +1,5 @@
+> 状态：已归档（2026-12-26）。对应 `fe14aa9` 的代码审查修复记录，仅作历史留档。
+
 # Medium Priority Fixes Summary
 
 ## Overview

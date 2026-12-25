@@ -1,8 +1,8 @@
 name: release
 
-# A tag is the only release trigger. The tag must match the VERSION file, so
-# the version printed by the binary and the version in the download URL never
-# drift apart.
+# A tag is the only release trigger. The tag must match the top release heading
+# in docs/CHANGELOG.md, so the version printed by the binary and the version in
+# the download URL never drift apart.
 on:
   push:
     tags:
@@ -22,13 +22,13 @@ jobs:
           go-version-file: go.mod
           check-latest: true
 
-      - name: Check tag against VERSION
+      - name: Check tag against CHANGELOG
         run: |
           want="${GITHUB_REF_NAME#v}"
-          got="$(tr -d '[:space:]' <VERSION)"
+          got="$(scripts/version.sh)"
           if [ "$want" != "$got" ]; then
-            echo "tag $GITHUB_REF_NAME does not match VERSION $got" >&2
-            echo "bump VERSION, commit, and re-tag" >&2
+            echo "tag $GITHUB_REF_NAME does not match docs/CHANGELOG.md version $got" >&2
+            echo "add the release heading to docs/CHANGELOG.md, commit, and re-tag" >&2
             exit 1
           fi
 
@@ -57,7 +57,7 @@ jobs:
           (cd dist && sha256sum silphium_*.tar.gz > checksums.txt)
           cat dist/checksums.txt
 
-      # The release body is the "## <version>" section of CHANGELOG.md. There is
+      # The release body is the "## <version>" section of docs/CHANGELOG.md. There is
       # no PR flow here, so gh --generate-notes would produce an empty body; a
       # missing section fails the job instead of publishing an empty release.
       - name: Release notes from CHANGELOG

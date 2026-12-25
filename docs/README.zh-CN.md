@@ -1,11 +1,11 @@
 # silphium
 
 <p align="right">
-  <strong>简体中文</strong> | <a href="README.md">English</a>
+  <strong>简体中文</strong> | <a href="../README.md">English</a>
 </p>
 
-[![go](https://img.shields.io/badge/go-1.27%2B-blue)](go.mod)
-[![license](https://img.shields.io/github/license/eomecon/silphium)](LICENSE)
+[![go](https://img.shields.io/badge/go-1.27%2B-blue)](../go.mod)
+[![license](https://img.shields.io/github/license/eomecon/silphium)](../LICENSE)
 
 本机单用户的个人 agent：命令行里对话，内容落进 SurrealDB，可检索、可回溯。
 

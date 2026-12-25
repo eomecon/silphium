@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/eomecon/silphium/internal/compress"
+	"github.com/eomecon/silphium/internal/protocol"
 	"github.com/eomecon/silphium/internal/service"
 )
 
@@ -150,14 +151,22 @@ func targetFromProvider(p service.ProviderConfig) proxyTarget {
 
 func applyProviderAuth(h http.Header, target proxyTarget) {
 	if target.apiKey == "" {
+		if protocol.UpstreamProtocol(target.apiType) == protocol.Anthropic {
+			h.Set("Anthropic-Version", "2023-06-01")
+		}
 		return
 	}
-	if target.apiType == "anthropic" {
+	if protocol.UpstreamProtocol(target.apiType) == protocol.Anthropic {
 		h.Del("Authorization")
+		h.Del("x-api-key")
 		h.Set("x-api-key", target.apiKey)
+		h.Set("Anthropic-Version", "2023-06-01")
 		return
 	}
+	h.Del("Authorization")
 	h.Del("x-api-key")
+	h.Del("Anthropic-Version")
+	h.Del("anthropic-beta")
 	h.Set("Authorization", "Bearer "+target.apiKey)
 }
 
@@ -601,8 +610,25 @@ func (s *Server) proxy(
 		req["model"] = forwardedModel
 	}
 
+	clientProto := protocol.InboundProtocol(path)
+	upstreamProto := protocol.UpstreamProtocol(target.apiType)
+	bridge := protocol.NeedsBridge(clientProto, upstreamProto)
+	clientStream, _ := req["stream"].(bool)
+	forwardPath := path
+	if bridge {
+		converted, convErr := protocol.ConvertRequest(clientProto, upstreamProto, req)
+		if convErr != nil {
+			status = http.StatusBadRequest
+			errMsg = "convert request failed: " + convErr.Error()
+			http.Error(w, "invalid request", status)
+			return
+		}
+		req = converted
+		forwardPath = protocol.UpstreamPath(upstreamProto)
+	}
+
 	// Forward to the selected provider; strip trailing /v1 to avoid double /v1/v1 path.
-	upstreamURL := upstreamTarget(target.upstream, path)
+	upstreamURL := upstreamTarget(target.upstream, forwardPath)
 	// Tie the upstream request to the inbound request: when the downstream
 	// client disconnects, r.Context() cancels the upstream stream.
 	proxyReq, err := http.NewRequestWithContext(r.Context(), "POST", upstreamURL, nil)
@@ -615,7 +641,14 @@ func (s *Server) proxy(
 
 	// Copy end-to-end headers only. Content-Length and Host are recomputed from
 	// the new body and target; the hop-by-hop headers are connection-specific.
-	copyHeaders(proxyReq.Header, r.Header, map[string]bool{"Content-Length": true, "Host": true})
+	// Bridged requests also drop Accept-Encoding so Go's transport decompresses
+	// the upstream body before the protocol bridge parses it.
+	skipHeaders := map[string]bool{"Content-Length": true, "Host": true}
+	if bridge {
+		skipHeaders["Accept-Encoding"] = true
+		skipHeaders["Content-Encoding"] = true
+	}
+	copyHeaders(proxyReq.Header, r.Header, skipHeaders)
 	applyProviderAuth(proxyReq.Header, target)
 
 	// Marshal compressed request
@@ -645,6 +678,15 @@ func (s *Server) proxy(
 	// Decide how to forward before writing headers: an SSE response needs a
 	// Flusher, and http.Error cannot fix the status after WriteHeader.
 	isSSE := strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
+	if bridge {
+		outcome := s.writeBridgedResponse(w, r, resp, clientProto, upstreamProto, clientStream, isSSE, forwardedModel)
+		status = outcome.status
+		respBytes = outcome.respBytes
+		errMsg = outcome.errMsg
+		upstreamErr = outcome.upstreamErr
+		return
+	}
+
 	var flusher http.Flusher
 	if isSSE {
 		var ok bool
@@ -700,6 +742,217 @@ func (s *Server) proxy(
 			upstreamErr = true
 		}
 	}
+}
+
+type bridgedOutcome struct {
+	status      int
+	respBytes   int64
+	errMsg      string
+	upstreamErr bool
+}
+
+type countingResponseWriter struct {
+	http.ResponseWriter
+	flusher http.Flusher
+	written int64
+}
+
+func (c *countingResponseWriter) Write(p []byte) (int, error) {
+	n, err := c.ResponseWriter.Write(p)
+	c.written += int64(n)
+	return n, err
+}
+
+func (c *countingResponseWriter) Flush() {
+	if c.flusher != nil {
+		c.flusher.Flush()
+	}
+}
+
+func (s *Server) writeBridgedResponse(
+	w http.ResponseWriter,
+	r *http.Request,
+	resp *http.Response,
+	clientProto, upstreamProto string,
+	clientStream, isSSE bool,
+	forwardedModel string,
+) bridgedOutcome {
+	outcome := bridgedOutcome{status: resp.StatusCode}
+	writeErrorBody := func(status int, body []byte) {
+		converted := protocol.ConvertError(clientProto, status, body)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		n, writeErr := w.Write(converted)
+		outcome.status = status
+		outcome.respBytes = int64(n)
+		if writeErr != nil && r.Context().Err() == nil {
+			fmt.Printf("write error response: %v\n", writeErr)
+			outcome.errMsg = "write error response: " + writeErr.Error()
+		}
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if readErr != nil && r.Context().Err() == nil {
+			fmt.Printf("read upstream error body: %v\n", readErr)
+			outcome.errMsg = "read upstream error body: " + readErr.Error()
+			outcome.upstreamErr = true
+		}
+		writeErrorBody(resp.StatusCode, body)
+		return outcome
+	}
+
+	if isSSE || clientStream {
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			outcome.status = http.StatusInternalServerError
+			outcome.errMsg = "streaming not supported"
+			http.Error(w, outcome.errMsg, outcome.status)
+			return outcome
+		}
+		cw := &countingResponseWriter{ResponseWriter: w, flusher: flusher}
+		writer, err := protocol.NewStreamWriter(clientProto, cw, forwardedModel)
+		if err != nil {
+			outcome.status = http.StatusInternalServerError
+			outcome.errMsg = err.Error()
+			fmt.Printf("create stream writer: %v\n", err)
+			http.Error(w, "streaming not supported", outcome.status)
+			return outcome
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.WriteHeader(resp.StatusCode)
+
+		if isSSE {
+			var emitErr error
+			result, parseErr := protocol.ParseStream(upstreamProto, resp.Body, func(chunk protocol.Chunk) error {
+				if err := writer.Write(chunk); err != nil {
+					emitErr = err
+					return err
+				}
+				return nil
+			})
+			if parseErr != nil {
+				if emitErr != nil {
+					if r.Context().Err() == nil {
+						fmt.Printf("write SSE stream: %v\n", emitErr)
+						outcome.errMsg = "write SSE stream: " + emitErr.Error()
+					}
+				} else if r.Context().Err() == nil {
+					fmt.Printf("read SSE stream: %v\n", parseErr)
+					outcome.errMsg = "read SSE stream: " + parseErr.Error()
+					outcome.upstreamErr = true
+					if writeErr := writer.Error("upstream stream error"); writeErr != nil {
+						fmt.Printf("write SSE error event: %v\n", writeErr)
+					}
+				}
+				outcome.respBytes = cw.written
+				return outcome
+			}
+			writer.SetMeta(result.ID, result.Model)
+			if err := writer.Finish(result.FinishReason, result.Usage); err != nil {
+				if r.Context().Err() == nil {
+					fmt.Printf("write SSE stream: %v\n", err)
+					outcome.errMsg = "write SSE stream: " + err.Error()
+				}
+			}
+			outcome.respBytes = cw.written
+			return outcome
+		}
+
+		// The client asked for SSE but the upstream replied with a JSON body.
+		upstreamBody, readErr := io.ReadAll(resp.Body)
+		if readErr != nil {
+			if r.Context().Err() == nil {
+				fmt.Printf("read upstream response: %v\n", readErr)
+				outcome.errMsg = "read upstream response: " + readErr.Error()
+				outcome.upstreamErr = true
+				if writeErr := writer.Error("upstream response read failed"); writeErr != nil {
+					fmt.Printf("write SSE error event: %v\n", writeErr)
+				}
+			}
+			outcome.respBytes = cw.written
+			return outcome
+		}
+		decoded, decErr := protocol.DecodeResponse(upstreamProto, upstreamBody)
+		if decErr != nil {
+			if r.Context().Err() == nil {
+				fmt.Printf("decode upstream response: %v\n", decErr)
+				outcome.errMsg = "decode upstream response: " + decErr.Error()
+				outcome.upstreamErr = true
+				if writeErr := writer.Error("upstream response invalid"); writeErr != nil {
+					fmt.Printf("write SSE error event: %v\n", writeErr)
+				}
+			}
+			outcome.respBytes = cw.written
+			return outcome
+		}
+		writer.SetMeta(decoded.ID, decoded.Model)
+		chunk := protocol.Chunk{ID: decoded.ID, Model: decoded.Model, Content: decoded.Content, Reasoning: decoded.Reasoning}
+		for i, tc := range decoded.ToolCalls {
+			chunk.ToolCalls = append(chunk.ToolCalls, protocol.ToolCallDelta{
+				Index:     i,
+				ID:        tc.ID,
+				Type:      "function",
+				Name:      tc.Name,
+				Arguments: tc.Arguments,
+			})
+		}
+		if err := writer.Write(chunk); err != nil {
+			if r.Context().Err() == nil {
+				fmt.Printf("write SSE stream: %v\n", err)
+				outcome.errMsg = "write SSE stream: " + err.Error()
+			}
+			outcome.respBytes = cw.written
+			return outcome
+		}
+		if err := writer.Finish(decoded.Finish, &decoded.Usage); err != nil {
+			if r.Context().Err() == nil {
+				fmt.Printf("write SSE stream: %v\n", err)
+				outcome.errMsg = "write SSE stream: " + err.Error()
+			}
+		}
+		outcome.respBytes = cw.written
+		return outcome
+	}
+
+	upstreamBody, readErr := io.ReadAll(resp.Body)
+	if readErr != nil {
+		if r.Context().Err() == nil {
+			fmt.Printf("read upstream response: %v\n", readErr)
+			outcome.errMsg = "read upstream response: " + readErr.Error()
+			outcome.upstreamErr = true
+		}
+		writeErrorBody(http.StatusBadGateway, []byte("upstream response read failed"))
+		if outcome.errMsg != "" {
+			outcome.upstreamErr = true
+		}
+		return outcome
+	}
+	converted, convErr := protocol.ConvertResponse(clientProto, upstreamProto, upstreamBody)
+	if convErr != nil {
+		if r.Context().Err() == nil {
+			fmt.Printf("convert response: %v\n", convErr)
+			outcome.errMsg = "convert response failed: " + convErr.Error()
+			outcome.upstreamErr = true
+		}
+		writeErrorBody(http.StatusBadGateway, []byte("upstream response conversion failed"))
+		if outcome.errMsg != "" {
+			outcome.upstreamErr = true
+		}
+		return outcome
+	}
+	outcome.status = resp.StatusCode
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(resp.StatusCode)
+	n, writeErr := w.Write(converted)
+	outcome.respBytes = int64(n)
+	if writeErr != nil && r.Context().Err() == nil {
+		fmt.Printf("write response: %v\n", writeErr)
+		outcome.errMsg = "write response: " + writeErr.Error()
+	}
+	return outcome
 }
 
 // upstreamTarget joins the upstream base with an API path. It tolerates a

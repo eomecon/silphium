@@ -94,18 +94,20 @@ eval-memory: check-go
 	$(GO) run ./cmd/evalmem -cases testdata/memory-eval/cases.json
 
 # Cross-compile the release archives into dist/ and write checksums.txt.
-# Version comes from the first argument, else the VERSION file.
-#   make release-build            # use VERSION
+# Version comes from the first argument, else the top release heading in
+# docs/CHANGELOG.md.
+#   make release-build            # use docs/CHANGELOG.md
 #   make release-build V=0.1.1    # one-off
 release-build: check-go
 	@scripts/build-release.sh $(V)
 
-# Print the release body for a version: CHANGELOG section + artifact table.
+# Print the release body for a version: docs/CHANGELOG.md section + artifact table.
 #   make release-notes V=0.1.0
 release-notes:
 	@scripts/release-notes.sh $(V) dist
 
 # Upload dist/ to GitHub, Gitee and GitCode. Needs gh, gitee, gc logged in.
+#   make release-upload            # use docs/CHANGELOG.md
 #   make release-upload V=0.1.0
 release-upload:
 	@scripts/upload-release.sh $(V)

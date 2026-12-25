@@ -5,13 +5,11 @@
 
 set -euo pipefail
 
-# Get version from argument, else the VERSION file, else the latest tag.
+# Get version from argument, else the top release heading in docs/CHANGELOG.md.
 if [ $# -ge 1 ]; then
     VERSION="$1"
-elif [ -f VERSION ]; then
-    VERSION=$(tr -d '[:space:]' <VERSION)
 else
-    VERSION=$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || echo "0.0.0")
+    VERSION="$(scripts/version.sh)"
 fi
 
 case "$VERSION" in

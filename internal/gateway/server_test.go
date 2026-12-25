@@ -203,7 +203,9 @@ func TestHandleAnthropicMessagesCompressesToolResults(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	srv := NewServer(newTestConfig(upstream.URL))
+	cfg := newTestConfig(upstream.URL)
+	cfg.Providers[0].APIType = "anthropic"
+	srv := NewServer(cfg)
 
 	// Anthropic Messages format: an assistant tool_use followed by a user
 	// tool_result with a large log output.
@@ -274,7 +276,9 @@ func TestHandleAnthropicMessagesProxiesUntouchedWhenSmall(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	srv := NewServer(newTestConfig(upstream.URL))
+	cfg := newTestConfig(upstream.URL)
+	cfg.Providers[0].APIType = "anthropic"
+	srv := NewServer(cfg)
 	payload, _ := json.Marshal(map[string]interface{}{
 		"model": "claude-test",
 		"messages": []interface{}{
@@ -657,8 +661,8 @@ func TestHandleResponsesProxiesAndCompresses(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200, body: %s", w.Code, w.Body.String())
 	}
-	if receivedPath != "/v1/responses" {
-		t.Errorf("upstream path = %q, want /v1/responses", receivedPath)
+	if receivedPath != "/v1/chat/completions" {
+		t.Errorf("upstream path = %q, want /v1/chat/completions", receivedPath)
 	}
 	if len(receivedBody) >= len(payload) {
 		t.Errorf("upstream body not compressed: %d vs original %d", len(receivedBody), len(payload))
@@ -1038,5 +1042,193 @@ func TestGuardReloadAppliesToken(t *testing.T) {
 	}
 	if code := call("second-token"); code != http.StatusOK {
 		t.Errorf("new token after reload: status = %d, want 200", code)
+	}
+}
+
+func TestAnthropicMessagesBridgesSSEToOpenAIProvider(t *testing.T) {
+	var receivedPath string
+	var receivedAuth, receivedAnthropicVersion, receivedAPIKey string
+	var receivedBody map[string]interface{}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedPath = r.URL.Path
+		receivedAuth = r.Header.Get("Authorization")
+		receivedAnthropicVersion = r.Header.Get("anthropic-version")
+		receivedAPIKey = r.Header.Get("x-api-key")
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &receivedBody)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		io.WriteString(w, "data: {\"id\":\"chatcmpl-1\",\"model\":\"deepseek\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":null}]}\n\n")
+		io.WriteString(w, "data: {\"id\":\"chatcmpl-1\",\"model\":\"deepseek\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+		io.WriteString(w, "data: {\"id\":\"chatcmpl-1\",\"model\":\"deepseek\",\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2,\"total_tokens\":7}}\n\n")
+		io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+
+	cfg := newTestConfig(upstream.URL)
+	cfg.DefaultModel = "test/deepseek"
+	cfg.Providers[0].APIKey = "provider-secret"
+	srv := NewServer(cfg)
+
+	payload, _ := json.Marshal(map[string]interface{}{
+		"model":      "silphium",
+		"max_tokens": 128,
+		"stream":     true,
+		"system":     "be brief",
+		"messages": []interface{}{
+			map[string]interface{}{"role": "user", "content": "hi"},
+		},
+	})
+	req := httptest.NewRequest("POST", "/v1/messages", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("anthropic-version", "2023-06-01")
+	req.Header.Set("Authorization", "Bearer client-gateway-token")
+	w := httptest.NewRecorder()
+	srv.handleAnthropicMessages(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body: %s", w.Code, w.Body.String())
+	}
+	if receivedPath != "/v1/chat/completions" {
+		t.Errorf("upstream path = %q, want /v1/chat/completions", receivedPath)
+	}
+	if receivedAuth != "Bearer provider-secret" {
+		t.Errorf("upstream auth = %q, want provider bearer", receivedAuth)
+	}
+	if receivedAnthropicVersion != "" || receivedAPIKey != "" {
+		t.Errorf("anthropic headers leaked to openai provider: version=%q key=%q", receivedAnthropicVersion, receivedAPIKey)
+	}
+	if receivedBody["model"] != "deepseek" {
+		t.Errorf("upstream model = %v, want deepseek", receivedBody["model"])
+	}
+	if receivedBody["stream"] != true {
+		t.Errorf("upstream stream = %v, want true", receivedBody["stream"])
+	}
+	msgs, _ := receivedBody["messages"].([]interface{})
+	if len(msgs) != 2 || msgs[0].(map[string]interface{})["role"] != "system" || msgs[1].(map[string]interface{})["role"] != "user" {
+		t.Errorf("upstream messages = %+v", receivedBody["messages"])
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "event: message_start") || !strings.Contains(body, `"text":"ok"`) {
+		t.Errorf("missing anthropic stream events:\n%s", body)
+	}
+	if !strings.Contains(body, `"stop_reason":"end_turn"`) || !strings.Contains(body, "event: message_stop") {
+		t.Errorf("missing anthropic finish events:\n%s", body)
+	}
+}
+
+func TestAnthropicMessagesBridgesNonStreamAndErrors(t *testing.T) {
+	mode := "ok"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if mode == "error" {
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `{"error":{"message":"unknown model","type":"invalid_request_error","code":"model_not_found"}}`)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		io.WriteString(w, `{"id":"chatcmpl-2","model":"deepseek","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}`)
+	}))
+	defer upstream.Close()
+
+	cfg := newTestConfig(upstream.URL)
+	cfg.Providers[0].APIKey = "provider-secret"
+	srv := NewServer(cfg)
+
+	payload, _ := json.Marshal(map[string]interface{}{
+		"model":      "deepseek",
+		"max_tokens": 64,
+		"messages":   []interface{}{map[string]interface{}{"role": "user", "content": "hi"}},
+	})
+	req := httptest.NewRequest("POST", "/v1/messages", bytes.NewReader(payload))
+	w := httptest.NewRecorder()
+	srv.handleAnthropicMessages(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body: %s", w.Code, w.Body.String())
+	}
+	var got map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if got["type"] != "message" || got["stop_reason"] != "end_turn" {
+		t.Fatalf("response = %+v", got)
+	}
+	blocks, _ := got["content"].([]interface{})
+	if len(blocks) != 1 || blocks[0].(map[string]interface{})["text"] != "hello" {
+		t.Fatalf("content blocks = %+v", blocks)
+	}
+
+	mode = "error"
+	req = httptest.NewRequest("POST", "/v1/messages", bytes.NewReader(payload))
+	w = httptest.NewRecorder()
+	srv.handleAnthropicMessages(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("error status = %d, body: %s", w.Code, w.Body.String())
+	}
+	got = nil
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode error: %v", err)
+	}
+	errObj, _ := got["error"].(map[string]interface{})
+	if got["type"] != "error" || errObj["message"] != "unknown model" {
+		t.Fatalf("error response = %+v", got)
+	}
+}
+
+func TestChatCompletionsBridgesToAnthropicProvider(t *testing.T) {
+	var receivedPath, receivedAPIKey, receivedVersion, receivedAuth string
+	var receivedBody map[string]interface{}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedPath = r.URL.Path
+		receivedAPIKey = r.Header.Get("x-api-key")
+		receivedVersion = r.Header.Get("anthropic-version")
+		receivedAuth = r.Header.Get("Authorization")
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &receivedBody)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"msg_1","model":"claude","content":[{"type":"text","text":"hi back"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":2}}`)
+	}))
+	defer upstream.Close()
+
+	cfg := newTestConfig(upstream.URL)
+	cfg.Providers[0].APIType = "anthropic"
+	cfg.Providers[0].APIKey = "anthropic-secret"
+	srv := NewServer(cfg)
+
+	payload, _ := json.Marshal(map[string]interface{}{
+		"model": "claude",
+		"messages": []interface{}{
+			map[string]interface{}{"role": "system", "content": "sys"},
+			map[string]interface{}{"role": "user", "content": "hi"},
+		},
+	})
+	req := httptest.NewRequest("POST", "/v1/chat/completions", bytes.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer client-token")
+	w := httptest.NewRecorder()
+	srv.handleChatCompletions(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body: %s", w.Code, w.Body.String())
+	}
+	if receivedPath != "/v1/messages" {
+		t.Errorf("upstream path = %q, want /v1/messages", receivedPath)
+	}
+	if receivedAPIKey != "anthropic-secret" || receivedVersion != "2023-06-01" || receivedAuth != "" {
+		t.Errorf("auth headers mismatch: key=%q version=%q auth=%q", receivedAPIKey, receivedVersion, receivedAuth)
+	}
+	if receivedBody["system"] != "sys" {
+		t.Errorf("upstream system = %v", receivedBody["system"])
+	}
+	var got map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if got["object"] != "chat.completion" {
+		t.Fatalf("response = %+v", got)
+	}
+	choices, _ := got["choices"].([]interface{})
+	msg := choices[0].(map[string]interface{})["message"].(map[string]interface{})
+	if msg["content"] != "hi back" {
+		t.Fatalf("content = %+v", msg)
 	}
 }
