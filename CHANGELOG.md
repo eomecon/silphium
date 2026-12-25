@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.1 - 2026-12-25
+
+这一版修复 Gateway 流式响应超时与代理健壮性问题，并把 `SILPHIUM_TIMEOUT` 改为流式空闲超时。
+
+- **修复 SSE 流 30 秒被截断**：Gateway 上游 HTTP client 不再设置整体 `Timeout`（它会覆盖读取响应体），只限制建连与等待响应头；流式读取由入站请求上下文控制，下游断开即取消上游请求，修复 `read SSE stream: context deadline exceeded`。
+- **流式空闲超时**：`SILPHIUM_TIMEOUT`（默认 120s）现在约束连接、等待响应头与相邻数据块之间的空闲时间，持续输出的长推理不再被总时长误杀；卡死的流仍按时报错。
+- **Gateway 健壮性**：
+  - 过滤请求/响应两个方向的 hop-by-hop 头（`Connection`、`Keep-Alive`、`TE`、`Proxy-Authorization` 等）
+  - 规范化上游 URL，避免 `/v1/v1` 重复或双斜杠
+  - 未匹配路径返回 404，不再误回仪表盘 HTML
+  - 恢复 HTTP/2（`ForceAttemptHTTP2`），补充 `ReadHeaderTimeout`/`IdleTimeout`
+  - 优雅关闭真正等待在途请求（最多 5s）；非 Flusher 的 SSE 响应在写响应头前正确处理
+  - 请求体限制 64 MiB（超限返回 413）
+- **Gateway 热重载**：`silphium gateway reload`（SIGHUP）重新读取配置并热更新 upstream 与压缩参数，不再误杀进程；host/port 变更需要重启。
+- **指标**：新增返回客户端字节数 `resp_bytes` 与上游错误数 `upstream_errors`；延迟统计覆盖完整流式请求，流中途失败计入错误；仪表盘同步展示。
+- **工具输出压缩**：UTF-8 多字节截断不再损坏字符，fallback 仅在确实更短时生效，负阈值钳制。
+- **测试与覆盖率门禁**：新增 `make cover` / `make cover-check`（`scripts/cover-check.sh` 按包设定覆盖率下限），CI 接入覆盖率检查；补充 Gateway `/v1/responses`、错误分支、LLM 空闲超时与压缩边界用例。
+
 ## 0.5.0 - 2026-12-25
 
 这一版把上下文压缩从「渐进式」改为「事件式锁定」，并增加压缩缓存表与回收联动的接口。

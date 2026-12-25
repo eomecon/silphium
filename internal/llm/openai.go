@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -148,13 +149,21 @@ func (c *OpenAI) Stream(ctx context.Context, req Request) (<-chan Chunk, error) 
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	// The deadline covers connecting and the entire body read, which is what a
-	// stalled model looks like: headers arrive, tokens never do.
-	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	// Timeout is an idle timeout: it bounds connecting, waiting for headers,
+	// and any gap between body reads. A model that keeps emitting tokens can
+	// stream for as long as it needs; one that stalls still fails after
+	// timeout. A wall-clock deadline would cut a legitimate long answer.
+	reqCtx, cancel := context.WithCancel(ctx)
+	var timedOut atomic.Bool
+	timer := time.AfterFunc(timeout, func() {
+		timedOut.Store(true)
+		cancel()
+	})
 
 	url := strings.TrimRight(c.cfg.BaseURL, "/") + "/chat/completions"
 	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
+		timer.Stop()
 		cancel()
 		return nil, fmt.Errorf("llm: 构造请求失败: %w", err)
 	}
@@ -166,9 +175,13 @@ func (c *OpenAI) Stream(ctx context.Context, req Request) (<-chan Chunk, error) 
 
 	resp, err := c.http.Do(httpReq)
 	if err != nil {
+		timer.Stop()
 		cancel()
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("llm: 请求已取消: %w", ctxErr)
+		}
+		if timedOut.Load() {
+			return nil, fmt.Errorf("llm: 连接 %s 超时（%v 内无响应）", c.cfg.BaseURL, timeout)
 		}
 		return nil, fmt.Errorf("llm: 连接 %s 失败: %w", c.cfg.BaseURL, err)
 	}
@@ -176,6 +189,7 @@ func (c *OpenAI) Stream(ctx context.Context, req Request) (<-chan Chunk, error) 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		msg := readErrorBody(resp.Body)
 		_ = resp.Body.Close()
+		timer.Stop()
 		cancel()
 		out := make(chan Chunk, 1)
 		out <- Chunk{Code: StatusCode(resp.StatusCode), Message: msg}
@@ -183,32 +197,59 @@ func (c *OpenAI) Stream(ctx context.Context, req Request) (<-chan Chunk, error) 
 		return out, nil
 	}
 
+	// Headers arrived; give the first body read a full idle window.
+	timer.Reset(timeout)
+
 	out := make(chan Chunk)
 	go func() {
 		defer close(out)
 		defer cancel()
+		defer timer.Stop()
 		defer func() { _ = resp.Body.Close() }()
 		c.readStream(streamState{
-			out:     out,
-			caller:  ctx,    // cancelled here means nobody is listening any more
-			req:     reqCtx, // its deadline is a failure worth reporting
-			timeout: timeout,
-			body:    resp.Body,
+			out:      out,
+			caller:   ctx, // cancelled here means nobody is listening any more
+			req:      reqCtx,
+			timedOut: &timedOut,
+			timeout:  timeout,
+			body: &idleReader{
+				r:       resp.Body,
+				timer:   timer,
+				timeout: timeout,
+			},
 		})
 	}()
 	return out, nil
 }
 
+// idleReader resets the request watchdog whenever bytes arrive from upstream.
+// That is what turns the fixed request timeout into an idle timeout: only a
+// stalled stream reaches the deadline.
+type idleReader struct {
+	r       io.Reader
+	timer   *time.Timer
+	timeout time.Duration
+}
+
+func (ir *idleReader) Read(p []byte) (int, error) {
+	n, err := ir.r.Read(p)
+	if n > 0 {
+		ir.timer.Reset(ir.timeout)
+	}
+	return n, err
+}
+
 // streamState is one open response body being turned into chunks. The two
 // contexts are kept apart because they mean different things: caller
-// cancellation closes the stream silently, a request deadline is an error the
+// cancellation closes the stream silently, a watchdog timeout is an error the
 // consumer must see.
 type streamState struct {
-	out     chan<- Chunk
-	caller  context.Context
-	req     context.Context
-	timeout time.Duration
-	body    io.Reader
+	out      chan<- Chunk
+	caller   context.Context
+	req      context.Context
+	timedOut *atomic.Bool
+	timeout  time.Duration
+	body     io.Reader
 }
 
 func (c *OpenAI) payload(model string, req Request) chatPayload {
@@ -314,8 +355,8 @@ func (c *OpenAI) readStream(s streamState) {
 	if s.caller.Err() != nil {
 		return // the caller walked away before its deadline; stay quiet
 	}
-	if s.req.Err() != nil {
-		s.send(Chunk{Code: CodeTimeout, Message: "请求超过 " + s.timeout.String() + " 未完成"})
+	if (s.timedOut != nil && s.timedOut.Load()) || s.req.Err() != nil {
+		s.send(Chunk{Code: CodeTimeout, Message: "请求超过 " + s.timeout.String() + " 未收到新数据"})
 		return
 	}
 	if err := scanner.Err(); err != nil {

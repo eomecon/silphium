@@ -19,7 +19,9 @@ DB_PASS ?= root
 NS ?= silphium
 DB ?= main
 
-.PHONY: check-go db schema build run test release-build release-notes release-upload eval-memory
+.PHONY: check-go db schema build run test cover cover-check release-build release-notes release-upload eval-memory
+
+COVER_PROFILE ?= var/coverage.out
 
 # Refuse a toolchain this module cannot compile on. `go` below may be 1.17 from
 # /usr/local/go when this runs without the interactive shell's PATH.
@@ -64,6 +66,24 @@ run: build
 test: check-go
 	$(GO) vet ./...
 	$(GO) test ./...
+
+# Unit tests with a coverage profile, then the per-package table and the
+# worst-covered functions (100% ones are left out of the function list).
+cover: check-go
+	@mkdir -p $(dir $(COVER_PROFILE))
+	$(GO) test ./... -count=1 -coverprofile=$(COVER_PROFILE)
+	@echo ""
+	@echo "Worst-covered functions:"
+	@$(GO) tool cover -func=$(COVER_PROFILE) | awk '$$NF != "100.0%"' | sort -k3 -n | head -20
+	@echo ""
+	@scripts/cover-check.sh $(COVER_PROFILE) || true
+
+# Enforce the per-package coverage floors in scripts/cover-check.sh. This is
+# the gate CI runs; it fails the build when a package drops below its floor.
+cover-check: check-go
+	@mkdir -p $(dir $(COVER_PROFILE))
+	$(GO) test ./... -count=1 -coverprofile=$(COVER_PROFILE)
+	@scripts/cover-check.sh $(COVER_PROFILE)
 
 # Run the memory baseline (M4-0). Reads testdata/memory-eval/cases.json,
 # replays the scripted conversations through the real stack, and prints the

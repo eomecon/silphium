@@ -1,0 +1,135 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/eomecon/silphium/internal/gateway"
+	"github.com/eomecon/silphium/internal/service"
+)
+
+// TestReloadGatewayFromFileHotSwapsUpstream pins the SIGHUP path: the config
+// file is re-read, the upstream changes without a restart, and a broken file
+// leaves the running gateway untouched.
+func TestReloadGatewayFromFileHotSwapsUpstream(t *testing.T) {
+	// ConfigPath is derived from $HOME; point it at a temp dir so the real
+	// user config is never touched.
+	t.Setenv("HOME", t.TempDir())
+
+	var hitsA, hitsB atomic.Int64
+	makeUpstream := func(hits *atomic.Int64) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+	}
+	upA := makeUpstream(&hitsA)
+	defer upA.Close()
+	upB := makeUpstream(&hitsB)
+	defer upB.Close()
+
+	// Pick a free port for the gateway listener.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("pick port: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
+	cfg := service.DefaultConfig()
+	cfg.Gateway.Host = "127.0.0.1"
+	cfg.Gateway.Port = port
+	cfg.Gateway.Upstream = upA.URL + "/v1"
+	cfg.Gateway.Compress = false
+	if err := service.SaveConfig(service.ConfigPath(), cfg); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+
+	srv := gateway.NewServer(&cfg.Gateway)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- srv.Start(ctx) }()
+
+	base := fmt.Sprintf("http://127.0.0.1:%d", port)
+	waitForGateway(t, base+"/health")
+
+	post := func() {
+		t.Helper()
+		resp, err := http.Post(base+"/v1/chat/completions", "application/json",
+			strings.NewReader(`{"model":"t","messages":[{"role":"user","content":"hi"}]}`))
+		if err != nil {
+			t.Fatalf("post: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, want 200", resp.StatusCode)
+		}
+	}
+
+	post()
+	if hitsA.Load() != 1 || hitsB.Load() != 0 {
+		t.Fatalf("before reload: hitsA=%d hitsB=%d, want 1/0", hitsA.Load(), hitsB.Load())
+	}
+
+	// Point the config file at upstream B and trigger the reload handler.
+	cfg.Gateway.Upstream = upB.URL + "/v1"
+	if err := service.SaveConfig(service.ConfigPath(), cfg); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	reloadGatewayFromFile(srv)
+
+	post()
+	if hitsA.Load() != 1 || hitsB.Load() != 1 {
+		t.Fatalf("after reload: hitsA=%d hitsB=%d, want 1/1", hitsA.Load(), hitsB.Load())
+	}
+
+	// A broken config file must not crash or change the active upstream.
+	if err := os.WriteFile(service.ConfigPath(), []byte("not = [toml"), 0o644); err != nil {
+		t.Fatalf("write bad config: %v", err)
+	}
+	reloadGatewayFromFile(srv)
+	post()
+	if hitsB.Load() != 2 {
+		t.Fatalf("after bad config: hitsB=%d, want 2 (upstream unchanged)", hitsB.Load())
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("gateway stop: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("gateway did not stop in time")
+	}
+}
+
+func waitForGateway(t *testing.T, url string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	client := &http.Client{Timeout: 200 * time.Millisecond}
+	for time.Now().Before(deadline) {
+		resp, err := client.Get(url)
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("gateway did not become healthy at %s", url)
+}

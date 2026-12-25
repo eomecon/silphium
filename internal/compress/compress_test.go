@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestDetectContentType(t *testing.T) {
@@ -536,6 +537,96 @@ func TestCompressResponsesRequest(t *testing.T) {
 	second := items[1].(map[string]interface{})
 	if second["output"] != "recent result" {
 		t.Error("Recent output should not be compressed")
+	}
+}
+
+func TestCompressContent_FallbackKeepsValidUTF8(t *testing.T) {
+	// Chinese text is 3 bytes per rune; a byte-based cut can split a rune.
+	compressor := NewCompressor(1001, 4)
+	content := strings.Repeat("中文内容测试", 300) + strings.Repeat("日志行\n", 200)
+	result := compressor.CompressContent(content)
+	if !utf8.ValidString(result) {
+		t.Fatalf("fallback produced invalid UTF-8")
+	}
+	if len(result) >= len(content) {
+		t.Fatalf("fallback did not shrink content: %d >= %d", len(result), len(content))
+	}
+}
+
+func TestCompressContent_FallbackSkipsWhenNotShorter(t *testing.T) {
+	compressor := NewCompressor(1000, 4)
+	// Only 1 byte over the threshold: head+tail+marker would be longer.
+	content := strings.Repeat("x", 1001)
+	result := compressor.CompressContent(content)
+	if result != content {
+		t.Errorf("content that cannot shrink should be returned unchanged, got len %d (orig %d)", len(result), len(content))
+	}
+}
+
+func TestCompressJSON_TruncationKeepsValidUTF8(t *testing.T) {
+	// A long multi-byte JSON string must be truncated on rune boundaries.
+	long := strings.Repeat("中文", 600)
+	content := `{"text":"` + long + `","pad":"` + strings.Repeat("x", 2000) + `"}`
+	result := CompressJSON(content, nil)
+	if len(result) >= len(content) {
+		t.Fatalf("CompressJSON did not shrink content: %d >= %d", len(result), len(content))
+	}
+	if !utf8.ValidString(result) {
+		t.Fatal("CompressJSON produced invalid UTF-8")
+	}
+}
+
+func TestNewCompressorNegativeThresholdsDoNotPanic(t *testing.T) {
+	compressor := NewCompressor(-10, -1)
+	result := compressor.CompressContent(strings.Repeat("x", 100))
+	if !strings.Contains(result, "[compressed]") {
+		t.Errorf("expected compression with clamped thresholds, got %.60s", result)
+	}
+	if !utf8.ValidString(result) {
+		t.Fatal("invalid UTF-8")
+	}
+}
+
+func TestHeadTailBytes(t *testing.T) {
+	// Short strings and exact fits are returned as-is.
+	if got := headBytes("abc", 5); got != "abc" {
+		t.Errorf("headBytes short = %q", got)
+	}
+	if got := tailBytes("abc", 5); got != "abc" {
+		t.Errorf("tailBytes short = %q", got)
+	}
+	// "中" is 3 bytes; cutting after 2 bytes must back up to 0 to stay valid.
+	if got := headBytes("中a", 2); got != "" {
+		t.Errorf("headBytes split rune = %q, want empty", got)
+	}
+	if got := headBytes("中a", 3); got != "中" {
+		t.Errorf("headBytes exact rune = %q, want 中", got)
+	}
+	// tailBytes must advance past continuation bytes to a rune start; when no
+	// complete rune fits in n bytes the tail stays empty.
+	if got := tailBytes("a中", 2); got != "" {
+		t.Errorf("tailBytes mid-rune = %q, want empty", got)
+	}
+	if got := tailBytes("a中", 3); got != "中" {
+		t.Errorf("tailBytes full rune = %q, want 中", got)
+	}
+	if got := tailBytes("a中", 3); got != "中" {
+		t.Errorf("tailBytes exact = %q, want 中", got)
+	}
+	if got := tailBytes("a中", 4); got != "a中" {
+		t.Errorf("tailBytes whole = %q, want a中", got)
+	}
+	if got := tailBytes("abc", 0); got != "" {
+		t.Errorf("tailBytes zero = %q, want empty", got)
+	}
+}
+
+func TestCompressJSONScalarValues(t *testing.T) {
+	// Scalars and short strings must pass through compressJSONValue unchanged.
+	content := `{"n":1,"f":1.5,"b":true,"z":null,"s":"短"}`
+	result := CompressJSON(content, nil)
+	if result != content {
+		t.Errorf("small JSON should be returned unchanged, got %q", result)
 	}
 }
 

@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -344,6 +346,428 @@ func TestClientReuse(t *testing.T) {
 	}
 	if tr.MaxIdleConnsPerHost != 20 {
 		t.Errorf("MaxIdleConnsPerHost = %d, want 20", tr.MaxIdleConnsPerHost)
+	}
+}
+
+func TestUpstreamClientHasNoOverallTimeout(t *testing.T) {
+	// Regression: http.Client.Timeout covers reading the response body too, so
+	// it killed SSE streams after 30s with
+	// "context deadline exceeded (Client.Timeout or context cancellation while reading body)".
+	srv := NewServer(newTestConfig("http://127.0.0.1:1"))
+	if srv.client.Timeout != 0 {
+		t.Fatalf("client.Timeout = %v, want 0 so streaming bodies are not cut off", srv.client.Timeout)
+	}
+	tr, ok := srv.client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatal("transport is not *http.Transport")
+	}
+	if tr.ResponseHeaderTimeout <= 0 {
+		t.Errorf("ResponseHeaderTimeout = %v, want > 0", tr.ResponseHeaderTimeout)
+	}
+}
+
+func TestSSEStreamLongerThanHeaderTimeoutStillFlows(t *testing.T) {
+	// Chunks arriving over a span of time must all be forwarded; only the wait
+	// for the response headers is bounded, not the body read.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher := w.(http.Flusher)
+		for i := 0; i < 3; i++ {
+			w.Write([]byte("data: {\"chunk\":1}\n\n"))
+			flusher.Flush()
+			time.Sleep(30 * time.Millisecond)
+		}
+		w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer upstream.Close()
+
+	srv := NewServer(newTestConfig(upstream.URL))
+	reqBody := `{"model":"test","messages":[{"role":"user","content":"hi"}],"stream":true}`
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(reqBody))
+	w := httptest.NewRecorder()
+	srv.handleChatCompletions(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if got := strings.Count(w.Body.String(), "data: {\"chunk\":1}"); got != 3 {
+		t.Errorf("forwarded chunks = %d, want 3 (body: %q)", got, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "data: [DONE]") {
+		t.Errorf("SSE response missing [DONE]: %q", w.Body.String())
+	}
+}
+
+func TestUpstreamTarget(t *testing.T) {
+	cases := []struct {
+		upstream string
+		want     string
+	}{
+		{"http://127.0.0.1:10178/v1", "http://127.0.0.1:10178/v1/chat/completions"},
+		{"http://127.0.0.1:10178/v1/", "http://127.0.0.1:10178/v1/chat/completions"},
+		{"http://127.0.0.1:10178/", "http://127.0.0.1:10178/v1/chat/completions"},
+		{"http://127.0.0.1:10178", "http://127.0.0.1:10178/v1/chat/completions"},
+	}
+	for _, tc := range cases {
+		if got := upstreamTarget(tc.upstream, "/v1/chat/completions"); got != tc.want {
+			t.Errorf("upstream %q: got %q, want %q", tc.upstream, got, tc.want)
+		}
+	}
+}
+
+func TestUnknownPathReturns404(t *testing.T) {
+	srv := NewServer(newTestConfig("http://127.0.0.1:1"))
+
+	w := httptest.NewRecorder()
+	srv.handleRoot(w, httptest.NewRequest("POST", "/v1/embeddings", nil))
+	if w.Code != http.StatusNotFound {
+		t.Errorf("unmatched path status = %d, want 404", w.Code)
+	}
+
+	w = httptest.NewRecorder()
+	srv.handleRoot(w, httptest.NewRequest("GET", "/", nil))
+	if w.Code != http.StatusOK {
+		t.Errorf("root status = %d, want 200", w.Code)
+	}
+}
+
+func TestProxyDropsHopByHopHeaders(t *testing.T) {
+	var gotHeader http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeader = r.Header.Clone()
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Connection", "X-Resp-Hop")
+		w.Header().Set("X-Resp-Hop", "secret")
+		w.Header().Set("Proxy-Authenticate", "Basic")
+		w.Header().Set("X-End-To-End", "kept")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	srv := NewServer(newTestConfig(upstream.URL))
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"t","messages":[]}`))
+	req.Header.Set("Connection", "X-Req-Hop")
+	req.Header.Set("X-Req-Hop", "secret")
+	req.Header.Set("Proxy-Authorization", "Basic abc")
+	req.Header.Set("X-End-To-End", "kept")
+
+	w := httptest.NewRecorder()
+	srv.handleChatCompletions(w, req)
+
+	if gotHeader.Get("X-Req-Hop") != "" {
+		t.Errorf("request hop-by-hop header leaked upstream: %q", gotHeader.Get("X-Req-Hop"))
+	}
+	if gotHeader.Get("Proxy-Authorization") != "" {
+		t.Errorf("Proxy-Authorization leaked upstream")
+	}
+	if gotHeader.Get("X-End-To-End") != "kept" {
+		t.Errorf("end-to-end request header lost: %q", gotHeader.Get("X-End-To-End"))
+	}
+	if w.Header().Get("X-Resp-Hop") != "" || w.Header().Get("Proxy-Authenticate") != "" {
+		t.Errorf("response hop-by-hop header leaked downstream: %v", w.Header())
+	}
+	if w.Header().Get("X-End-To-End") != "kept" {
+		t.Errorf("end-to-end response header lost: %q", w.Header().Get("X-End-To-End"))
+	}
+}
+
+func TestSSEDownstreamCancelCancelsUpstream(t *testing.T) {
+	upstreamDone := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		close(upstreamDone)
+	}))
+	defer upstream.Close()
+
+	srv := NewServer(newTestConfig(upstream.URL))
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"t","stream":true}`)).WithContext(ctx)
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		srv.handleChatCompletions(w, req)
+		close(done)
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+
+	select {
+	case <-upstreamDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream request was not cancelled when downstream disconnected")
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("proxy handler did not return after cancellation")
+	}
+}
+
+func TestReloadAppliesUpstreamAndCompression(t *testing.T) {
+	var hitsA, hitsB int
+	okUpstream := func(counter *int) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			*counter++
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(`{"ok":true}`))
+		}))
+	}
+	upstreamA := okUpstream(&hitsA)
+	defer upstreamA.Close()
+	upstreamB := okUpstream(&hitsB)
+	defer upstreamB.Close()
+
+	srv := NewServer(newTestConfig(upstreamA.URL))
+	reqBody := `{"model":"test","messages":[{"role":"user","content":"hi"}]}`
+
+	w := httptest.NewRecorder()
+	srv.handleChatCompletions(w, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(reqBody)))
+	if w.Code != http.StatusOK || hitsA != 1 || hitsB != 0 {
+		t.Fatalf("before reload: status=%d hitsA=%d hitsB=%d", w.Code, hitsA, hitsB)
+	}
+
+	cfg := newTestConfig(upstreamB.URL)
+	cfg.Compress = false
+	if err := srv.Reload(cfg); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+
+	w = httptest.NewRecorder()
+	srv.handleChatCompletions(w, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(reqBody)))
+	if w.Code != http.StatusOK || hitsA != 1 || hitsB != 1 {
+		t.Fatalf("after reload: status=%d hitsA=%d hitsB=%d", w.Code, hitsA, hitsB)
+	}
+}
+
+func TestReloadListenerChangeNeedsRestart(t *testing.T) {
+	var hitsNew int
+	newUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitsNew++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer newUpstream.Close()
+
+	srv := NewServer(newTestConfig("http://127.0.0.1:1"))
+	cfg := newTestConfig(newUpstream.URL)
+	cfg.Port = 29991
+	err := srv.Reload(cfg)
+	if err == nil || !strings.Contains(err.Error(), "restart") {
+		t.Fatalf("Reload error = %v, want restart notice", err)
+	}
+	// Reloadable settings must still have been applied despite the listener warning.
+	w := httptest.NewRecorder()
+	srv.handleChatCompletions(w, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"t","messages":[]}`)))
+	if w.Code != http.StatusOK || hitsNew != 1 {
+		t.Errorf("reloadable settings not applied: status=%d hits=%d", w.Code, hitsNew)
+	}
+}
+
+func TestProxyRequestBodyLimit(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("oversized body reached upstream")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	srv := NewServer(newTestConfig(upstream.URL))
+	srv.maxBodyBytes = 16
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"test","messages":[{"role":"user","content":"this is definitely longer than sixteen bytes"}]}`))
+	w := httptest.NewRecorder()
+	srv.handleChatCompletions(w, req)
+
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413", w.Code)
+	}
+	snap := srv.metrics.Snapshot()
+	if snap.Errors != 1 || snap.UpstreamErrors != 0 {
+		t.Errorf("metrics errors=%d upstream_errors=%d, want 1/0", snap.Errors, snap.UpstreamErrors)
+	}
+}
+
+func TestProxyMetricsCountResponseBytes(t *testing.T) {
+	const body = `{"ok":true,"id":"x"}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(body))
+	}))
+	defer upstream.Close()
+
+	srv := NewServer(newTestConfig(upstream.URL))
+	w := httptest.NewRecorder()
+	srv.handleChatCompletions(w, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"t","messages":[]}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+
+	snap := srv.metrics.Snapshot()
+	if snap.RespBytes != int64(len(body)) {
+		t.Errorf("RespBytes = %d, want %d", snap.RespBytes, len(body))
+	}
+	if snap.Errors != 0 {
+		t.Errorf("Errors = %d, want 0", snap.Errors)
+	}
+	if len(snap.Recent) != 1 || snap.Recent[0].RespBytes != int64(len(body)) {
+		t.Errorf("recent = %+v", snap.Recent)
+	}
+}
+
+func TestHandleResponsesProxiesAndCompresses(t *testing.T) {
+	var receivedPath string
+	var receivedBody []byte
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedPath = r.URL.Path
+		receivedBody, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	srv := NewServer(newTestConfig(upstream.URL))
+
+	largeOutput := "2024-01-15 10:30:45 ERROR boom\n" + strings.Repeat("2024-01-15 10:30:46 INFO line\n", 200)
+	input := []interface{}{
+		// 1 old function_call_output to compress + 4 recent ones to keep.
+		map[string]interface{}{"type": "function_call_output", "call_id": "c0", "output": largeOutput},
+	}
+	for i := 0; i < 4; i++ {
+		input = append(input, map[string]interface{}{"type": "function_call_output", "call_id": "recent", "output": "ok"})
+	}
+	payload, _ := json.Marshal(map[string]interface{}{"model": "gpt-test", "input": input})
+
+	req := httptest.NewRequest("POST", "/v1/responses", bytes.NewReader(payload))
+	w := httptest.NewRecorder()
+	srv.handleResponses(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200, body: %s", w.Code, w.Body.String())
+	}
+	if receivedPath != "/v1/responses" {
+		t.Errorf("upstream path = %q, want /v1/responses", receivedPath)
+	}
+	if len(receivedBody) >= len(payload) {
+		t.Errorf("upstream body not compressed: %d vs original %d", len(receivedBody), len(payload))
+	}
+}
+
+func TestReloadRejectsInvalidConfig(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	srv := NewServer(newTestConfig(upstream.URL))
+	if err := srv.Reload(nil); err == nil {
+		t.Error("Reload(nil) should return an error")
+	}
+	empty := newTestConfig("   ")
+	if err := srv.Reload(empty); err == nil {
+		t.Error("Reload with empty upstream should return an error")
+	}
+	// A rejected reload must leave the previous config in place.
+	w := httptest.NewRecorder()
+	srv.handleChatCompletions(w, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"t","messages":[]}`)))
+	if w.Code != http.StatusOK {
+		t.Errorf("status after rejected reload = %d, want 200", w.Code)
+	}
+}
+
+// plainResponseWriter is a ResponseWriter that is deliberately not an
+// http.Flusher, to exercise the streaming-not-supported branch.
+type plainResponseWriter struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (p *plainResponseWriter) Header() http.Header {
+	if p.header == nil {
+		p.header = make(http.Header)
+	}
+	return p.header
+}
+func (p *plainResponseWriter) WriteHeader(status int) { p.status = status }
+func (p *plainResponseWriter) Write(b []byte) (int, error) {
+	if p.status == 0 {
+		p.status = http.StatusOK
+	}
+	return p.body.Write(b)
+}
+
+func TestSSEResponseWithoutFlusherFailsCleanly(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("data: {}\n\n"))
+	}))
+	defer upstream.Close()
+
+	srv := NewServer(newTestConfig(upstream.URL))
+	pw := &plainResponseWriter{}
+	srv.handleChatCompletions(pw, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"t","stream":true}`)))
+
+	if pw.status != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", pw.status)
+	}
+	if !strings.Contains(pw.body.String(), "streaming not supported") {
+		t.Errorf("body = %q, want streaming error", pw.body.String())
+	}
+	snap := srv.metrics.Snapshot()
+	if snap.Errors != 1 || snap.UpstreamErrors != 0 {
+		t.Errorf("errors=%d upstream_errors=%d, want 1/0", snap.Errors, snap.UpstreamErrors)
+	}
+}
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, errors.New("read boom") }
+
+func TestProxyReadBodyError(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("unreadable body reached upstream")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	srv := NewServer(newTestConfig(upstream.URL))
+	req := httptest.NewRequest("POST", "/v1/chat/completions", failingReader{})
+	w := httptest.NewRecorder()
+	srv.handleChatCompletions(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", w.Code)
+	}
+	snap := srv.metrics.Snapshot()
+	if snap.Errors != 1 || snap.UpstreamErrors != 0 {
+		t.Errorf("errors=%d upstream_errors=%d, want 1/0", snap.Errors, snap.UpstreamErrors)
+	}
+}
+
+func TestStartReturnsListenError(t *testing.T) {
+	// Hold the port so ListenAndServe fails with address already in use.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	cfg := newTestConfig("http://127.0.0.1:1")
+	cfg.Host = "127.0.0.1"
+	cfg.Port = ln.Addr().(*net.TCPAddr).Port
+	srv := NewServer(cfg)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := srv.Start(ctx); err == nil {
+		t.Fatal("Start on an occupied port should return an error")
 	}
 }
 

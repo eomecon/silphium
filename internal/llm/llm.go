@@ -100,6 +100,8 @@ func StatusCode(status int) string {
 	return "HTTP_" + strconv.Itoa(status)
 }
 
-// Timeout is the request-level deadline covering connect, headers and the whole
-// body read. A model can spend minutes thinking, so the default is generous.
+// DefaultTimeout is the default idle timeout for a streaming request: connect,
+// wait for headers, and the gap between incoming chunks. It is reset whenever
+// data arrives, so a slow but progressing answer is never cut off. A
+// non-streaming request (Complete) uses it as a whole-request deadline.
 const DefaultTimeout = 120 * time.Second

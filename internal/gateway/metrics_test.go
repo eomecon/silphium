@@ -13,9 +13,9 @@ import (
 
 func TestMetricsRecordAndSnapshot(t *testing.T) {
 	m := NewMetrics(3)
-	m.RecordRequest("/v1/messages", 200, 1000, 200, true, 50*time.Millisecond, "")
-	m.RecordRequest("/v1/messages", 200, 500, 500, false, 30*time.Millisecond, "")
-	m.RecordRequest("/v1/responses", 502, 100, 0, false, 10*time.Millisecond, "upstream request failed")
+	m.RecordRequest(RequestRecord{Endpoint: "/v1/messages", Status: 200, InBytes: 1000, OutBytes: 200, RespBytes: 300, Compressed: true, Latency: 50 * time.Millisecond})
+	m.RecordRequest(RequestRecord{Endpoint: "/v1/messages", Status: 200, InBytes: 500, OutBytes: 500, RespBytes: 120, Latency: 30 * time.Millisecond})
+	m.RecordRequest(RequestRecord{Endpoint: "/v1/responses", Status: 502, InBytes: 100, Latency: 10 * time.Millisecond, ErrMsg: "upstream request failed", UpstreamErr: true})
 
 	s := m.Snapshot()
 	if s.Requests != 3 {
@@ -26,6 +26,15 @@ func TestMetricsRecordAndSnapshot(t *testing.T) {
 	}
 	if s.Errors != 1 {
 		t.Errorf("Errors = %d, want 1", s.Errors)
+	}
+	if s.UpstreamErrors != 1 {
+		t.Errorf("UpstreamErrors = %d, want 1", s.UpstreamErrors)
+	}
+	if s.RespBytes != 420 {
+		t.Errorf("RespBytes = %d, want 420", s.RespBytes)
+	}
+	if s.Recent[0].RespBytes != 300 {
+		t.Errorf("Recent[0].RespBytes = %d, want 300", s.Recent[0].RespBytes)
 	}
 	if s.BytesIn != 1600 {
 		t.Errorf("BytesIn = %d, want 1600", s.BytesIn)
@@ -51,7 +60,7 @@ func TestMetricsRecordAndSnapshot(t *testing.T) {
 func TestMetricsRingBufferBounded(t *testing.T) {
 	m := NewMetrics(3)
 	for i := 0; i < 5; i++ {
-		m.RecordRequest("/v1/messages", 200, 10, 10, false, time.Millisecond, "")
+		m.RecordRequest(RequestRecord{Endpoint: "/v1/messages", Status: 200, InBytes: 10, OutBytes: 10, Latency: time.Millisecond})
 	}
 	s := m.Snapshot()
 	if len(s.Recent) != 3 {
@@ -69,7 +78,7 @@ func TestMetricsRingBufferBounded(t *testing.T) {
 
 func TestStatsEndpoint(t *testing.T) {
 	srv := NewServer(newTestConfig("http://127.0.0.1:1"))
-	srv.metrics.RecordRequest("/v1/messages", 200, 1000, 200, true, 40*time.Millisecond, "")
+	srv.metrics.RecordRequest(RequestRecord{Endpoint: "/v1/messages", Status: 200, InBytes: 1000, OutBytes: 200, Compressed: true, Latency: 40 * time.Millisecond})
 
 	w := httptest.NewRecorder()
 	srv.handleStats(w, httptest.NewRequest("GET", "/stats", nil))

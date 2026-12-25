@@ -49,3 +49,8 @@ jobs:
         run: |
           go vet ./...
           go test ./... -count=1
+
+      # Per-package coverage floors (see scripts/cover-check.sh). Process and
+      # database packages are deliberately not gated.
+      - name: Coverage floors
+        run: make cover-check

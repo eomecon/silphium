@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 // Compressor handles tool output compression.
@@ -12,8 +13,15 @@ type Compressor struct {
 	keepRecent int
 }
 
-// NewCompressor creates a new compressor.
+// NewCompressor creates a new compressor. Negative thresholds are clamped to
+// zero so a bad config cannot produce negative slice bounds.
 func NewCompressor(minChars, keepRecent int) *Compressor {
+	if minChars < 0 {
+		minChars = 0
+	}
+	if keepRecent < 0 {
+		keepRecent = 0
+	}
 	return &Compressor{
 		minChars:   minChars,
 		keepRecent: keepRecent,
@@ -236,9 +244,19 @@ func (c *Compressor) CompressContent(content string) string {
 
 	// If type-specific compression didn't help but content is still large, apply fallback
 	if compressed == content && len(content) > c.minChars {
-		// Fallback: truncate with head and tail
+		// Fallback: keep a head and tail, cut only on UTF-8 rune boundaries so
+		// multi-byte text (e.g. Chinese) is not corrupted, and apply it only
+		// when it actually makes the content shorter.
 		keepChars := c.minChars / 2
-		compressed = content[:keepChars] + fmt.Sprintf("\n[... %d characters omitted ...]\n", len(content)-c.minChars) + content[len(content)-keepChars:]
+		if keepChars < 1 {
+			keepChars = 1
+		}
+		head := headBytes(content, keepChars)
+		tail := tailBytes(content, keepChars)
+		candidate := head + fmt.Sprintf("\n[... %d characters omitted ...]\n", len(content)-len(head)-len(tail)) + tail
+		if len(candidate) < len(content) {
+			compressed = candidate
+		}
 	}
 
 	// Add compression marker
@@ -246,6 +264,31 @@ func (c *Compressor) CompressContent(content string) string {
 		return "[compressed] " + compressed
 	}
 	return content
+}
+
+// headBytes returns at most n leading bytes of s, backed up to the start of a
+// UTF-8 rune. A cut in the middle of a multi-byte character would corrupt it.
+func headBytes(s string, n int) string {
+	if n >= len(s) {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// tailBytes returns at most n trailing bytes of s, advanced to the start of a
+// UTF-8 rune.
+func tailBytes(s string, n int) string {
+	if n >= len(s) {
+		return s
+	}
+	i := len(s) - n
+	for i < len(s) && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return s[i:]
 }
 
 // extractQueryTerms extracts important terms from content.
@@ -315,7 +358,7 @@ func compressJSONValue(data interface{}, terms []string, depth int) interface{} 
 		return result
 	case string:
 		if len(v) > 1000 {
-			return v[:500] + "... [truncated] ..." + v[len(v)-500:]
+			return headBytes(v, 500) + "... [truncated] ..." + tailBytes(v, 500)
 		}
 		return v
 	default:

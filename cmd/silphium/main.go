@@ -134,7 +134,7 @@ scrollback，Enter 发送，Ctrl+J 换行，Ctrl+C 中断当前一轮、连按�
   SILPHIUM_BASE_URL  默认 http://127.0.0.1:10178/v1
   SILPHIUM_MODEL     默认 xylem-auto-1.1
   SILPHIUM_API_KEY   可选，设置后加 Authorization: Bearer
-  SILPHIUM_TIMEOUT   请求超时，默认 120s
+  SILPHIUM_TIMEOUT   流式空闲超时（连接、等待响应、相邻数据块间隔），默认 120s
   SILPHIUM_EXTRACT_MODEL  抽取记忆与写摘要用的小模型，默认 deepseek-v4.1-flash
   SILPHIUM_CONTEXT_BUDGET 历史 token 预算，默认 8000；超了就压缩
   SILPHIUM_COMPACT_WATERMARK 压缩事件后的安全水位百分比，10–95，默认 60

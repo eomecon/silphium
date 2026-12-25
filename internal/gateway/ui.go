@@ -46,7 +46,9 @@ const dashboardHTML = `<!doctype html>
   <div class="tile"><div class="label">Bytes saved</div><div class="value good" id="saved">–</div></div>
   <div class="tile"><div class="label">Save rate</div><div class="value" id="rate">–</div></div>
   <div class="tile"><div class="label">Avg latency</div><div class="value" id="latency">–</div></div>
+  <div class="tile"><div class="label">Resp bytes</div><div class="value" id="respbytes">–</div></div>
   <div class="tile"><div class="label">Errors</div><div class="value" id="errors">–</div></div>
+  <div class="tile"><div class="label">Upstream errors</div><div class="value" id="upstream_errors">–</div></div>
 </div>
 
 <div class="panel">
@@ -62,8 +64,8 @@ const dashboardHTML = `<!doctype html>
   <h2>Recent requests</h2>
   <table>
     <thead><tr><th>#</th><th>Time</th><th>Endpoint</th><th class="num">Status</th>
-      <th class="num">In</th><th class="num">Out</th><th class="num">Latency</th></tr></thead>
-    <tbody id="recent"><tr><td colspan="7" class="empty">No requests yet</td></tr></tbody>
+      <th class="num">In</th><th class="num">Out</th><th class="num">Resp</th><th class="num">Latency</th></tr></thead>
+    <tbody id="recent"><tr><td colspan="8" class="empty">No requests yet</td></tr></tbody>
   </table>
 </div>
 
@@ -88,7 +90,9 @@ async function refresh() {
     document.getElementById("saved").textContent = fmtBytes(s.bytes_saved);
     document.getElementById("rate").textContent = (s.save_rate*100).toFixed(1) + "%";
     document.getElementById("latency").textContent = s.avg_latency_ms + " ms";
+    document.getElementById("respbytes").textContent = fmtBytes(s.resp_bytes);
     document.getElementById("errors").textContent = s.errors;
+    document.getElementById("upstream_errors").textContent = s.upstream_errors;
 
     const epBody = document.getElementById("endpoints");
     const eps = Object.entries(s.by_endpoint || {});
@@ -111,7 +115,7 @@ async function refresh() {
     const recBody = document.getElementById("recent");
     const rec = (s.recent || []).slice().reverse();
     if (rec.length === 0) {
-      recBody.innerHTML = '<tr><td colspan="7" class="empty">No requests yet</td></tr>';
+      recBody.innerHTML = '<tr><td colspan="8" class="empty">No requests yet</td></tr>';
     } else {
       recBody.innerHTML = rec.map(x => {
         const ok = x.status >= 200 && x.status < 300 && !x.error;
@@ -122,6 +126,7 @@ async function refresh() {
           '<td class="num ' + (ok ? 'ok' : 'err') + '">' + (x.error ? esc(x.error) : x.status) + '</td>' +
           '<td class="num">' + fmtBytes(x.in_bytes) + '</td>' +
           '<td class="num">' + fmtBytes(x.out_bytes) + '</td>' +
+          '<td class="num">' + fmtBytes(x.resp_bytes) + '</td>' +
           '<td class="num">' + x.latency_ms + ' ms</td></tr>';
       }).join("");
     }

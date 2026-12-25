@@ -199,6 +199,95 @@ func TestStreamHTTPError(t *testing.T) {
 	}
 }
 
+// TestStreamHTTPErrorEmptyBody checks that a non-2xx response with an empty
+// body still produces a readable message.
+func TestStreamHTTPErrorEmptyBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ch, err := clientFor(srv).Stream(ctx, Request{Messages: []Message{{Role: "user", Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("HTTP 错误不应从 Stream 返回: %v", err)
+	}
+	chunks := collect(t, ch)
+	if len(chunks) != 1 || chunks[0].Code != "HTTP_502" {
+		t.Fatalf("chunks = %+v, 期望一个 HTTP_502 分片", chunks)
+	}
+	if chunks[0].Message == "" {
+		t.Fatal("空响应体也应当给出可读的错误信息")
+	}
+}
+
+// TestStreamUpstreamErrorMessage checks the flattening of an in-stream error
+// object with type and code.
+func TestStreamUpstreamErrorMessage(t *testing.T) {
+	srv := newSSEServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeFrame(t, w, `{"error":{"message":"rate limited","type":"rate_limit","code":"429"}}`)
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ch, err := clientFor(srv).Stream(ctx, Request{Messages: []Message{{Role: "user", Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	chunks := collect(t, ch)
+	if len(chunks) == 0 {
+		t.Fatal("no chunks")
+	}
+	last := chunks[len(chunks)-1]
+	if last.Code != CodeUpstreamError {
+		t.Fatalf("Code = %q, want %q", last.Code, CodeUpstreamError)
+	}
+	for _, want := range []string{"rate limited", "rate_limit", "429"} {
+		if !strings.Contains(last.Message, want) {
+			t.Errorf("Message %q missing %q", last.Message, want)
+		}
+	}
+}
+
+// TestStreamSkipsEmptyDataAndComments checks SSE lines that carry no usable
+// payload (comments, event names, bare "data:").
+func TestStreamSkipsEmptyDataAndComments(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		io.WriteString(w, ": keep-alive comment\n\n")
+		io.WriteString(w, "event: message\n")
+		io.WriteString(w, "data:\n\n")
+		io.WriteString(w, "data: "+contentFrame("ok")+"\n\n")
+		io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ch, err := clientFor(srv).Stream(ctx, Request{Messages: []Message{{Role: "user", Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	var text string
+	sawDone := false
+	for _, c := range collect(t, ch) {
+		if c.Code != "" {
+			t.Fatalf("收到错误: %+v", c)
+		}
+		text += c.Text
+		if c.Done {
+			sawDone = true
+		}
+	}
+	if text != "ok" || !sawDone {
+		t.Fatalf("text=%q done=%v, want text=ok done=true", text, sawDone)
+	}
+}
+
 // TestStreamTruncated checks that a connection that dies mid-stream is reported
 // as an error, not as a silently finished reply.
 func TestStreamTruncated(t *testing.T) {
@@ -334,6 +423,44 @@ func TestStreamTimeout(t *testing.T) {
 	last := chunks[len(chunks)-1]
 	if last.Code != CodeTimeout {
 		t.Fatalf("Code = %q, 期望 %q: %+v", last.Code, CodeTimeout, chunks)
+	}
+}
+
+// TestStreamIdleTimeoutResetsOnData checks that data arriving keeps a long
+// stream alive past the configured timeout, as long as no gap exceeds it.
+func TestStreamIdleTimeoutResetsOnData(t *testing.T) {
+	srv := newSSEServer(t, func(w http.ResponseWriter, r *http.Request) {
+		for i := 0; i < 6; i++ {
+			writeFrame(t, w, contentFrame("x"))
+			time.Sleep(80 * time.Millisecond)
+		}
+		writeFrame(t, w, "[DONE]")
+	})
+
+	// Timeout (150ms) is shorter than the total run (~480ms) but longer than
+	// each gap (80ms). A wall-clock deadline would fail; an idle timeout works.
+	client := NewOpenAI(Config{BaseURL: srv.URL, Model: "test-model", Timeout: 150 * time.Millisecond})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ch, err := client.Stream(ctx, Request{Messages: []Message{{Role: "user", Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	chunks := collect(t, ch)
+	var text string
+	sawDone := false
+	for _, c := range chunks {
+		if c.Code != "" {
+			t.Fatalf("收到错误: %+v", c)
+		}
+		if c.Done {
+			sawDone = true
+		}
+		text += c.Text
+	}
+	if text != "xxxxxx" || !sawDone {
+		t.Fatalf("text=%q done=%v, 期望 6 个 x 并正常结束", text, sawDone)
 	}
 }
 

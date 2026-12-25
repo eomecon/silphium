@@ -120,5 +120,35 @@ func runGatewayServer(args []string) error {
 	defer stop()
 
 	srv := gateway.NewServer(gwCfg)
+
+	// `silphium gateway reload` sends SIGHUP. Without a handler the default
+	// action terminates the process, so trap it and hot-reload the config.
+	sighup := make(chan os.Signal, 1)
+	signal.Notify(sighup, syscall.SIGHUP)
+	defer signal.Stop(sighup)
+	go func() {
+		for range sighup {
+			reloadGatewayFromFile(srv)
+		}
+	}()
+
 	return srv.Start(ctx)
+}
+
+// reloadGatewayFromFile re-reads the config file and applies the hot-reloadable
+// gateway settings. Listener changes (host/port) require a restart and are
+// reported by Server.Reload.
+func reloadGatewayFromFile(srv *gateway.Server) {
+	cfg, err := service.LoadConfig(service.ConfigPath())
+	if err != nil {
+		fmt.Printf("SIGHUP reload failed: load config: %v\n", err)
+		return
+	}
+	gw := cfg.Gateway
+	if err := srv.Reload(&gw); err != nil {
+		fmt.Printf("SIGHUP reload: %v\n", err)
+		return
+	}
+	fmt.Printf("Gateway config reloaded: upstream=%s compress=%v (min=%d keep=%d)\n",
+		gw.Upstream, gw.Compress, gw.CompressMin, gw.CompressKeep)
 }

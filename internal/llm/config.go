@@ -27,7 +27,7 @@ type Config struct {
 	BaseURL string        // no trailing /chat/completions, e.g. http://host/v1
 	Model   string        // default model when a Request names none
 	APIKey  string        // optional; empty sends no Authorization header
-	Timeout time.Duration // whole request, default DefaultTimeout
+	Timeout time.Duration // stream idle timeout (also bounds non-streaming requests), default DefaultTimeout
 }
 
 // FromEnv builds a Config from the environment. Only a malformed timeout is an

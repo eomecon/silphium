@@ -190,7 +190,9 @@ func (s *GatewayService) Restart(ctx context.Context) error {
 	return s.Start(ctx)
 }
 
-// Reload reloads the service configuration.
+// Reload asks the running gateway to re-read the config file via SIGHUP. The
+// gateway applies upstream and compression changes live; host/port changes
+// require a restart.
 func (s *GatewayService) Reload() error {
 	pid, err := s.pidFile.Read()
 	if err != nil {
@@ -206,7 +208,7 @@ func (s *GatewayService) Reload() error {
 		return fmt.Errorf("send SIGHUP: %w", err)
 	}
 
-	fmt.Printf("Gateway reloaded (PID %d)\n", pid)
+	fmt.Printf("Gateway reload signal sent (PID %d)\n", pid)
 	return nil
 }
 
