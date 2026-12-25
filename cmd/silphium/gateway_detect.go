@@ -30,9 +30,9 @@ func llmFromEnv() (llm.Config, error) {
 		return cfg, nil // config error is not fatal here; fall back to direct
 	}
 
-	healthURL := fmt.Sprintf("http://%s:%d/health", gwCfg.Gateway.Host, gwCfg.Gateway.Port)
+	base := gwCfg.Gateway.BaseURL()
 	client := &http.Client{Timeout: 500 * time.Millisecond}
-	resp, err := client.Get(healthURL)
+	resp, err := client.Get(base + "/health")
 	if err != nil {
 		return cfg, nil // gateway not running: use upstream directly
 	}
@@ -41,7 +41,12 @@ func llmFromEnv() (llm.Config, error) {
 		return cfg, nil
 	}
 
-	cfg.BaseURL = fmt.Sprintf("http://%s:%d/v1", gwCfg.Gateway.Host, gwCfg.Gateway.Port)
+	cfg.BaseURL = base + "/v1"
+	if gwCfg.Gateway.Token != "" && os.Getenv(llm.EnvAPIKey) == "" {
+		// Present the gateway token as the Bearer credential; the gateway
+		// strips it before forwarding upstream.
+		cfg.APIKey = gwCfg.Gateway.Token
+	}
 	fmt.Fprintf(os.Stderr, "检测到 Silphium Gateway，已连接 %s\n", cfg.BaseURL)
 	return cfg, nil
 }

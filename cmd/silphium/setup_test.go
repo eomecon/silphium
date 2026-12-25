@@ -3,7 +3,10 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/eomecon/silphium/internal/service"
 )
 
 func TestPointCodexProviderAt(t *testing.T) {
@@ -70,7 +73,7 @@ func TestConfigureAgents(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
 
-	updated, skipped, err := configureAgents("http://127.0.0.1:20188", supportedAgents)
+	updated, skipped, err := configureAgents("http://127.0.0.1:20188", "", supportedAgents)
 	if err != nil {
 		t.Fatalf("configureAgents: %v", err)
 	}
@@ -126,7 +129,7 @@ func TestConfigureAgentsSelective(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
 
-	updated, skipped, err := configureAgents("http://127.0.0.1:20188", []string{"claude"})
+	updated, skipped, err := configureAgents("http://127.0.0.1:20188", "", []string{"claude"})
 	if err != nil {
 		t.Fatalf("configureAgents: %v", err)
 	}
@@ -192,7 +195,7 @@ func TestConfigureAgentsOpencodeV2(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
 
-	updated, skipped, err := configureAgents("http://127.0.0.1:20188", []string{"opencode"})
+	updated, skipped, err := configureAgents("http://127.0.0.1:20188", "", []string{"opencode"})
 	if err != nil {
 		t.Fatalf("configureAgents: %v", err)
 	}
@@ -245,7 +248,7 @@ func TestConfigureAgentsOpencodeV1(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
 
-	updated, skipped, err := configureAgents("http://127.0.0.1:20188", []string{"opencode"})
+	updated, skipped, err := configureAgents("http://127.0.0.1:20188", "", []string{"opencode"})
 	if err != nil {
 		t.Fatalf("configureAgents: %v", err)
 	}
@@ -268,7 +271,7 @@ func TestConfigureAgentsOpencodeSkipsWhenUnconfigured(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
 
-	_, skipped, err := configureAgents("http://127.0.0.1:20188", []string{"opencode"})
+	_, skipped, err := configureAgents("http://127.0.0.1:20188", "", []string{"opencode"})
 	if err != nil {
 		t.Fatalf("configureAgents: %v", err)
 	}
@@ -284,7 +287,7 @@ func TestConfigureAgentsOpencodeSkipsWhenUnconfigured(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ocDir, "opencode.json"), []byte(`{"model":"bare-model","providers":{}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, skipped, err = configureAgents("http://127.0.0.1:20188", []string{"opencode"})
+	_, skipped, err = configureAgents("http://127.0.0.1:20188", "", []string{"opencode"})
 	if err != nil {
 		t.Fatalf("configureAgents: %v", err)
 	}
@@ -330,7 +333,7 @@ func TestConfigureAgentsQoderCN(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	updated, skipped, err := configureAgents("http://127.0.0.1:20188", []string{"qodercn"})
+	updated, skipped, err := configureAgents("http://127.0.0.1:20188", "", []string{"qodercn"})
 	if err != nil {
 		t.Fatalf("configureAgents: %v", err)
 	}
@@ -364,7 +367,7 @@ func TestConfigureAgentsQoderCNSingleProvider(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("QODER_CONFIG_DIR", "")
 
-	_, skipped, err := configureAgents("http://127.0.0.1:20188", []string{"qodercn"})
+	_, skipped, err := configureAgents("http://127.0.0.1:20188", "", []string{"qodercn"})
 	if err != nil {
 		t.Fatalf("configureAgents: %v", err)
 	}
@@ -380,7 +383,7 @@ func TestConfigureAgentsQoderCNSingleProvider(t *testing.T) {
 	if err := os.WriteFile(qConfig, []byte(`{"providers":{"local":{"baseUrl":"http://old/v1"}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	updated, skipped, err := configureAgents("http://127.0.0.1:20188", []string{"qodercn"})
+	updated, skipped, err := configureAgents("http://127.0.0.1:20188", "", []string{"qodercn"})
 	if err != nil {
 		t.Fatalf("configureAgents: %v", err)
 	}
@@ -427,7 +430,7 @@ func TestConfigureAgentsQoderCNCreatesProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	updated, skipped, err := configureAgents("http://127.0.0.1:20188", []string{"qodercn"})
+	updated, skipped, err := configureAgents("http://127.0.0.1:20188", "", []string{"qodercn"})
 	if err != nil {
 		t.Fatalf("configureAgents: %v", err)
 	}
@@ -471,7 +474,7 @@ func TestConfigureAgentsQoderCNUsesConfiguredModel(t *testing.T) {
 	if err := os.WriteFile(qConfig, []byte(`{"security":{"auth":{"selectedType":"qoder-browser"}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := configureAgents("http://127.0.0.1:20188", []string{"qodercn"}); err != nil {
+	if _, _, err := configureAgents("http://127.0.0.1:20188", "", []string{"qodercn"}); err != nil {
 		t.Fatalf("configureAgents: %v", err)
 	}
 	data, err := os.ReadFile(qConfig)
@@ -510,17 +513,255 @@ func TestAgentFlagParse(t *testing.T) {
 }
 
 func TestSetupFlagValidationFailsBeforeSideEffects(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	if err := runSetup([]string{"--no-agents", "--agent", "claude"}); err == nil {
 		t.Error("--no-agents with --agent should be rejected")
 	}
 	if err := runSetup([]string{"--agent", "nope"}); err == nil {
 		t.Error("unknown --agent value should be rejected")
 	}
+	if err := runSetup([]string{"--gateway", "ftp://192.168.1.10:20188"}); err == nil {
+		t.Error("non-http --gateway should be rejected")
+	}
+	if err := runSetup([]string{"--gateway-host", "   "}); err == nil {
+		t.Error("blank --gateway-host should be rejected")
+	}
+	if err := runSetup([]string{"--gateway-host", "bad host"}); err == nil {
+		t.Error("--gateway-host with whitespace should be rejected")
+	}
+	if err := runSetup([]string{"--gateway-host", "0.0.0.0:20188"}); err == nil {
+		t.Error("--gateway-host with port should be rejected")
+	}
+}
+
+func TestValidateGatewayHost(t *testing.T) {
+	good := []string{"0.0.0.0", "127.0.0.1", "::", "::1", "[::1]", "192.168.1.10", "gw.lan", "my-host.local"}
+	for _, h := range good {
+		if err := validateGatewayHost(h); err != nil {
+			t.Errorf("validateGatewayHost(%q) = %v, want nil", h, err)
+		}
+	}
+	bad := []string{"", " ", "bad host", "0.0.0.0:20188", "a/b", "-bad.lan", "bad-.lan", "a..b", "exa mple.com"}
+	for _, h := range bad {
+		if err := validateGatewayHost(h); err == nil {
+			t.Errorf("validateGatewayHost(%q) = nil, want error", h)
+		}
+	}
+}
+
+func TestNormalizeGatewayURL(t *testing.T) {
+	cases := []struct {
+		raw     string
+		want    string
+		wantErr bool
+	}{
+		{"http://192.168.1.10:20188", "http://192.168.1.10:20188", false},
+		{"192.168.1.10:20188/", "http://192.168.1.10:20188", false},
+		{"https://gw.example.com/", "https://gw.example.com", false},
+		{"http://", "", true},
+		{"ftp://192.168.1.10:20188", "", true},
+		{"http://user:pass@192.168.1.10:20188", "", true},
+		{"http://192.168.1.10:20188/?token=x", "", true},
+		{"http://192.168.1.10:20188/#frag", "", true},
+	}
+	for _, tc := range cases {
+		got, err := normalizeGatewayURL(tc.raw)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("normalizeGatewayURL(%q) should fail, got %q", tc.raw, got)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("normalizeGatewayURL(%q) error: %v", tc.raw, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("normalizeGatewayURL(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestApplySetupGatewayFlags(t *testing.T) {
+	// --gateway-host persists the listen address and keeps a local gateway.
+	cfg := service.DefaultConfig()
+	change := applySetupGatewayFlags(cfg, "0.0.0.0", "", "", false)
+	if !change.hostChanged || change.urlChanged || change.remoteGateway {
+		t.Fatalf("host change = %+v, want hostChanged only", change)
+	}
+	if cfg.Gateway.Host != "0.0.0.0" || cfg.Gateway.BaseURL() != "http://127.0.0.1:20188" {
+		t.Errorf("cfg = host %q base %q, want 0.0.0.0 / http://127.0.0.1:20188", cfg.Gateway.Host, cfg.Gateway.BaseURL())
+	}
+
+	// A shared gateway URL is persisted and switches to remote mode.
+	shared := applySetupGatewayFlags(cfg, "", "http://192.168.1.10:20188", "", false)
+	if shared.hostChanged || !shared.urlChanged || !shared.remoteGateway {
+		t.Fatalf("shared change = %+v, want urlChanged + remoteGateway", shared)
+	}
+	if cfg.Gateway.URL != "http://192.168.1.10:20188" || cfg.Gateway.BaseURL() != "http://192.168.1.10:20188" {
+		t.Errorf("cfg = url %q base %q, want shared URL", cfg.Gateway.URL, cfg.Gateway.BaseURL())
+	}
+	// Repeating the same shared URL is a no-op.
+	again := applySetupGatewayFlags(cfg, "", "http://192.168.1.10:20188", "", false)
+	if again.urlChanged || !again.remoteGateway {
+		t.Errorf("repeat change = %+v, want no change but still remote", again)
+	}
+
+	// A local gateway URL clears the shared setting and returns to local mode.
+	back := applySetupGatewayFlags(cfg, "", "http://127.0.0.1:20188", "", false)
+	if !back.urlChanged || back.remoteGateway {
+		t.Fatalf("back change = %+v, want urlChanged and local mode", back)
+	}
+	if cfg.Gateway.URL != "" {
+		t.Errorf("Gateway.URL = %q, want cleared", cfg.Gateway.URL)
+	}
+
+	// Explicit --gateway-host forces local gateway mode even with a shared URL.
+	cfg2 := service.DefaultConfig()
+	both := applySetupGatewayFlags(cfg2, "0.0.0.0", "http://192.168.1.10:20188", "", false)
+	if !both.hostChanged || !both.urlChanged || both.remoteGateway {
+		t.Errorf("both change = %+v, want host+url change and local mode", both)
+	}
+	if cfg2.Gateway.BaseURL() != "http://192.168.1.10:20188" {
+		t.Errorf("BaseURL = %q, want shared URL for clients", cfg2.Gateway.BaseURL())
+	}
+}
+
+func TestValidateGatewayToken(t *testing.T) {
+	for _, tok := range []string{"s3cret-token", "abcdefgh", "sk-1234567890_ABCDEF", "a+b/c=d:e@f"} {
+		if err := validateGatewayToken(tok); err != nil {
+			t.Errorf("validateGatewayToken(%q) = %v, want nil", tok, err)
+		}
+	}
+	for _, tok := range []string{"short", "has space", "has'quote", "has\"quote", "back\\slash", "line\nbreak", strings.Repeat("a", 257)} {
+		if err := validateGatewayToken(tok); err == nil {
+			t.Errorf("validateGatewayToken(%q) = nil, want error", tok)
+		}
+	}
+}
+
+func TestApplySetupGatewayFlagsToken(t *testing.T) {
+	cfg := service.DefaultConfig()
+	set := applySetupGatewayFlags(cfg, "", "", "s3cret-token", true)
+	if !set.tokenChanged || cfg.Gateway.Token != "s3cret-token" {
+		t.Fatalf("set change = %+v token=%q, want tokenChanged", set, cfg.Gateway.Token)
+	}
+	// Passing the same token is a no-op.
+	same := applySetupGatewayFlags(cfg, "", "", "s3cret-token", true)
+	if same.tokenChanged {
+		t.Errorf("same token change = %+v, want no change", same)
+	}
+	// Not passing the flag keeps the stored token.
+	unset := applySetupGatewayFlags(cfg, "", "", "", false)
+	if unset.tokenChanged || cfg.Gateway.Token != "s3cret-token" {
+		t.Errorf("unset change = %+v token=%q, want untouched", unset, cfg.Gateway.Token)
+	}
+	// Explicit empty string clears the token.
+	cleared := applySetupGatewayFlags(cfg, "", "", "", true)
+	if !cleared.tokenChanged || cfg.Gateway.Token != "" {
+		t.Errorf("clear change = %+v token=%q, want cleared", cleared, cfg.Gateway.Token)
+	}
+}
+
+func TestConfigureAgentsWithToken(t *testing.T) {
+	home := t.TempDir()
+
+	claudeDir := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(claudeDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	claudeSettings := filepath.Join(claudeDir, "settings.json")
+	if err := os.WriteFile(claudeSettings, []byte(`{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:10178"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	codexDir := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(codexDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	codexConfig := filepath.Join(codexDir, "config.toml")
+	if err := os.WriteFile(codexConfig, []byte("model_provider = 'xylem'\n[model_providers.xylem]\nbase_url = 'http://127.0.0.1:10178/v1'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	opencodeDir := filepath.Join(home, ".config", "opencode")
+	if err := os.MkdirAll(opencodeDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	opencodePath := filepath.Join(opencodeDir, "opencode.json")
+	if err := os.WriteFile(opencodePath, []byte(`{"model":"xylem/m","providers":{"xylem":{"settings":{"baseURL":"http://old/v1"}}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	qoderDir := filepath.Join(home, ".qoder-cn")
+	if err := os.MkdirAll(qoderDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	qoderPath := filepath.Join(qoderDir, "settings.json")
+	if err := os.WriteFile(qoderPath, []byte(`{"model":{"name":"xylem/m"},"providers":{"xylem":{"baseUrl":"http://old/v1","apiKey":"old"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("QODER_CONFIG_DIR", "")
+
+	const token = "s3cret-token"
+	if _, _, err := configureAgents("http://127.0.0.1:20188", token, supportedAgents); err != nil {
+		t.Fatalf("configureAgents: %v", err)
+	}
+
+	data, _ := os.ReadFile(claudeSettings)
+	if !contains(string(data), `"ANTHROPIC_AUTH_TOKEN": "`+token+`"`) {
+		t.Errorf("Claude settings missing token:\n%s", data)
+	}
+	data, _ = os.ReadFile(codexConfig)
+	if !contains(string(data), "experimental_bearer_token = '"+token+"'") {
+		t.Errorf("Codex config missing bearer token:\n%s", data)
+	}
+	data, _ = os.ReadFile(opencodePath)
+	if !contains(string(data), `"apiKey": "`+token+`"`) {
+		t.Errorf("opencode config missing apiKey:\n%s", data)
+	}
+	data, _ = os.ReadFile(qoderPath)
+	if !contains(string(data), `"apiKey": "`+token+`"`) {
+		t.Errorf("Qoder CN config missing apiKey:\n%s", data)
+	}
+}
+
+func TestSetCodexProviderFieldPreservesOtherSections(t *testing.T) {
+	text := `model_provider = 'xylem'
+
+[model_providers.custom]
+base_url = 'https://example.com/v1'
+
+[model_providers.xylem]
+base_url = 'http://127.0.0.1:20188/v1'
+wire_api = 'responses'
+
+[other]
+key = 'value'
+`
+	got := setCodexProviderField(text, "experimental_bearer_token", "s3cret-token")
+	if !contains(got, "base_url = 'http://127.0.0.1:20188/v1'\nexperimental_bearer_token = 's3cret-token'\nwire_api = 'responses'") {
+		t.Errorf("field not inserted in active provider section:\n%s", got)
+	}
+	if !contains(got, "[other]\nkey = 'value'") || !contains(got, "base_url = 'https://example.com/v1'") {
+		t.Errorf("other sections changed:\n%s", got)
+	}
+	// Re-running replaces the existing value instead of duplicating it.
+	again := setCodexProviderField(got, "experimental_bearer_token", "new-token")
+	if contains(again, "s3cret-token") {
+		t.Errorf("old token still present:\n%s", again)
+	}
+	if strings.Count(again, "experimental_bearer_token") != 1 {
+		t.Errorf("duplicate field lines:\n%s", again)
+	}
 }
 
 func TestConfigureAgentsUnknownName(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	if _, _, err := configureAgents("http://127.0.0.1:20188", []string{"unknown"}); err == nil {
+	if _, _, err := configureAgents("http://127.0.0.1:20188", "", []string{"unknown"}); err == nil {
 		t.Error("unknown agent should return an error")
 	}
 }

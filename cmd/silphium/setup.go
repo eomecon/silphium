@@ -3,9 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/eomecon/silphium/internal/service"
@@ -83,11 +87,42 @@ func runSetup(args []string) error {
 	skipAgents := fs.Bool("no-agents", false, "skip updating Claude Code / Codex / opencode / Qoder CN config files")
 	var agents agentFlag
 	fs.Var(&agents, "agent", "only configure these agents: claude, codex, opencode, qodercn (repeatable or comma-separated)")
+	gatewayHost := fs.String("gateway-host", "", "Gateway 监听地址写入配置，远程访问用 0.0.0.0")
+	gatewayFlag := fs.String("gateway", "", "Gateway 地址；多台电脑共享远程 Gateway 时指定（如 http://192.168.1.10:20188），本机地址则恢复本地 Gateway")
+	gatewayToken := fs.String("gateway-token", "", "Gateway 共享访问 token；服务端与客户端填同一个即可，显式传空字符串可清除")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *skipAgents && len(agents.names) > 0 {
 		return fmt.Errorf("--no-agents 与 --agent 不能同时使用")
+	}
+	tokenSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "gateway-token" {
+			tokenSet = true
+		}
+	})
+	// Validate the gateway flags before any side effect so a typo does not leave
+	// a half-initialised machine behind.
+	var newGatewayURL string
+	if *gatewayFlag != "" {
+		norm, err := normalizeGatewayURL(*gatewayFlag)
+		if err != nil {
+			return err
+		}
+		newGatewayURL = norm
+	}
+	newGatewayToken := strings.TrimSpace(*gatewayToken)
+	if tokenSet && newGatewayToken != "" {
+		if err := validateGatewayToken(newGatewayToken); err != nil {
+			return err
+		}
+	}
+	newGatewayHost := strings.TrimSpace(*gatewayHost)
+	if *gatewayHost != "" {
+		if err := validateGatewayHost(newGatewayHost); err != nil {
+			return err
+		}
 	}
 	selected := supportedAgents
 	if len(agents.names) > 0 {
@@ -98,6 +133,29 @@ func runSetup(args []string) error {
 	cfg, err := service.LoadConfig(service.ConfigPath())
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
+	}
+	gatewayChange := applySetupGatewayFlags(cfg, newGatewayHost, newGatewayURL, newGatewayToken, tokenSet)
+	if gatewayChange.hostChanged || gatewayChange.urlChanged || gatewayChange.tokenChanged {
+		if err := service.SaveConfig(service.ConfigPath(), cfg); err != nil {
+			return fmt.Errorf("save config: %w", err)
+		}
+		if gatewayChange.hostChanged {
+			fmt.Printf("✓ config: gateway.host -> %s\n", cfg.Gateway.Host)
+		}
+		if gatewayChange.urlChanged {
+			if cfg.Gateway.URL != "" {
+				fmt.Printf("✓ config: gateway.url -> %s\n", cfg.Gateway.URL)
+			} else {
+				fmt.Printf("✓ config: gateway.url cleared (use local gateway)\n")
+			}
+		}
+		if gatewayChange.tokenChanged {
+			if cfg.Gateway.Token != "" {
+				fmt.Printf("✓ config: gateway.token set\n")
+			} else {
+				fmt.Printf("✓ config: gateway.token cleared\n")
+			}
+		}
 	}
 	fmt.Printf("✓ config: %s\n", service.ConfigPath())
 
@@ -140,21 +198,37 @@ func runSetup(args []string) error {
 	}
 	fmt.Printf("✓ schema: applied (%d statements)\n", applied)
 
-	// 5. Gateway service.
+	// 5. Gateway service. A shared (remote) gateway is used as-is; only a local
+	// gateway is started and managed here.
+	remoteGateway := gatewayChange.remoteGateway
 	gwSvc := service.NewGatewayService(cfg)
-	if gwSvc.IsRunning() {
-		fmt.Printf("✓ gateway: already running\n")
-	} else {
+	switch {
+	case remoteGateway:
+		if gwSvc.IsRunning() {
+			fmt.Printf("✓ gateway: local gateway running, clients use shared %s\n", cfg.Gateway.URL)
+		} else {
+			fmt.Printf("- gateway: using shared %s (local gateway not started)\n", cfg.Gateway.URL)
+		}
+	case gwSvc.IsRunning():
+		if gatewayChange.hostChanged || gatewayChange.tokenChanged {
+			if err := gwSvc.Restart(ctx); err != nil {
+				return fmt.Errorf("restart gateway: %w", err)
+			}
+			fmt.Printf("✓ gateway: restarted on %s\n", cfg.Gateway.ListenAddr())
+		} else {
+			fmt.Printf("✓ gateway: already running\n")
+		}
+	default:
 		if err := gwSvc.Start(ctx); err != nil {
 			return fmt.Errorf("start gateway: %w", err)
 		}
-		fmt.Printf("✓ gateway: started on port %d\n", cfg.Gateway.Port)
+		fmt.Printf("✓ gateway: started on %s\n", cfg.Gateway.ListenAddr())
 	}
 
 	// 6. Agent config files.
+	gwURL := cfg.Gateway.BaseURL()
 	if !*skipAgents {
-		gwURL := fmt.Sprintf("http://%s:%d", cfg.Gateway.Host, cfg.Gateway.Port)
-		updated, skipped, err := configureAgents(gwURL, selected)
+		updated, skipped, err := configureAgents(gwURL, cfg.Gateway.Token, selected)
 		if err != nil {
 			return fmt.Errorf("configure agents: %w", err)
 		}
@@ -168,15 +242,177 @@ func runSetup(args []string) error {
 
 	fmt.Println()
 	fmt.Println("Ready. Try: silphium chat")
-	fmt.Printf("Dashboard: http://%s:%d/ui\n", cfg.Gateway.Host, cfg.Gateway.Port)
+	fmt.Printf("Dashboard: %s/ui\n", strings.TrimRight(gwURL, "/"))
+	if !remoteGateway && service.IsWildcardHost(cfg.Gateway.Host) {
+		if cfg.Gateway.Token != "" {
+			fmt.Printf("Remote access: gateway listening on %s with token auth; other machines can run "+
+				"`silphium setup --gateway http://<this-machine-ip>:%d --gateway-token <token>`\n",
+				cfg.Gateway.ListenAddr(), cfg.Gateway.Port)
+		} else {
+			fmt.Printf("Remote access: gateway listening on %s WITHOUT a token; other machines can run "+
+				"`silphium setup --gateway http://<this-machine-ip>:%d` (set --gateway-token to require auth)\n",
+				cfg.Gateway.ListenAddr(), cfg.Gateway.Port)
+		}
+	}
 	return nil
+}
+
+// setupGatewayChange reports how setup's gateway flags changed the config.
+type setupGatewayChange struct {
+	hostChanged   bool
+	urlChanged    bool
+	tokenChanged  bool
+	remoteGateway bool
+}
+
+// applySetupGatewayFlags applies --gateway-host / --gateway / --gateway-token
+// to cfg. A local --gateway URL clears the shared gateway setting, so the
+// machine falls back to its own gateway. A shared gateway skips local gateway
+// startup unless --gateway-host was given explicitly (the machine is serving
+// that gateway).
+func applySetupGatewayFlags(cfg *service.Config, newGatewayHost, newGatewayURL, newGatewayToken string, tokenSet bool) setupGatewayChange {
+	change := setupGatewayChange{}
+	if newGatewayHost != "" && cfg.Gateway.Host != newGatewayHost {
+		cfg.Gateway.Host = newGatewayHost
+		change.hostChanged = true
+	}
+	if newGatewayURL != "" {
+		if isLocalGatewayURL(newGatewayURL, cfg) {
+			if cfg.Gateway.URL != "" {
+				cfg.Gateway.URL = ""
+				change.urlChanged = true
+			}
+		} else if cfg.Gateway.URL != newGatewayURL {
+			cfg.Gateway.URL = newGatewayURL
+			change.urlChanged = true
+		}
+	}
+	if tokenSet && cfg.Gateway.Token != newGatewayToken {
+		cfg.Gateway.Token = newGatewayToken
+		change.tokenChanged = true
+	}
+	change.remoteGateway = cfg.Gateway.URL != "" && newGatewayHost == ""
+	return change
+}
+
+// validateGatewayToken checks that token is a usable shared secret: long
+// enough not to be guessed, and restricted to characters that are safe in
+// shells, JSON and TOML without escaping.
+func validateGatewayToken(token string) error {
+	if len(token) < 8 {
+		return fmt.Errorf("--gateway-token 至少需要 8 个字符")
+	}
+	if len(token) > 256 {
+		return fmt.Errorf("--gateway-token 过长（最多 256 个字符）")
+	}
+	for i := 0; i < len(token); i++ {
+		c := token[i]
+		isAlnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		switch {
+		case isAlnum:
+		case strings.ContainsRune("-._~+/=:@", rune(c)):
+		default:
+			return fmt.Errorf("--gateway-token 只能包含字母、数字和 -._~+/=:@（发现非法字符）")
+		}
+	}
+	return nil
+}
+
+// validateGatewayHost checks that host is a bare IP address or DNS hostname,
+// not something that would produce an unbindable or surprising listen address.
+func validateGatewayHost(host string) error {
+	if host == "" {
+		return fmt.Errorf("--gateway-host 不能为空")
+	}
+	bare := strings.Trim(host, "[]")
+	if net.ParseIP(bare) != nil {
+		return nil
+	}
+	if len(bare) > 253 {
+		return fmt.Errorf("--gateway-host 主机名过长: %q", host)
+	}
+	// A DNS hostname: dot-separated labels of letters, digits, hyphen and
+	// underscore, not starting or ending with a hyphen.
+	for _, label := range strings.Split(bare, ".") {
+		if label == "" || len(label) > 63 {
+			return fmt.Errorf("--gateway-host 不是合法的 IP 或主机名: %q", host)
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return fmt.Errorf("--gateway-host 不是合法的 IP 或主机名: %q", host)
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			isAlnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+			if !isAlnum && c != '-' && c != '_' {
+				return fmt.Errorf("--gateway-host 不是合法的 IP 或主机名: %q", host)
+			}
+		}
+	}
+	return nil
+}
+
+// normalizeGatewayURL turns a user-supplied gateway address into an http(s)
+// base URL without a trailing slash. A bare host:port defaults to http.
+func normalizeGatewayURL(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if !strings.Contains(s, "://") {
+		s = "http://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return "", fmt.Errorf("无效的 --gateway 地址 %q: %w", raw, err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", fmt.Errorf("--gateway 只支持 http/https 地址，收到 %q", raw)
+	}
+	if u.Host == "" {
+		return "", fmt.Errorf("--gateway 缺少主机名: %q", raw)
+	}
+	// Credentials in a shared config file are a leak with no upside: the model
+	// API key is configured separately, and client auth can come from the
+	// environment.
+	if u.User != nil {
+		return "", fmt.Errorf("--gateway 地址不要包含用户名/密码: %q", raw)
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("--gateway 地址不要包含查询参数或片段: %q", raw)
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
+// isLocalGatewayURL reports whether raw points at this machine's gateway
+// (same host and port as the configured listener).
+func isLocalGatewayURL(raw string, cfg *service.Config) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	if host == "localhost" {
+		host = "127.0.0.1"
+	}
+	wantHost := strings.Trim(service.ConnectHost(cfg.Gateway.Host), "[]")
+	port := u.Port()
+	if port == "" {
+		if u.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return strings.EqualFold(strings.Trim(host, "[]"), wantHost) &&
+		port == strconv.Itoa(cfg.Gateway.Port)
 }
 
 // configureAgents points the selected agents that exist on this machine at the
 // gateway. It rewrites only the base URL field in each agent's own config file
 // and leaves every other setting untouched. An agent whose config file is
 // missing is reported as skipped, not created from scratch.
-func configureAgents(gwURL string, agents []string) (updated, skipped []string, err error) {
+// When token is non-empty the agent is also configured to present it to the
+// gateway (Claude ANTHROPIC_AUTH_TOKEN, Codex experimental_bearer_token,
+// opencode/Qoder apiKey).
+func configureAgents(gwURL, token string, agents []string) (updated, skipped []string, err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, nil, err
@@ -185,7 +421,7 @@ func configureAgents(gwURL string, agents []string) (updated, skipped []string, 
 	for _, agent := range agents {
 		switch agent {
 		case "claude":
-			u, s, err := configureClaude(home, gwURL)
+			u, s, err := configureClaude(home, gwURL, token)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -195,7 +431,7 @@ func configureAgents(gwURL string, agents []string) (updated, skipped []string, 
 				skipped = append(skipped, s)
 			}
 		case "codex":
-			u, s, err := configureCodex(home, gwURL)
+			u, s, err := configureCodex(home, gwURL, token)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -205,7 +441,7 @@ func configureAgents(gwURL string, agents []string) (updated, skipped []string, 
 				skipped = append(skipped, s)
 			}
 		case "opencode":
-			u, s, err := configureOpencode(home, gwURL)
+			u, s, err := configureOpencode(home, gwURL, token)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -215,7 +451,7 @@ func configureAgents(gwURL string, agents []string) (updated, skipped []string, 
 				skipped = append(skipped, s)
 			}
 		case "qodercn":
-			u, s, err := configureQodercn(home, gwURL)
+			u, s, err := configureQodercn(home, gwURL, token)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -231,9 +467,10 @@ func configureAgents(gwURL string, agents []string) (updated, skipped []string, 
 	return updated, skipped, nil
 }
 
-// configureClaude sets env.ANTHROPIC_BASE_URL in ~/.claude/settings.json.
+// configureClaude sets env.ANTHROPIC_BASE_URL (and, when a gateway token is
+// configured, env.ANTHROPIC_AUTH_TOKEN) in ~/.claude/settings.json.
 // It returns an updated message, a skipped message, or an error; never both.
-func configureClaude(home, gwURL string) (updated, skipped string, err error) {
+func configureClaude(home, gwURL, token string) (updated, skipped string, err error) {
 	claudePath := filepath.Join(home, ".claude", "settings.json")
 	if _, statErr := os.Stat(claudePath); statErr != nil {
 		return "", "Claude Code: no ~/.claude/settings.json", nil
@@ -252,16 +489,20 @@ func configureClaude(home, gwURL string) (updated, skipped string, err error) {
 		doc["env"] = env
 	}
 	env["ANTHROPIC_BASE_URL"] = gwURL
+	if token != "" {
+		env["ANTHROPIC_AUTH_TOKEN"] = token
+	}
 	if err := writeJSON(claudePath, doc); err != nil {
 		return "", "", err
 	}
 	return "Claude Code: ANTHROPIC_BASE_URL -> " + gwURL, "", nil
 }
 
-// configureCodex rewrites [model_providers.<current>].base_url in
+// configureCodex rewrites [model_providers.<current>].base_url (and, when a
+// gateway token is configured, experimental_bearer_token) in
 // ~/.codex/config.toml. It returns an updated message, a skipped message, or an
 // error; never both.
-func configureCodex(home, gwURL string) (updated, skipped string, err error) {
+func configureCodex(home, gwURL, token string) (updated, skipped string, err error) {
 	codexPath := filepath.Join(home, ".codex", "config.toml")
 	data, readErr := os.ReadFile(codexPath)
 	if readErr != nil {
@@ -271,6 +512,9 @@ func configureCodex(home, gwURL string) (updated, skipped string, err error) {
 	newText, changed := pointCodexProviderAt(text, gwURL+"/v1")
 	if !changed {
 		return "", "Codex: no matching provider base_url found", nil
+	}
+	if token != "" {
+		newText = setCodexProviderField(newText, "experimental_bearer_token", token)
 	}
 	if writeErr := os.WriteFile(codexPath, []byte(newText), 0600); writeErr != nil {
 		return "", "", writeErr
@@ -288,7 +532,7 @@ func configureCodex(home, gwURL string) (updated, skipped string, err error) {
 // The active provider is the prefix of "model"; other providers and settings
 // are left untouched. It returns an updated message, a skipped message, or an
 // error; never both.
-func configureOpencode(home, gwURL string) (updated, skipped string, err error) {
+func configureOpencode(home, gwURL, token string) (updated, skipped string, err error) {
 	configDir := filepath.Join(home, ".config", "opencode")
 	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
 		configDir = filepath.Join(xdg, "opencode")
@@ -334,6 +578,9 @@ func configureOpencode(home, gwURL string) (updated, skipped string, err error) 
 	}
 	newBaseURL := strings.TrimRight(gwURL, "/") + "/v1"
 	opts["baseURL"] = newBaseURL
+	if token != "" {
+		opts["apiKey"] = token
+	}
 	if err := writeJSON(path, doc); err != nil {
 		return "", "", err
 	}
@@ -356,7 +603,7 @@ const (
 // a local OpenAI-compatible provider is created and selected, because the
 // CLI validates that providers exist before accepting custom models. Other
 // providers, provider fields, and unrelated settings are left untouched.
-func configureQodercn(home, gwURL string) (updated, skipped string, err error) {
+func configureQodercn(home, gwURL, token string) (updated, skipped string, err error) {
 	configDir := os.Getenv("QODER_CONFIG_DIR")
 	if configDir == "" {
 		configDir = filepath.Join(home, ".qoder-cn")
@@ -399,6 +646,9 @@ func configureQodercn(home, gwURL string) (updated, skipped string, err error) {
 			return "", fmt.Sprintf("Qoder CN: provider %q not found in providers", provider), nil
 		}
 		prov["baseUrl"] = newBaseURL
+		if token != "" {
+			prov["apiKey"] = token
+		}
 		doc["providers"] = providers
 		if err := writeJSON(path, doc); err != nil {
 			return "", "", err
@@ -414,12 +664,16 @@ func configureQodercn(home, gwURL string) (updated, skipped string, err error) {
 	if modelID == "" {
 		modelID = qodercnDefaultModel
 	}
+	apiKey := qodercnAPIKey
+	if token != "" {
+		apiKey = token
+	}
 	providers[qodercnProviderID] = map[string]interface{}{
 		"type":        "openai-compatible",
 		"protocol":    "openai",
 		"authType":    "bearer",
 		"baseUrl":     newBaseURL,
-		"apiKey":      qodercnAPIKey,
+		"apiKey":      apiKey,
 		"displayName": "Xylem",
 		"model":       modelID,
 		"models": []interface{}{
@@ -506,4 +760,67 @@ func pointCodexProviderAt(text, newBaseURL string) (string, bool) {
 		return text, false
 	}
 	return strings.Join(lines, "\n"), true
+}
+
+// setCodexProviderField sets key = '<value>' inside the active
+// [model_providers.<provider>] section, replacing an existing key or inserting
+// it right after base_url. The caller must have validated value so it contains
+// no single quote or newline.
+func setCodexProviderField(text, key, value string) string {
+	provider := ""
+	for _, line := range strings.Split(text, "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "model_provider") && strings.Contains(t, "=") {
+			provider = strings.Trim(strings.TrimSpace(strings.SplitN(t, "=", 2)[1]), `'"`)
+			break
+		}
+	}
+	if provider == "" {
+		return text
+	}
+	wantHeader := "[model_providers." + provider + "]"
+	lines := strings.Split(text, "\n")
+	inSection := false
+	sectionStart, sectionEnd, baseURLIdx := -1, len(lines), -1
+	for i, line := range lines {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "[") && strings.HasSuffix(t, "]") {
+			if inSection {
+				sectionEnd = i
+				break
+			}
+			if t == wantHeader {
+				inSection = true
+				sectionStart = i
+			}
+			continue
+		}
+		if !inSection {
+			continue
+		}
+		if strings.HasPrefix(t, "base_url") && strings.Contains(line, "=") {
+			baseURLIdx = i
+		}
+		if strings.HasPrefix(t, key) && strings.Contains(line, "=") {
+			indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+			lines[i] = fmt.Sprintf("%s%s = '%s'", indent, key, value)
+			return strings.Join(lines, "\n")
+		}
+	}
+	if sectionStart < 0 {
+		return text
+	}
+	indent := ""
+	if baseURLIdx >= 0 {
+		indent = lines[baseURLIdx][:len(lines[baseURLIdx])-len(strings.TrimLeft(lines[baseURLIdx], " \t"))]
+	}
+	newLine := fmt.Sprintf("%s%s = '%s'", indent, key, value)
+	insertAt := sectionEnd
+	if baseURLIdx >= 0 {
+		insertAt = baseURLIdx + 1
+	}
+	lines = append(lines, "")
+	copy(lines[insertAt+1:], lines[insertAt:])
+	lines[insertAt] = newLine
+	return strings.Join(lines, "\n")
 }

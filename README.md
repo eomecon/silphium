@@ -56,6 +56,24 @@ silphium setup
 
 It writes `~/.silphium/config.toml` with defaults, installs SurrealDB if missing, starts the DB, applies the schema, starts the Gateway, and points Claude Code / Codex / opencode / Qoder CN config files at the Gateway. It is idempotent — safe to re-run. Use `--agent claude`, `--agent codex`, `--agent opencode` or `--agent qodercn` (repeatable, also comma-separated) to configure only the named agents, or `--no-agents` to skip editing agent configs.
 
+To share one machine's Gateway across several computers:
+
+```sh
+# Server: Gateway listens on all interfaces (local agents still use 127.0.0.1);
+# restarts an already-running Gateway so the new listener takes effect
+silphium setup --gateway-host 0.0.0.0 --gateway-token <token>
+
+# Client: agents and chat use the remote Gateway; no local Gateway is started
+silphium setup --gateway http://192.168.1.10:20188 --gateway-token <token>
+
+# Client: go back to the local Gateway
+silphium setup --gateway http://127.0.0.1:20188
+```
+
+`--gateway` persists `gateway.url` in `~/.silphium/config.toml`; `silphium chat` probes that address when `SILPHIUM_BASE_URL` is unset.
+
+`--gateway-token` persists `gateway.token` (use the same value on server and clients; at least 8 characters; pass an explicit empty string to clear). When a token is configured, every API request except `/health` must send it via `X-Silphium-Token`, `Authorization: Bearer`, or `x-api-key`; the Gateway strips that credential before forwarding upstream. `silphium setup` also writes the token into Claude Code (`ANTHROPIC_AUTH_TOKEN`), Codex (`experimental_bearer_token`), opencode/Qoder CN (`apiKey`), and `silphium chat`. `/stats` and `/ui` remain local-loopback only. Without a token the Gateway stays unauthenticated for backward compatibility, and prints a warning when bound to a non-loopback address — set a token when sharing. `~/.silphium/config.toml` is written with mode `0600`.
+
 ## Dependencies
 
 - Go 1.27
@@ -124,6 +142,9 @@ silphium gateway stop  # stop gateway
 silphium gateway status # check status
 silphium gateway restart # restart gateway
 silphium gateway reload # reload configuration
+
+# One-off listener override (persist via config.toml or setup --gateway-host)
+silphium gateway restart --host 0.0.0.0 --port 20188
 ```
 
 **Gateway** provides an OpenAI-compatible API proxy on port 20188 with tool output compression:
@@ -148,12 +169,16 @@ Configuration file: `~/.silphium/config.toml` (created with defaults on first ru
 [gateway]
   port = 20188
   upstream = "http://127.0.0.1:10178/v1"
-  host = "127.0.0.1"
+  host = "127.0.0.1"        # set to "0.0.0.0" for remote access
+  url = ""                  # optional shared Gateway URL, e.g. "http://192.168.1.10:20188"
+  token = ""                # optional shared access token (recommended for remote sharing)
   compress = true
   compress_min = 1500
   compress_keep = 4
   log_file = "~/.silphium/gateway/gateway.log"
 ```
+
+With `gateway.host = "0.0.0.0"` the Gateway accepts connections from other machines; local health checks, `silphium chat`, and the agent URLs written by `silphium setup` automatically use `127.0.0.1`. When `gateway.url` is set, `silphium setup` and `silphium chat` prefer that shared address.
 
 ## Sessions
 

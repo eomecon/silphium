@@ -2,8 +2,10 @@ package service
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
@@ -30,13 +32,80 @@ type DBConfig struct {
 
 // GatewayConfig represents gateway configuration.
 type GatewayConfig struct {
-	Port         int    `toml:"port"`
-	Upstream     string `toml:"upstream"`
-	Host         string `toml:"host"`
+	Port     int    `toml:"port"`
+	Upstream string `toml:"upstream"`
+	Host     string `toml:"host"`
+	// URL is an optional externally reachable gateway address, used on machines
+	// that share another machine's gateway instead of running their own. When
+	// empty, clients use the local listen address (Host:Port).
+	URL string `toml:"url"`
+	// Token is an optional shared secret. When non-empty, API clients must send
+	// it (Authorization: Bearer, X-Silphium-Token or x-api-key); when empty the
+	// gateway accepts unauthenticated requests for backward compatibility.
+	Token        string `toml:"token"`
 	Compress     bool   `toml:"compress"`
 	CompressMin  int    `toml:"compress_min"`
 	CompressKeep int    `toml:"compress_keep"`
 	LogFile      string `toml:"log_file"`
+}
+
+// IsWildcardHost reports whether host listens on every interface rather than
+// one address. Such an address is not reliably dialable, so local clients
+// connect through loopback instead.
+func IsWildcardHost(host string) bool {
+	h := strings.Trim(strings.TrimSpace(host), "[]")
+	if h == "" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsUnspecified()
+}
+
+// IsLoopbackHost reports whether host only accepts local loopback connections.
+// A wildcard host (0.0.0.0, ::, or empty, which binds every interface) is not
+// loopback.
+func IsLoopbackHost(host string) bool {
+	if IsWildcardHost(host) {
+		return false
+	}
+	h := strings.Trim(strings.TrimSpace(host), "[]")
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+// ConnectHost maps a listen host to the host local clients should dial.
+func ConnectHost(host string) string {
+	if IsWildcardHost(host) {
+		return "127.0.0.1"
+	}
+	h := strings.Trim(strings.TrimSpace(host), "[]")
+	if strings.Contains(h, ":") {
+		return "[" + h + "]"
+	}
+	return h
+}
+
+// ListenAddr returns the host:port the gateway binds to.
+func (g GatewayConfig) ListenAddr() string {
+	return net.JoinHostPort(strings.Trim(strings.TrimSpace(g.Host), "[]"), fmt.Sprintf("%d", g.Port))
+}
+
+// LocalBaseURL is the URL of a gateway listening on this machine. Wildcard
+// listen hosts (0.0.0.0 / ::) are reached over loopback.
+func (g GatewayConfig) LocalBaseURL() string {
+	return fmt.Sprintf("http://%s:%d", ConnectHost(g.Host), g.Port)
+}
+
+// BaseURL is the gateway address clients should use: the configured shared
+// gateway URL when set, otherwise the local listen address.
+func (g GatewayConfig) BaseURL() string {
+	if u := strings.TrimRight(strings.TrimSpace(g.URL), "/"); u != "" {
+		return u
+	}
+	return g.LocalBaseURL()
 }
 
 // DefaultConfig returns the default configuration.
@@ -90,9 +159,15 @@ func SaveConfig(path string, cfg *Config) error {
 		return fmt.Errorf("create config dir: %w", err)
 	}
 
-	f, err := os.Create(path)
+	// The file carries the DB password and any gateway token, so keep it
+	// owner-only even when replacing a world-readable file from an older build.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if err != nil {
 		return fmt.Errorf("create config file: %w", err)
+	}
+	if err := f.Chmod(0600); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("chmod config file: %w", err)
 	}
 	defer f.Close()
 

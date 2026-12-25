@@ -87,7 +87,7 @@ func (s *GatewayService) Start(ctx context.Context) error {
 	}
 
 	// Wait for gateway to be ready
-	healthURL := fmt.Sprintf("http://%s:%d/health", s.config.Gateway.Host, s.config.Gateway.Port)
+	healthURL := s.config.Gateway.LocalBaseURL() + "/health"
 	if err := WaitForHTTP(healthURL, 10*time.Second); err != nil {
 		syscall.Kill(pid, syscall.SIGKILL)
 		s.pidFile.Remove()
@@ -95,9 +95,12 @@ func (s *GatewayService) Start(ctx context.Context) error {
 	}
 
 	fmt.Printf("Gateway started (PID %d)\n", pid)
-	fmt.Printf("  Port: %d\n", s.config.Gateway.Port)
+	fmt.Printf("  Listen: %s\n", s.config.Gateway.ListenAddr())
 	fmt.Printf("  Upstream: %s\n", s.config.Gateway.Upstream)
 	fmt.Printf("  Log: %s\n", s.config.Gateway.LogFile)
+	if IsWildcardHost(s.config.Gateway.Host) {
+		fmt.Printf("  Remote access: on (listening on %s)\n", s.config.Gateway.ListenAddr())
+	}
 
 	return nil
 }
@@ -142,7 +145,7 @@ func (s *GatewayService) Status() (*ServiceStatus, error) {
 	}
 
 	// Check connectivity
-	healthURL := fmt.Sprintf("http://%s:%d/health", s.config.Gateway.Host, s.config.Gateway.Port)
+	healthURL := s.config.Gateway.LocalBaseURL() + "/health"
 	resp, err := http.Get(healthURL)
 	if err != nil {
 		return &ServiceStatus{

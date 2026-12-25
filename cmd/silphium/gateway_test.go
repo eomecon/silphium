@@ -117,6 +117,99 @@ func TestReloadGatewayFromFileHotSwapsUpstream(t *testing.T) {
 	}
 }
 
+func TestApplyGatewayStartFlags(t *testing.T) {
+	cfg := service.DefaultConfig()
+	if err := applyGatewayStartFlags("start", cfg, []string{"--host", "0.0.0.0", "--port", "20200"}); err != nil {
+		t.Fatalf("apply flags: %v", err)
+	}
+	if cfg.Gateway.Host != "0.0.0.0" || cfg.Gateway.Port != 20200 {
+		t.Errorf("gateway = %s:%d, want 0.0.0.0:20200", cfg.Gateway.Host, cfg.Gateway.Port)
+	}
+
+	// No flags keeps the configured listener.
+	cfg2 := service.DefaultConfig()
+	if err := applyGatewayStartFlags("restart", cfg2, nil); err != nil {
+		t.Fatalf("apply no flags: %v", err)
+	}
+	if cfg2.Gateway.Host != "127.0.0.1" || cfg2.Gateway.Port != 20188 {
+		t.Errorf("gateway = %s:%d, want unchanged defaults", cfg2.Gateway.Host, cfg2.Gateway.Port)
+	}
+
+	if err := applyGatewayStartFlags("start", service.DefaultConfig(), []string{"--port", "0"}); err == nil {
+		t.Error("--port 0 should be rejected")
+	}
+	if err := applyGatewayStartFlags("start", service.DefaultConfig(), []string{"extra"}); err == nil {
+		t.Error("positional argument should be rejected")
+	}
+}
+
+func TestLLMFromEnvUsesConfiguredGateway(t *testing.T) {
+	t.Setenv("SILPHIUM_BASE_URL", "")
+	health := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer health.Close()
+	port := health.Listener.Addr().(*net.TCPAddr).Port
+
+	t.Run("wildcard host dials loopback", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		cfg := service.DefaultConfig()
+		cfg.Gateway.Host = "0.0.0.0"
+		cfg.Gateway.Port = port
+		if err := service.SaveConfig(service.ConfigPath(), cfg); err != nil {
+			t.Fatalf("save config: %v", err)
+		}
+		got, err := llmFromEnv()
+		if err != nil {
+			t.Fatalf("llmFromEnv: %v", err)
+		}
+		want := fmt.Sprintf("http://127.0.0.1:%d/v1", port)
+		if got.BaseURL != want {
+			t.Errorf("BaseURL = %q, want %q", got.BaseURL, want)
+		}
+	})
+
+	t.Run("shared gateway URL wins", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		cfg := service.DefaultConfig()
+		cfg.Gateway.URL = health.URL
+		if err := service.SaveConfig(service.ConfigPath(), cfg); err != nil {
+			t.Fatalf("save config: %v", err)
+		}
+		got, err := llmFromEnv()
+		if err != nil {
+			t.Fatalf("llmFromEnv: %v", err)
+		}
+		want := health.URL + "/v1"
+		if got.BaseURL != want {
+			t.Errorf("BaseURL = %q, want %q", got.BaseURL, want)
+		}
+	})
+	t.Run("configured token becomes API key", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("SILPHIUM_API_KEY", "")
+		cfg := service.DefaultConfig()
+		cfg.Gateway.Host = "0.0.0.0"
+		cfg.Gateway.Port = port
+		cfg.Gateway.Token = "s3cret-token"
+		if err := service.SaveConfig(service.ConfigPath(), cfg); err != nil {
+			t.Fatalf("save config: %v", err)
+		}
+		got, err := llmFromEnv()
+		if err != nil {
+			t.Fatalf("llmFromEnv: %v", err)
+		}
+		if got.APIKey != "s3cret-token" {
+			t.Errorf("APIKey = %q, want gateway token", got.APIKey)
+		}
+	})
+}
+
 func waitForGateway(t *testing.T, url string) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)

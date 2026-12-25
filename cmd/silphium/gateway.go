@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/eomecon/silphium/internal/gateway"
@@ -30,6 +31,12 @@ func runGateway(args []string) error {
 	cfg, err := service.LoadConfig(service.ConfigPath())
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
+	}
+
+	if args[0] == "start" || args[0] == "restart" {
+		if err := applyGatewayStartFlags(args[0], cfg, args[1:]); err != nil {
+			return err
+		}
 	}
 
 	svc := service.NewGatewayService(cfg)
@@ -133,6 +140,28 @@ func runGatewayServer(args []string) error {
 	}()
 
 	return srv.Start(ctx)
+}
+
+// applyGatewayStartFlags parses the start/restart overrides. Flags apply to this
+// launch only; to persist a listener change, edit ~/.silphium/config.toml or run
+// `silphium setup --gateway-host 0.0.0.0`.
+func applyGatewayStartFlags(cmd string, cfg *service.Config, args []string) error {
+	fs := flag.NewFlagSet("gateway "+cmd, flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	host := fs.String("host", cfg.Gateway.Host, "监听地址（远程访问可设为 0.0.0.0）")
+	port := fs.Int("port", cfg.Gateway.Port, "监听端口")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("未知参数: %s", strings.Join(fs.Args(), " "))
+	}
+	if *port <= 0 || *port > 65535 {
+		return fmt.Errorf("--port 必须在 1–65535 之间，收到 %d", *port)
+	}
+	cfg.Gateway.Host = strings.TrimSpace(*host)
+	cfg.Gateway.Port = *port
+	return nil
 }
 
 // reloadGatewayFromFile re-reads the config file and applies the hot-reloadable

@@ -59,6 +59,23 @@ silphium setup
 
 它会写 `~/.silphium/config.toml`（默认值）、缺少时安装 SurrealDB、启动 DB、应用 schema、启动 Gateway，并把 Claude Code / Codex / opencode / Qoder CN 的配置文件指向 Gateway。幂等，可重复执行。`--agent claude`、`--agent codex`、`--agent opencode` 或 `--agent qodercn`（可重复、也支持逗号分隔）只改指定 agent 的配置；`--no-agents` 跳过修改 agent 配置。
 
+多台电脑共享一台机器的 Gateway 时：
+
+```sh
+# 服务端：Gateway 监听所有网卡（本机 agent 仍连 127.0.0.1），已运行时自动重启生效
+silphium setup --gateway-host 0.0.0.0 --gateway-token <token>
+
+# 客户端：agent 与 chat 都指向远程 Gateway，不启动本地 Gateway
+silphium setup --gateway http://192.168.1.10:20188 --gateway-token <token>
+
+# 客户端恢复使用本机 Gateway
+silphium setup --gateway http://127.0.0.1:20188
+```
+
+`--gateway` 指定的地址会写入 `~/.silphium/config.toml` 的 `gateway.url`；`silphium chat` 未设置 `SILPHIUM_BASE_URL` 时会自动探测该地址。
+
+`--gateway-token` 会写入 `gateway.token`（服务端与客户端填同一个值，至少 8 个字符，显式传空字符串可清除）。配置 token 后，除 `/health` 外的 API 请求都需要在 `X-Silphium-Token`、`Authorization: Bearer` 或 `x-api-key` 中携带该 token；Gateway 校验后会将该凭据头从转发给上游的请求中移除。`silphium setup` 会把 token 一并写进 Claude Code（`ANTHROPIC_AUTH_TOKEN`）、Codex（`experimental_bearer_token`）、opencode/Qoder CN（`apiKey`）配置和 `silphium chat`。`/stats`、`/ui` 始终只允许本机回环访问。未配置 token 时 Gateway 保持无鉴权（兼容旧用法），监听非回环地址启动时会打印警告，建议共享时务必设置 token。`~/.silphium/config.toml` 以 `0600` 权限写入。
+
 ## 依赖
 
 - Go 1.27
@@ -133,6 +150,9 @@ silphium gateway stop  # 停止 Gateway
 silphium gateway status # 查看状态
 silphium gateway restart # 重启 Gateway
 silphium gateway reload # 重载配置
+
+# 命令行临时覆盖监听地址/端口（持久生效请改 config.toml 或 setup --gateway-host）
+silphium gateway restart --host 0.0.0.0 --port 20188
 ```
 
 **Gateway** 在 20188 端口提供 OpenAI 兼容的 API 代理与工具输出压缩：
@@ -157,12 +177,16 @@ silphium gateway reload # 重载配置
 [gateway]
   port = 20188
   upstream = "http://127.0.0.1:10178/v1"
-  host = "127.0.0.1"
+  host = "127.0.0.1"        # 远程访问改为 "0.0.0.0"
+  url = ""                  # 可选：共享的远程 Gateway 地址，如 "http://192.168.1.10:20188"
+  token = ""                # 可选：共享访问 token（远程共享建议设置）
   compress = true
   compress_min = 1500
   compress_keep = 4
   log_file = "~/.silphium/gateway/gateway.log"
 ```
+
+`gateway.host` 设为 `0.0.0.0` 时 Gateway 接受其他机器的连接；本机健康检查、`silphium chat` 与 `silphium setup` 写进 agent 配置的地址会自动改用 `127.0.0.1`。`gateway.url` 非空时，`silphium setup` 与 `silphium chat` 都优先使用该共享地址。
 
 ## 会话
 

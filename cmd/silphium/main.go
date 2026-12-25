@@ -90,7 +90,7 @@ func usage() {
   silphium prune    释放长期没用过的会话（默认 dry-run）
   silphium update   换二进制并迁移 schema（一条命令完成升级）
   silphium db       管理 SurrealDB（start/stop/status/restart/reload/schema）
-  silphium gateway  管理 API 网关（start/stop/status/restart/reload）
+  silphium gateway  管理 API 网关（start/stop/status/restart/reload，start/restart 可带 --host/--port）
   silphium setup    新机器一键初始化（配置 + surreal + DB + schema + 网关 + agent 配置）
   silphium version  打印版本
 
@@ -105,6 +105,16 @@ prune 参数:
 setup 参数:
   --agent       只配置指定 agent：claude、codex、opencode、qodercn（可重复或逗号分隔，默认全部）
   --no-agents   跳过修改 agent 配置
+  --gateway-host  Gateway 监听地址写入配置；远程访问用 0.0.0.0（本机 agent 仍连 127.0.0.1）
+  --gateway      Gateway 地址；多台电脑共享远程 Gateway 时指定（如 http://192.168.1.10:20188），
+                 本机地址则清空远程配置、恢复本地 Gateway
+  --gateway-token  Gateway 共享访问 token（服务端与客户端填同一个值，至少 8 个字符；
+                 显式传空字符串可清除）
+
+gateway 参数:
+  start/restart 支持 --host、--port 临时覆盖配置（持久生效请改 config.toml 或 setup --gateway-host）
+  远程共享：一台机器 silphium setup --gateway-host 0.0.0.0 --gateway-token <token>，其他机器
+  silphium setup --gateway http://<主机IP>:20188 --gateway-token <token>
 
 update 参数:
   默认：换二进制 → 用新二进制迁 schema → 打印 schema 状态

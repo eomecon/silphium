@@ -45,6 +45,56 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.Gateway.CompressKeep != 4 {
 		t.Errorf("Gateway.CompressKeep = %d, want 4", cfg.Gateway.CompressKeep)
 	}
+	if cfg.Gateway.URL != "" {
+		t.Errorf("Gateway.URL = %q, want empty", cfg.Gateway.URL)
+	}
+}
+
+func TestConnectHost(t *testing.T) {
+	cases := map[string]string{
+		"127.0.0.1": "127.0.0.1",
+		"0.0.0.0":   "127.0.0.1",
+		"::":        "127.0.0.1",
+		"":          "127.0.0.1",
+		"10.0.0.5":  "10.0.0.5",
+		"::1":       "[::1]",
+	}
+	for host, want := range cases {
+		if got := ConnectHost(host); got != want {
+			t.Errorf("ConnectHost(%q) = %q, want %q", host, got, want)
+		}
+	}
+}
+
+func TestGatewayConfigURLs(t *testing.T) {
+	local := GatewayConfig{Host: "127.0.0.1", Port: 20188}
+	if got, want := local.ListenAddr(), "127.0.0.1:20188"; got != want {
+		t.Errorf("ListenAddr = %q, want %q", got, want)
+	}
+	if got, want := local.LocalBaseURL(), "http://127.0.0.1:20188"; got != want {
+		t.Errorf("LocalBaseURL = %q, want %q", got, want)
+	}
+	if got, want := local.BaseURL(), "http://127.0.0.1:20188"; got != want {
+		t.Errorf("BaseURL = %q, want %q", got, want)
+	}
+
+	// Wildcard listen host still yields a dialable local URL.
+	wild := GatewayConfig{Host: "0.0.0.0", Port: 20188}
+	if got, want := wild.ListenAddr(), "0.0.0.0:20188"; got != want {
+		t.Errorf("ListenAddr = %q, want %q", got, want)
+	}
+	if got, want := wild.LocalBaseURL(), "http://127.0.0.1:20188"; got != want {
+		t.Errorf("LocalBaseURL = %q, want %q", got, want)
+	}
+
+	// An explicit shared URL wins over the local listen address.
+	shared := GatewayConfig{Host: "127.0.0.1", Port: 20188, URL: "http://192.168.1.10:20188/"}
+	if got, want := shared.BaseURL(), "http://192.168.1.10:20188"; got != want {
+		t.Errorf("BaseURL = %q, want %q", got, want)
+	}
+	if got, want := shared.LocalBaseURL(), "http://127.0.0.1:20188"; got != want {
+		t.Errorf("LocalBaseURL = %q, want %q", got, want)
+	}
 }
 
 func TestLoadConfigNonExistent(t *testing.T) {
@@ -92,7 +142,9 @@ func TestSaveAndLoadConfig(t *testing.T) {
 		Gateway: GatewayConfig{
 			Port:         9999,
 			Upstream:     "http://localhost:8080/v1",
-			Host:         "localhost",
+			Host:         "0.0.0.0",
+			URL:          "http://192.168.1.10:20188",
+			Token:        "s3cret-token",
 			Compress:     false,
 			CompressMin:  2000,
 			CompressKeep: 10,
@@ -143,6 +195,9 @@ func TestSaveAndLoadConfig(t *testing.T) {
 	if loaded.Gateway.Host != cfg.Gateway.Host {
 		t.Errorf("Gateway.Host = %s, want %s", loaded.Gateway.Host, cfg.Gateway.Host)
 	}
+	if loaded.Gateway.URL != cfg.Gateway.URL {
+		t.Errorf("Gateway.URL = %s, want %s", loaded.Gateway.URL, cfg.Gateway.URL)
+	}
 	if loaded.Gateway.Compress != cfg.Gateway.Compress {
 		t.Errorf("Gateway.Compress = %v, want %v", loaded.Gateway.Compress, cfg.Gateway.Compress)
 	}
@@ -151,6 +206,52 @@ func TestSaveAndLoadConfig(t *testing.T) {
 	}
 	if loaded.Gateway.CompressKeep != cfg.Gateway.CompressKeep {
 		t.Errorf("Gateway.CompressKeep = %d, want %d", loaded.Gateway.CompressKeep, cfg.Gateway.CompressKeep)
+	}
+}
+
+func TestSaveConfigOwnerOnlyPermissions(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	// Simulate a world-readable config left behind by an older build.
+	if err := os.WriteFile(path, []byte("old = true\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultConfig()
+	cfg.Gateway.Token = "s3cret-token"
+	if err := SaveConfig(path, cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0600 {
+		t.Errorf("config mode = %o, want 0600", perm)
+	}
+	loaded, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Gateway.Token != "s3cret-token" {
+		t.Errorf("loaded token = %q, want s3cret-token", loaded.Gateway.Token)
+	}
+}
+
+func TestIsLoopbackHost(t *testing.T) {
+	loopback := []string{"127.0.0.1", "127.0.0.2", "::1", "[::1]", "localhost"}
+	for _, h := range loopback {
+		if !IsLoopbackHost(h) {
+			t.Errorf("IsLoopbackHost(%q) = false, want true", h)
+		}
+	}
+	remote := []string{"0.0.0.0", "::", "", "192.168.1.10", "10.0.0.1", "example.com"}
+	for _, h := range remote {
+		if IsLoopbackHost(h) {
+			t.Errorf("IsLoopbackHost(%q) = true, want false", h)
+		}
 	}
 }
 

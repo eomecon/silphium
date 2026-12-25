@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,6 +47,7 @@ type runtimeConfig struct {
 	upstream   string
 	compress   bool
 	compressor *compress.Compressor
+	token      string
 }
 
 func newRuntimeConfig(cfg *service.GatewayConfig) *runtimeConfig {
@@ -53,7 +55,90 @@ func newRuntimeConfig(cfg *service.GatewayConfig) *runtimeConfig {
 		upstream:   cfg.Upstream,
 		compress:   cfg.Compress,
 		compressor: compress.NewCompressor(cfg.CompressMin, cfg.CompressKeep),
+		token:      cfg.Token,
 	}
+}
+
+// gatewayTokenHeader is the preferred way for clients to present the gateway
+// token: unlike Authorization/x-api-key it never collides with an upstream
+// provider key.
+const gatewayTokenHeader = "X-Silphium-Token"
+
+// guard enforces the gateway's access policy:
+//   - /stats, /ui and / are local-only and never require a token, so the
+//     dashboard keeps working locally while metrics stay on the machine even
+//     when the API is shared.
+//   - when a token is configured, every remote route except /health requires it.
+//
+// On success the matched credential header is removed from the request so a
+// proxy call does not forward the gateway secret to the upstream.
+func (s *Server) guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isAdminPath(r.URL.Path) {
+			if !isLoopbackRequest(r) {
+				http.Error(w, "forbidden: local access only", http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+		token := s.rt.Load().token
+		if token == "" || r.URL.Path == "/health" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !authenticateRequest(r, token) {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isAdminPath(path string) bool {
+	return path == "/" || path == "/ui" || path == "/stats"
+}
+
+// isLoopbackRequest reports whether the connection came from this machine.
+// Forwarding headers are deliberately ignored: they are client-controlled.
+func isLoopbackRequest(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+// authenticateRequest validates the gateway token against X-Silphium-Token,
+// Authorization: Bearer and x-api-key. On success it deletes the header that
+// carried the gateway token, keeping any other upstream credentials intact.
+func authenticateRequest(r *http.Request, token string) bool {
+	if v := strings.TrimSpace(r.Header.Get(gatewayTokenHeader)); v != "" {
+		if secretEqual(v, token) {
+			r.Header.Del(gatewayTokenHeader)
+			return true
+		}
+		return false
+	}
+	if v := strings.TrimSpace(r.Header.Get("Authorization")); v != "" {
+		if scheme, credential, ok := strings.Cut(v, " "); ok && strings.EqualFold(scheme, "Bearer") {
+			if secretEqual(strings.TrimSpace(credential), token) {
+				r.Header.Del("Authorization")
+				return true
+			}
+		}
+	}
+	if v := strings.TrimSpace(r.Header.Get("x-api-key")); v != "" && secretEqual(v, token) {
+		r.Header.Del("x-api-key")
+		return true
+	}
+	return false
+}
+
+func secretEqual(got, want string) bool {
+	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
 // Reload applies the hot-reloadable settings (upstream URL and compression)
@@ -112,8 +197,8 @@ func NewServer(cfg *service.GatewayConfig) *Server {
 	return s
 }
 
-// Start starts the HTTP server.
-func (s *Server) Start(ctx context.Context) error {
+// routes registers all plain HTTP endpoints without access control.
+func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 
 	// Health endpoint
@@ -130,11 +215,15 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/v1/chat/completions", s.handleChatCompletions)
 	mux.HandleFunc("/v1/messages", s.handleAnthropicMessages)
 	mux.HandleFunc("/v1/responses", s.handleResponses)
+	return mux
+}
 
-	addr := fmt.Sprintf("%s:%d", s.config.Host, s.config.Port)
+// Start starts the HTTP server.
+func (s *Server) Start(ctx context.Context) error {
+	addr := s.config.ListenAddr()
 	s.httpServer = &http.Server{
 		Addr:    addr,
-		Handler: mux,
+		Handler: s.guard(s.routes()),
 		// Bound idle/slow-header clients without capping response writes:
 		// WriteTimeout must stay 0 or it would truncate long SSE streams.
 		ReadHeaderTimeout: 10 * time.Second,
@@ -145,6 +234,15 @@ func (s *Server) Start(ctx context.Context) error {
 	fmt.Printf("Upstream: %s\n", s.config.Upstream)
 	fmt.Printf("Compression: %v (min: %d, keep: %d)\n",
 		s.config.Compress, s.config.CompressMin, s.config.CompressKeep)
+	if s.config.Token != "" {
+		fmt.Printf("Auth: token required\n")
+	} else {
+		fmt.Printf("Auth: disabled\n")
+	}
+	if !service.IsLoopbackHost(s.config.Host) && s.config.Token == "" {
+		fmt.Printf("WARNING: gateway is reachable beyond this machine without a token; " +
+			"anyone who can connect can use the API (set gateway.token or run `silphium setup --gateway-token <token>`)\n")
+	}
 
 	// Serve in the background so both a listen failure and a shutdown request
 	// can finish Start. Shutdown waits up to 5s for in-flight requests; any

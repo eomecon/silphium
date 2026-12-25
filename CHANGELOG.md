@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.5.3 - 2026-12-25
+
+这一版为 Gateway 增加远程共享能力与可选 token 鉴权，并升级 Go 工具链。
+
+- **远程访问与多机共享**：
+  - `silphium setup --gateway-host 0.0.0.0` 将监听地址写入 `gateway.host`，Gateway 监听所有网卡；本机健康检查、`silphium chat` 与写入 agent 配置的地址自动改用 `127.0.0.1`。
+  - `silphium setup --gateway http://<IP>:20188` 将共享地址写入 `gateway.url`，本机 agent 与 `silphium chat` 直接使用远程 Gateway、不启动本地 Gateway；传本机地址则清空 `gateway.url` 恢复本地模式。
+  - `silphium gateway start/restart` 支持 `--host`、`--port` 临时覆盖监听地址与端口。
+  - `--gateway-host` 与 `--gateway` 增加参数校验：拒绝非法主机名、`userinfo`、查询参数与片段。
+- **Gateway 访问 token 鉴权**：
+  - 新增 `gateway.token` 与 `silphium setup --gateway-token`（至少 8 个字符，显式传空字符串可清除）。
+  - 配置 token 后，除 `/health` 外的 API 请求需携带 `X-Silphium-Token`、`Authorization: Bearer` 或 `x-api-key`，使用常量时间比较，并在转发上游前移除网关 token 凭据头。
+  - `silphium setup` 将 token 同步写入 Claude Code、Codex、opencode、Qoder CN 配置及 `silphium chat`；`silphium gateway reload` 可热更新 token。
+  - `/stats`、`/ui` 与 `/` 始终仅允许本机回环访问。
+  - 未配置 token 时保持无鉴权兼容；监听非回环地址且无 token 时启动打印警告。
+  - `~/.silphium/config.toml` 强制以 `0600` 权限写入。
+- **Go 工具链**：`go.mod` 要求 Go 1.27.5，修复 `govulncheck` 报告的 15 个标准库漏洞（重新扫描为 0 个漏洞）。
+- **测试**：补充远程 Gateway 配置、token 鉴权与热重载、管理端点回环限制、参数校验、agent token 注入等用例。
+
 ## 0.5.2 - 2026-12-25
 
 这一版扩展了 `silphium setup`：支持指定 agent，并新增 OpenCode 与 Qoder CN 配置。
