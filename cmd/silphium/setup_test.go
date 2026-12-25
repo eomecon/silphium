@@ -10,15 +10,15 @@ import (
 )
 
 func TestPointCodexProviderAt(t *testing.T) {
-	text := `model = 'xylem-auto-1.1'
-model_provider = 'xylem'
+	text := `model = 'test-model'
+model_provider = 'silphium'
 
 [model_providers.custom]
 base_url = 'https://opencode.ai/zen/go/v1'
 
-[model_providers.xylem]
-name = 'xylem'
-base_url = 'http://127.0.0.1:10178/v1'
+[model_providers.silphium]
+name = 'silphium'
+base_url = 'http://127.0.0.1:18080/v1'
 wire_api = 'responses'
 `
 	got, changed := pointCodexProviderAt(text, "http://127.0.0.1:20188/v1")
@@ -54,7 +54,7 @@ func TestConfigureAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	claudeSettings := filepath.Join(claudeDir, "settings.json")
-	if err := os.WriteFile(claudeSettings, []byte(`{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:10178","ANTHROPIC_MODEL":"x"}}`), 0600); err != nil {
+	if err := os.WriteFile(claudeSettings, []byte(`{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:18080","ANTHROPIC_MODEL":"x"}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -64,7 +64,7 @@ func TestConfigureAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	codexConfig := filepath.Join(codexDir, "config.toml")
-	if err := os.WriteFile(codexConfig, []byte("model_provider = 'xylem'\n[model_providers.xylem]\nbase_url = 'http://127.0.0.1:10178/v1'\n"), 0600); err != nil {
+	if err := os.WriteFile(codexConfig, []byte("model_provider = 'silphium'\n[model_providers.silphium]\nbase_url = 'http://127.0.0.1:18080/v1'\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -74,6 +74,8 @@ func TestConfigureAgents(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("QODER_CONFIG_DIR", "")
 	t.Setenv("HERMES_HOME", "")
+	t.Setenv("DSH_HOME", "")
+	t.Setenv("SILPHIUM_MODEL", "")
 
 	updated, skipped, err := configureAgents("http://127.0.0.1:20188", "", supportedAgents)
 	if err != nil {
@@ -91,17 +93,23 @@ func TestConfigureAgents(t *testing.T) {
 	if !contains(string(data), `"ANTHROPIC_BASE_URL": "http://127.0.0.1:20188"`) {
 		t.Errorf("Claude settings not updated:\n%s", data)
 	}
-	if !contains(string(data), `"ANTHROPIC_MODEL": "x"`) {
-		t.Error("Claude settings lost other env fields")
+	if !contains(string(data), `"ANTHROPIC_MODEL": "silphium"`) {
+		t.Errorf("Claude settings model not switched to virtual model:\n%s", data)
+	}
+	if !contains(string(data), `"ANTHROPIC_DEFAULT_HAIKU_MODEL": "silphium"`) {
+		t.Errorf("Claude settings default model env not switched to virtual model:\n%s", data)
 	}
 
-	// Verify Codex config points at the gateway /v1.
+	// Verify Codex config points at the gateway /v1 with the virtual model.
 	data, err = os.ReadFile(codexConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !contains(string(data), "base_url = 'http://127.0.0.1:20188/v1'") {
 		t.Errorf("Codex config not updated:\n%s", data)
+	}
+	if !contains(string(data), "model = 'silphium'") {
+		t.Errorf("Codex config model not switched to virtual model:\n%s", data)
 	}
 }
 
@@ -114,7 +122,7 @@ func TestConfigureAgentsSelective(t *testing.T) {
 		t.Fatal(err)
 	}
 	claudeSettings := filepath.Join(claudeDir, "settings.json")
-	if err := os.WriteFile(claudeSettings, []byte(`{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:10178"}}`), 0600); err != nil {
+	if err := os.WriteFile(claudeSettings, []byte(`{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:18080"}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -123,13 +131,14 @@ func TestConfigureAgentsSelective(t *testing.T) {
 		t.Fatal(err)
 	}
 	codexConfig := filepath.Join(codexDir, "config.toml")
-	const originalCodex = "model_provider = 'xylem'\n[model_providers.xylem]\nbase_url = 'http://127.0.0.1:10178/v1'\n"
+	const originalCodex = "model_provider = 'silphium'\n[model_providers.silphium]\nbase_url = 'http://127.0.0.1:18080/v1'\n"
 	if err := os.WriteFile(codexConfig, []byte(originalCodex), 0600); err != nil {
 		t.Fatal(err)
 	}
 
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("DSH_HOME", "")
 
 	updated, skipped, err := configureAgents("http://127.0.0.1:20188", "", []string{"claude"})
 	if err != nil {
@@ -167,18 +176,18 @@ func TestConfigureAgentsOpencodeV2(t *testing.T) {
 	ocConfig := filepath.Join(ocDir, "opencode.json")
 	const original = `{
   "$schema": "https://opencode.ai/config.json",
-  "model": "xylem/xylem-auto-1.1",
+  "model": "silphium/test-model",
   "providers": {
-    "xylem": {
-      "name": "Xylem",
+    "silphium": {
+      "name": "Silphium",
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
         "apiKey": "sk-keep",
-        "baseURL": "http://127.0.0.1:10178/v1"
+        "baseURL": "http://127.0.0.1:18080/v1"
       },
       "models": {
-        "xylem-auto-1.1": {
-          "name": "xylem-auto-1.1"
+        "test-model": {
+          "name": "test-model"
         }
       }
     },
@@ -196,6 +205,7 @@ func TestConfigureAgentsOpencodeV2(t *testing.T) {
 
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("SILPHIUM_MODEL", "")
 
 	updated, skipped, err := configureAgents("http://127.0.0.1:20188", "", []string{"opencode"})
 	if err != nil {
@@ -215,6 +225,12 @@ func TestConfigureAgentsOpencodeV2(t *testing.T) {
 	}
 	if !contains(text, `"apiKey": "sk-keep"`) {
 		t.Error("opencode settings lost apiKey")
+	}
+	if !contains(text, `"model": "silphium/silphium"`) {
+		t.Errorf("opencode active model not switched to virtual model:\n%s", text)
+	}
+	if !contains(text, `"name": "silphium"`) {
+		t.Errorf("opencode provider missing virtual model entry:\n%s", text)
 	}
 	// The inactive provider must be untouched.
 	if !contains(text, `"baseURL": "https://example.invalid/v1"`) {
@@ -249,6 +265,7 @@ func TestConfigureAgentsOpencodeV1(t *testing.T) {
 
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("SILPHIUM_MODEL", "")
 
 	updated, skipped, err := configureAgents("http://127.0.0.1:20188", "", []string{"opencode"})
 	if err != nil {
@@ -263,6 +280,58 @@ func TestConfigureAgentsOpencodeV1(t *testing.T) {
 	}
 	if !contains(string(data), `"baseURL": "http://127.0.0.1:20188/v1"`) {
 		t.Errorf("v1 opencode config not updated:\n%s", data)
+	}
+	if !contains(string(data), `"model": "local/silphium"`) {
+		t.Errorf("v1 opencode active model not switched to virtual model:\n%s", data)
+	}
+	if !contains(string(data), `"name": "silphium"`) {
+		t.Errorf("v1 opencode provider missing virtual model entry:\n%s", data)
+	}
+}
+
+func TestConfigureAgentsOpencodeJSONC(t *testing.T) {
+	home := t.TempDir()
+	ocDir := filepath.Join(home, ".config", "opencode")
+	if err := os.MkdirAll(ocDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	ocConfig := filepath.Join(ocDir, "opencode.jsonc")
+	const original = `{
+  "model": "silphium/old-model",
+  "providers": {
+    "silphium": {
+      "settings": {
+        "baseURL": "http://old/v1"
+      }
+    }
+  }
+}
+`
+	if err := os.WriteFile(ocConfig, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("SILPHIUM_MODEL", "")
+
+	updated, skipped, err := configureAgents("http://127.0.0.1:20188", "", []string{"opencode"})
+	if err != nil {
+		t.Fatalf("configureAgents: %v", err)
+	}
+	if len(updated) != 1 || len(skipped) != 0 {
+		t.Fatalf("updated = %v skipped = %v, want 1 updated and 0 skipped", updated, skipped)
+	}
+	data, err := os.ReadFile(ocConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	if !contains(text, `"baseURL": "http://127.0.0.1:20188/v1"`) {
+		t.Errorf("jsonc opencode config not updated:\n%s", text)
+	}
+	if !contains(text, `"model": "silphium/silphium"`) {
+		t.Errorf("jsonc opencode active model not switched to virtual model:\n%s", text)
 	}
 }
 
@@ -304,6 +373,8 @@ func TestConfigureAgentsQoderCN(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("QODER_CONFIG_DIR", "")
+	t.Setenv("SILPHIUM_MODEL", "")
+	const gwURL = "http://127.0.0.1:20188"
 	qDir := filepath.Join(home, ".qoder-cn")
 	if err := os.MkdirAll(qDir, 0755); err != nil {
 		t.Fatal(err)
@@ -311,17 +382,17 @@ func TestConfigureAgentsQoderCN(t *testing.T) {
 	qConfig := filepath.Join(qDir, "settings.json")
 	const original = `{
   "model": {
-    "name": "xylem/xylem-auto-1.1"
+    "name": "silphium/test-model"
   },
   "providers": {
-    "xylem": {
+    "silphium": {
       "protocol": "openai",
-      "baseUrl": "http://127.0.0.1:10178/v1",
+      "baseUrl": "http://127.0.0.1:18080/v1",
       "apiKey": "sk-keep",
-      "model": "xylem-auto-1.1",
+      "model": "test-model",
       "models": [
         {
-          "model": "xylem-auto-1.1"
+          "model": "test-model"
         }
       ]
     },
@@ -335,7 +406,7 @@ func TestConfigureAgentsQoderCN(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	updated, skipped, err := configureAgents("http://127.0.0.1:20188", "", []string{"qodercn"})
+	updated, skipped, err := configureAgents(gwURL, "", []string{"qodercn"})
 	if err != nil {
 		t.Fatalf("configureAgents: %v", err)
 	}
@@ -348,14 +419,17 @@ func TestConfigureAgentsQoderCN(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(data)
-	if !contains(text, `"baseUrl": "http://127.0.0.1:20188/v1"`) {
+	if !contains(text, `"baseUrl": "`+gwURL+`/v1"`) {
 		t.Errorf("qodercn config not updated:\n%s", text)
 	}
 	if !contains(text, `"apiKey": "sk-keep"`) {
 		t.Error("qodercn provider lost apiKey")
 	}
-	if !contains(text, `"model": "xylem-auto-1.1"`) {
-		t.Error("qodercn provider lost model")
+	if !contains(text, `"model": "silphium"`) || !contains(text, `"name": "silphium/silphium"`) {
+		t.Errorf("qodercn config did not use the virtual model alias:\n%s", text)
+	}
+	if contains(text, `"model": "test-model"`) {
+		t.Errorf("qodercn config kept stale model entry:\n%s", text)
 	}
 	if !contains(text, `"baseUrl": "https://example.invalid/v1"`) {
 		t.Error("inactive qodercn provider baseUrl was modified")
@@ -368,6 +442,7 @@ func TestConfigureAgentsQoderCNSingleProvider(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("QODER_CONFIG_DIR", "")
+	t.Setenv("SILPHIUM_MODEL", "")
 
 	_, skipped, err := configureAgents("http://127.0.0.1:20188", "", []string{"qodercn"})
 	if err != nil {
@@ -377,6 +452,7 @@ func TestConfigureAgentsQoderCNSingleProvider(t *testing.T) {
 		t.Fatalf("skipped = %v, want 1 entry when settings.json is missing", skipped)
 	}
 
+	const gwURL = "http://127.0.0.1:20188"
 	qDir := filepath.Join(home, ".qoder-cn")
 	if err := os.MkdirAll(qDir, 0755); err != nil {
 		t.Fatal(err)
@@ -385,7 +461,7 @@ func TestConfigureAgentsQoderCNSingleProvider(t *testing.T) {
 	if err := os.WriteFile(qConfig, []byte(`{"providers":{"local":{"baseUrl":"http://old/v1"}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	updated, skipped, err := configureAgents("http://127.0.0.1:20188", "", []string{"qodercn"})
+	updated, skipped, err := configureAgents(gwURL, "", []string{"qodercn"})
 	if err != nil {
 		t.Fatalf("configureAgents: %v", err)
 	}
@@ -396,8 +472,12 @@ func TestConfigureAgentsQoderCNSingleProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !contains(string(data), `"baseUrl": "http://127.0.0.1:20188/v1"`) {
-		t.Errorf("qodercn single provider not updated:\n%s", data)
+	text := string(data)
+	if !contains(text, `"baseUrl": "`+gwURL+`/v1"`) {
+		t.Errorf("qodercn single provider not updated:\n%s", text)
+	}
+	if !contains(text, `"model": "silphium"`) || !contains(text, `"name": "local/silphium"`) {
+		t.Errorf("qodercn single provider did not select the virtual model alias:\n%s", text)
 	}
 }
 
@@ -409,6 +489,7 @@ func TestConfigureAgentsQoderCNCreatesProvider(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("QODER_CONFIG_DIR", "")
 	t.Setenv("SILPHIUM_MODEL", "")
+	const gwURL = "http://127.0.0.1:20188"
 
 	qDir := filepath.Join(home, ".qoder-cn")
 	if err := os.MkdirAll(qDir, 0755); err != nil {
@@ -432,7 +513,7 @@ func TestConfigureAgentsQoderCNCreatesProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	updated, skipped, err := configureAgents("http://127.0.0.1:20188", "", []string{"qodercn"})
+	updated, skipped, err := configureAgents(gwURL, "", []string{"qodercn"})
 	if err != nil {
 		t.Fatalf("configureAgents: %v", err)
 	}
@@ -447,10 +528,10 @@ func TestConfigureAgentsQoderCNCreatesProvider(t *testing.T) {
 	text := string(data)
 	for _, want := range []string{
 		`"providers"`,
-		`"xylem"`,
-		`"baseUrl": "http://127.0.0.1:20188/v1"`,
-		`"model": "xylem-auto-1.1"`,
-		`"name": "xylem/xylem-auto-1.1"`,
+		`"silphium"`,
+		`"baseUrl": "` + gwURL + `/v1"`,
+		`"model": "silphium"`,
+		`"name": "silphium/silphium"`,
 		`"selectedType": "openai"`,
 		`"/data/code/github/eomecon/silphium"`,
 	} {
@@ -467,6 +548,7 @@ func TestConfigureAgentsQoderCNUsesConfiguredModel(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("QODER_CONFIG_DIR", "")
 	t.Setenv("SILPHIUM_MODEL", "qwen/deepseek-v4.1-flash")
+	const gwURL = "http://127.0.0.1:20188"
 
 	qDir := filepath.Join(home, ".qoder-cn")
 	if err := os.MkdirAll(qDir, 0755); err != nil {
@@ -476,7 +558,7 @@ func TestConfigureAgentsQoderCNUsesConfiguredModel(t *testing.T) {
 	if err := os.WriteFile(qConfig, []byte(`{"security":{"auth":{"selectedType":"qoder-browser"}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := configureAgents("http://127.0.0.1:20188", "", []string{"qodercn"}); err != nil {
+	if _, _, err := configureAgents(gwURL, "", []string{"qodercn"}); err != nil {
 		t.Fatalf("configureAgents: %v", err)
 	}
 	data, err := os.ReadFile(qConfig)
@@ -484,7 +566,7 @@ func TestConfigureAgentsQoderCNUsesConfiguredModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(data)
-	if !contains(text, `"model": "qwen/deepseek-v4.1-flash"`) || !contains(text, `"name": "xylem/qwen/deepseek-v4.1-flash"`) {
+	if !contains(text, `"model": "qwen/deepseek-v4.1-flash"`) || !contains(text, `"name": "silphium/qwen/deepseek-v4.1-flash"`) {
 		t.Errorf("qodercn config did not use SILPHIUM_MODEL:\n%s", text)
 	}
 }
@@ -510,6 +592,13 @@ func TestAgentFlagParse(t *testing.T) {
 	}
 	if len(h.names) != 1 || h.names[0] != "hermes" {
 		t.Errorf("hermes names = %v, want [hermes]", h.names)
+	}
+	var d agentFlag
+	if err := d.Set("DSH"); err != nil {
+		t.Fatalf("dsh should be a supported agent: %v", err)
+	}
+	if len(d.names) != 1 || d.names[0] != "dsh" {
+		t.Errorf("dsh names = %v, want [dsh]", d.names)
 	}
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Errorf("names = %v, want %v", got, want)
@@ -729,7 +818,7 @@ func TestConfigureAgentsWithToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	claudeSettings := filepath.Join(claudeDir, "settings.json")
-	if err := os.WriteFile(claudeSettings, []byte(`{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:10178"}}`), 0600); err != nil {
+	if err := os.WriteFile(claudeSettings, []byte(`{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:18080"}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -738,7 +827,7 @@ func TestConfigureAgentsWithToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	codexConfig := filepath.Join(codexDir, "config.toml")
-	if err := os.WriteFile(codexConfig, []byte("model_provider = 'xylem'\n[model_providers.xylem]\nbase_url = 'http://127.0.0.1:10178/v1'\n"), 0600); err != nil {
+	if err := os.WriteFile(codexConfig, []byte("model_provider = 'silphium'\n[model_providers.silphium]\nbase_url = 'http://127.0.0.1:18080/v1'\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -747,7 +836,7 @@ func TestConfigureAgentsWithToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	opencodePath := filepath.Join(opencodeDir, "opencode.json")
-	if err := os.WriteFile(opencodePath, []byte(`{"model":"xylem/m","providers":{"xylem":{"settings":{"baseURL":"http://old/v1"}}}}`), 0600); err != nil {
+	if err := os.WriteFile(opencodePath, []byte(`{"model":"silphium/m","providers":{"silphium":{"settings":{"baseURL":"http://old/v1"}}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -756,7 +845,7 @@ func TestConfigureAgentsWithToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	qoderPath := filepath.Join(qoderDir, "settings.json")
-	if err := os.WriteFile(qoderPath, []byte(`{"model":{"name":"xylem/m"},"providers":{"xylem":{"baseUrl":"http://old/v1","apiKey":"old"}}}`), 0600); err != nil {
+	if err := os.WriteFile(qoderPath, []byte(`{"model":{"name":"silphium/m"},"providers":{"silphium":{"baseUrl":"http://old/v1","apiKey":"old"}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -764,9 +853,12 @@ func TestConfigureAgentsWithToken(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("QODER_CONFIG_DIR", "")
 	t.Setenv("HERMES_HOME", "")
+	t.Setenv("DSH_HOME", "")
+	t.Setenv("SILPHIUM_MODEL", "")
 
 	const token = "s3cret-token"
-	if _, _, err := configureAgents("http://127.0.0.1:20188", token, supportedAgents); err != nil {
+	const gwURL = "http://127.0.0.1:20188"
+	if _, _, err := configureAgents(gwURL, token, supportedAgents); err != nil {
 		t.Fatalf("configureAgents: %v", err)
 	}
 
@@ -789,12 +881,12 @@ func TestConfigureAgentsWithToken(t *testing.T) {
 }
 
 func TestSetCodexProviderFieldPreservesOtherSections(t *testing.T) {
-	text := `model_provider = 'xylem'
+	text := `model_provider = 'silphium'
 
 [model_providers.custom]
 base_url = 'https://example.com/v1'
 
-[model_providers.xylem]
+[model_providers.silphium]
 base_url = 'http://127.0.0.1:20188/v1'
 wire_api = 'responses'
 
@@ -826,11 +918,11 @@ func TestConfigureHermesNamedProvider(t *testing.T) {
 	}
 	configPath := filepath.Join(hermesDir, "config.yaml")
 	config := `model:
-  default: xylem-v1
-  provider: xylem
-  base_url: http://127.0.0.1:10178/v1
+  default: test-model
+  provider: silphium
+  base_url: http://127.0.0.1:18080/v1
   api_mode: chat_completions
-  api_key: ${XYLEM_GATEWAY_KEY}
+  api_key: ${SILPHIUM_GATEWAY_KEY}
 
 smart_model_routing:
   cheap_model:
@@ -841,9 +933,9 @@ providers:
   opencode:
     api_key: oc_sk_dummy
     api: https://opencode.ai/zen/go/v1
-  xylem:
-    api: http://127.0.0.1:10178/v1
-    key_env: XYLEM_GATEWAY_KEY
+  silphium:
+    api: http://127.0.0.1:18080/v1
+    key_env: SILPHIUM_GATEWAY_KEY
     extra_headers:
       User-Agent: hermes-agent
     session_affinity_header: x-opencode-session
@@ -852,12 +944,13 @@ providers:
 		t.Fatal(err)
 	}
 	envPath := filepath.Join(hermesDir, ".env")
-	if err := os.WriteFile(envPath, []byte("OTHER=keep\nXYLEM_GATEWAY_KEY=old-token\nexport EXTRA=1\n"), 0600); err != nil {
+	if err := os.WriteFile(envPath, []byte("OTHER=keep\nSILPHIUM_GATEWAY_KEY=old-token\nexport EXTRA=1\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 
 	t.Setenv("HOME", home)
 	t.Setenv("HERMES_HOME", "")
+	t.Setenv("SILPHIUM_MODEL", "")
 	token := "sph_test_token_123"
 	updated, skipped, err := configureAgents("http://127.0.0.1:20188/", token, []string{"hermes"})
 	if err != nil {
@@ -866,7 +959,7 @@ providers:
 	if len(updated) != 1 || len(skipped) != 0 {
 		t.Fatalf("updated = %v, skipped = %v", updated, skipped)
 	}
-	if !contains(updated[0], "xylem") || !contains(updated[0], "http://127.0.0.1:20188/v1") {
+	if !contains(updated[0], "silphium") || !contains(updated[0], "http://127.0.0.1:20188/v1") {
 		t.Errorf("updated message = %q", updated[0])
 	}
 
@@ -876,12 +969,13 @@ providers:
 	}
 	got := string(data)
 	for _, want := range []string{
-		"  provider: xylem\n",
+		"  default: silphium\n",
+		"  provider: silphium\n",
 		"  base_url: http://127.0.0.1:20188/v1\n",
 		"  api_mode: chat_completions\n",
-		"  api_key: ${XYLEM_GATEWAY_KEY}\n",
+		"  api_key: ${SILPHIUM_GATEWAY_KEY}\n",
 		"    api: http://127.0.0.1:20188/v1\n",
-		"    key_env: XYLEM_GATEWAY_KEY\n",
+		"    key_env: SILPHIUM_GATEWAY_KEY\n",
 		"      User-Agent: hermes-agent\n",
 		"    session_affinity_header: x-opencode-session\n",
 		"  opencode:\n    api_key: oc_sk_dummy\n    api: https://opencode.ai/zen/go/v1\n",
@@ -891,7 +985,7 @@ providers:
 			t.Errorf("config missing %q:\n%s", want, got)
 		}
 	}
-	if contains(got, "10178") {
+	if contains(got, "18080") {
 		t.Errorf("old gateway URL still present:\n%s", got)
 	}
 
@@ -900,12 +994,12 @@ providers:
 		t.Fatal(err)
 	}
 	envGot := string(envData)
-	for _, want := range []string{"OTHER=keep\n", "XYLEM_GATEWAY_KEY=" + token + "\n", "export EXTRA=1\n"} {
+	for _, want := range []string{"OTHER=keep\n", "SILPHIUM_GATEWAY_KEY=" + token + "\n", "export EXTRA=1\n"} {
 		if !contains(envGot, want) {
 			t.Errorf(".env missing %q:\n%s", want, envGot)
 		}
 	}
-	if contains(envGot, "old-token") || strings.Count(envGot, "XYLEM_GATEWAY_KEY") != 1 {
+	if contains(envGot, "old-token") || strings.Count(envGot, "SILPHIUM_GATEWAY_KEY") != 1 {
 		t.Errorf("unexpected .env:\n%s", envGot)
 	}
 	info, err := os.Stat(envPath)
@@ -949,6 +1043,7 @@ providers:
 
 	t.Setenv("HOME", home)
 	t.Setenv("HERMES_HOME", "")
+	t.Setenv("SILPHIUM_MODEL", "")
 	token := "sph_custom_token_456"
 	updated, skipped, err := configureAgents("http://127.0.0.1:20188", token, []string{"hermes"})
 	if err != nil {
@@ -964,10 +1059,10 @@ providers:
 	}
 	got := string(data)
 	for _, want := range []string{
-		"  default: anthropic/claude-opus-4.6\n",
+		"  default: silphium\n",
 		"  provider: custom\n",
 		"  base_url: http://127.0.0.1:20188/v1\n",
-		"  api_key: ${XYLEM_GATEWAY_KEY}\n",
+		"  api_key: ${SILPHIUM_GATEWAY_KEY}\n",
 		"  # api_key: \"your-key-here\"\n",
 		"  other:\n    api: https://example.com/v1\n",
 	} {
@@ -984,7 +1079,7 @@ providers:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(envData) != "XYLEM_GATEWAY_KEY="+token+"\n" {
+	if string(envData) != "SILPHIUM_GATEWAY_KEY="+token+"\n" {
 		t.Errorf(".env = %q", envData)
 	}
 
@@ -1009,8 +1104,8 @@ func TestConfigureHermesNamedProviderBaseURLAndLiteralKey(t *testing.T) {
   provider: Work-Provider
 providers:
   work-provider:
-    base_url: http://127.0.0.1:10178/v1
-    url: http://127.0.0.1:10179/v1
+    base_url: http://127.0.0.1:18080/v1
+    url: http://127.0.0.1:18081/v1
     api_key: old-literal-key
 `
 	if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
@@ -1043,7 +1138,7 @@ providers:
 			t.Errorf("config missing %q:\n%s", want, got)
 		}
 	}
-	if contains(got, "10178") || contains(got, "10179") || contains(got, "old-literal-key") || contains(got, "\n    api:") {
+	if contains(got, "18080") || contains(got, "18081") || contains(got, "old-literal-key") || contains(got, "\n    api:") {
 		t.Errorf("unexpected config:\n%s", got)
 	}
 	if _, err := os.Stat(filepath.Join(hermesDir, ".env")); !os.IsNotExist(err) {
@@ -1060,7 +1155,7 @@ func TestConfigureHermesAlternateProviderAlias(t *testing.T) {
 	configPath := filepath.Join(hermesDir, "config.yaml")
 	config := `model:
   provider: ollama
-  base_url: http://127.0.0.1:10178/v1
+  base_url: http://127.0.0.1:18080/v1
   api_key: old-secret
 `
 	if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
@@ -1091,7 +1186,7 @@ func TestConfigureHermesAlternateProviderAlias(t *testing.T) {
 			t.Errorf("config missing %q:\n%s", want, got)
 		}
 	}
-	if contains(got, "old-secret") || contains(got, "10178") {
+	if contains(got, "old-secret") || contains(got, "18080") {
 		t.Errorf("unexpected config:\n%s", got)
 	}
 	if _, err := os.Stat(filepath.Join(hermesDir, ".env")); !os.IsNotExist(err) {

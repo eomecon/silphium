@@ -17,10 +17,10 @@ import (
 	"github.com/eomecon/silphium/internal/service"
 )
 
-// TestReloadGatewayFromFileHotSwapsUpstream pins the SIGHUP path: the config
-// file is re-read, the upstream changes without a restart, and a broken file
+// TestReloadGatewayFromFileHotSwapsProvider pins the SIGHUP path: the config
+// file is re-read, the provider changes without a restart, and a broken file
 // leaves the running gateway untouched.
-func TestReloadGatewayFromFileHotSwapsUpstream(t *testing.T) {
+func TestReloadGatewayFromFileHotSwapsProvider(t *testing.T) {
 	// ConfigPath is derived from $HOME; point it at a temp dir so the real
 	// user config is never touched.
 	t.Setenv("HOME", t.TempDir())
@@ -50,7 +50,11 @@ func TestReloadGatewayFromFileHotSwapsUpstream(t *testing.T) {
 	cfg := service.DefaultConfig()
 	cfg.Gateway.Host = "127.0.0.1"
 	cfg.Gateway.Port = port
-	cfg.Gateway.Upstream = upA.URL + "/v1"
+	cfg.Gateway.Providers = []service.ProviderConfig{{
+		Name:    "test",
+		BaseURL: upA.URL + "/v1",
+		APIType: "openai",
+	}}
 	cfg.Gateway.Compress = false
 	if err := service.SaveConfig(service.ConfigPath(), cfg); err != nil {
 		t.Fatalf("save config: %v", err)
@@ -85,7 +89,7 @@ func TestReloadGatewayFromFileHotSwapsUpstream(t *testing.T) {
 	}
 
 	// Point the config file at upstream B and trigger the reload handler.
-	cfg.Gateway.Upstream = upB.URL + "/v1"
+	cfg.Gateway.Providers[0].BaseURL = upB.URL + "/v1"
 	if err := service.SaveConfig(service.ConfigPath(), cfg); err != nil {
 		t.Fatalf("save config: %v", err)
 	}
@@ -96,7 +100,7 @@ func TestReloadGatewayFromFileHotSwapsUpstream(t *testing.T) {
 		t.Fatalf("after reload: hitsA=%d hitsB=%d, want 1/1", hitsA.Load(), hitsB.Load())
 	}
 
-	// A broken config file must not crash or change the active upstream.
+	// A broken config file must not crash or change the active provider.
 	if err := os.WriteFile(service.ConfigPath(), []byte("not = [toml"), 0o644); err != nil {
 		t.Fatalf("write bad config: %v", err)
 	}
@@ -145,6 +149,7 @@ func TestApplyGatewayStartFlags(t *testing.T) {
 
 func TestLLMFromEnvUsesConfiguredGateway(t *testing.T) {
 	t.Setenv("SILPHIUM_BASE_URL", "")
+	t.Setenv("SILPHIUM_MODEL", "")
 	health := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/health" {
 			w.WriteHeader(http.StatusOK)
@@ -206,6 +211,23 @@ func TestLLMFromEnvUsesConfiguredGateway(t *testing.T) {
 		}
 		if got.APIKey != "s3cret-token" {
 			t.Errorf("APIKey = %q, want gateway token", got.APIKey)
+		}
+	})
+	t.Run("configured default model", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		cfg := service.DefaultConfig()
+		cfg.Gateway.Host = "0.0.0.0"
+		cfg.Gateway.Port = port
+		cfg.Gateway.DefaultModel = "provider/model"
+		if err := service.SaveConfig(service.ConfigPath(), cfg); err != nil {
+			t.Fatalf("save config: %v", err)
+		}
+		got, err := llmFromEnv()
+		if err != nil {
+			t.Fatalf("llmFromEnv: %v", err)
+		}
+		if got.Model != "provider/model" {
+			t.Errorf("Model = %q, want provider/model", got.Model)
 		}
 	})
 }

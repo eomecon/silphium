@@ -54,7 +54,7 @@ After installing the binary, run:
 silphium setup
 ```
 
-It writes `~/.silphium/config.toml` with defaults, installs SurrealDB if missing, starts the DB, applies the schema, starts the Gateway, and points Claude Code / Codex / opencode / Qoder CN / Hermes config files at the Gateway. It is idempotent — safe to re-run. Use `--agent claude`, `--agent codex`, `--agent opencode`, `--agent qodercn` or `--agent hermes` (repeatable, also comma-separated) to configure only the named agents, or `--no-agents` to skip editing agent configs.
+It writes `~/.silphium/config.toml` with defaults, installs SurrealDB if missing, starts the DB, applies the schema, starts the Gateway, and points Claude Code / Codex / opencode / Qoder CN / Hermes / dsh config files at the Gateway. Every configured agent uses the Gateway virtual model `silphium`, which the Gateway maps to `gateway.default_model`; changing the upstream target needs no agent reconfiguration. Set `SILPHIUM_MODEL` to override the configured model id. It is idempotent — safe to re-run. Use `--agent claude`, `--agent codex`, `--agent opencode`, `--agent qodercn`, `--agent hermes`, or `--agent dsh` (repeatable, also comma-separated) to configure only the named agents, or `--no-agents` to skip editing agent configs.
 
 To share one machine's Gateway across several computers:
 
@@ -84,7 +84,7 @@ silphium setup --gateway http://127.0.0.1:20188
 
 `--gateway-auth device` persists `gateway.auth`: remote requests must carry a valid token, and clients log in through the RFC 8628 Device Authorization Grant (`POST /auth/device/code`, `POST /auth/device/token`, and the `/auth/device` browser verification page). The user code expires after 5 minutes, is single-use, and approval attempts are rate-limited. On approval the Gateway issues an `sph_...` token, storing only its SHA-256 hash in `~/.silphium/gateway/tokens.json` (`0600`); the client saves the plaintext token as `gateway.token` and writes it into the agent configs. Use `silphium gateway tokens list` to inspect issued tokens and `silphium gateway tokens revoke <id>` to revoke one (effective immediately in a running Gateway). `silphium setup --gateway <remote-url>` probes the remote `/auth/status`: when auth is required and no valid token is saved it runs device_code login automatically, and skips it when the saved token is still valid. `silphium login --gateway <remote-url>` re-runs the login at any time.
 
-`--gateway-token` persists `gateway.token` (a static secret shared by server and clients; at least 8 characters; pass an explicit empty string to clear). When `gateway.token` is set or `gateway.auth = "device"`, remote requests to every route except `/health` and the `/auth/*` login endpoints (including `/stats` and `/ui`) must send a valid token — static or device-issued — via `X-Silphium-Token`, `Authorization: Bearer`, or `x-api-key`; local loopback requests stay exempt (single-user machine); the Gateway strips that credential before forwarding upstream. `silphium setup` also writes the token into Claude Code (`ANTHROPIC_AUTH_TOKEN`), Codex (`experimental_bearer_token`), opencode/Qoder CN (`apiKey`), Hermes (`key_env`/`api_key` with `~/.hermes/.env`), and `silphium chat`. Without a token and without `gateway.auth = "device"` the Gateway stays unauthenticated for backward compatibility (trusted LAN sharing), and prints a warning when bound to a non-loopback address — enable device auth or set a token when sharing. `~/.silphium/config.toml` is written with mode `0600`.
+`--gateway-token` persists `gateway.token` (a static secret shared by server and clients; at least 8 characters; pass an explicit empty string to clear). When `gateway.token` is set or `gateway.auth = "device"`, remote requests to every route except `/health` and the `/auth/*` login endpoints (including `/stats` and `/ui`) must send a valid token — static or device-issued — via `X-Silphium-Token`, `Authorization: Bearer`, or `x-api-key`; local loopback requests stay exempt (single-user machine); the Gateway strips that credential before forwarding upstream. `silphium setup` also writes the token into Claude Code (`ANTHROPIC_AUTH_TOKEN`), Codex (`experimental_bearer_token`), opencode/Qoder CN (`apiKey`), Hermes (`key_env`/`api_key` with `~/.hermes/.env`), dsh (`apiKeyEnv` with `~/.dsh/.credentials.yaml`), and `silphium chat`. Without a token and without `gateway.auth = "device"` the Gateway stays unauthenticated for backward compatibility (trusted LAN sharing), and prints a warning when bound to a non-loopback address — enable device auth or set a token when sharing. `~/.silphium/config.toml` is written with mode `0600`.
 
 ## Dependencies
 
@@ -120,8 +120,8 @@ Connection parameters via flags or environment variables (`--endpoint`, `--user`
 `chat` defaults to model (OpenAI-compatible interface):
 
 ```sh
-SILPHIUM_BASE_URL=http://127.0.0.1:10178/v1   # default
-SILPHIUM_MODEL=xylem-auto-1.1                 # default, recommend using xylem to manage multiple models
+SILPHIUM_BASE_URL=http://127.0.0.1:20188/v1   # default (local Silphium Gateway)
+SILPHIUM_MODEL=provider/model                 # required unless gateway.default_model is set
 SILPHIUM_API_KEY=                             # optional, sends Bearer if present
 SILPHIUM_TIMEOUT=120s
 SILPHIUM_MAX_TURNS=20                         # turn limit (used when compression fallback)
@@ -131,7 +131,30 @@ SILPHIUM_EXEC_ROOT=/path/to/project          # directory scope for exec_task, de
 SILPHIUM_PRUNE_AFTER=168h                     # sessions untouched for this long auto-recycle on startup, 0 disables
 ```
 
-For model management, recommend [xylem](https://eomecon.com/en/projects/xylem/) (unified local multi-client access layer).
+Configure model providers in `~/.silphium/config.toml` (or with `silphium gateway providers set`):
+
+```toml
+[gateway]
+  default_model = "deepseek/deepseek-chat"
+
+[[gateway.providers]]
+  name = "deepseek"
+  base_url = "https://api.deepseek.com/v1"
+  api_key = "sk-..."
+  api_type = "openai"        # openai (default) or anthropic
+  models = ["deepseek-chat"]
+```
+
+Requests choose a provider explicitly: an exact match in `models`, or `<provider>/<model>` (the prefix is stripped before forwarding). A single provider with no `models` list accepts any model. Unknown models return an error; there is no automatic routing or fallback.
+
+You can also open the Gateway dashboard at `http://127.0.0.1:20188/ui` (or the corresponding address for a remote Gateway) to add, edit, and remove providers and set the default model. API keys are write-only: the page only shows whether a key is set, and changes take effect immediately without `gateway reload`.
+
+```sh
+silphium gateway providers set deepseek \
+  --base-url https://api.deepseek.com/v1 --api-key sk-... --models deepseek-chat
+silphium gateway providers list
+silphium gateway reload   # apply to a running Gateway
+```
 
 Use `./bin/silphium chat --echo` when not connecting to model, only debugging input/output; it echoes input as-is (uses line mode).
 
@@ -161,10 +184,10 @@ silphium gateway restart --host 0.0.0.0 --port 20188
 
 **Gateway** provides an OpenAI-compatible API proxy on port 20188 with tool output compression:
 - Proxies `/v1/messages` (Anthropic), `/v1/responses` (OpenAI Responses), `/v1/chat/completions`
-- Compresses tool outputs (JSON, code, logs, prose) before forwarding to upstream
+- Compresses tool outputs (JSON, code, logs, prose) before forwarding to the configured provider
 - Reduces token usage by 50-70% for tool-heavy conversations
 - Auto-starts DB dependency if not running
-- Observability: `GET /stats` (JSON metrics) and `GET /ui` (dashboard page; also served at `/`)
+- Observability: `GET /stats` (JSON metrics) and `GET /ui` (dashboard with provider management and observability; also served at `/`)
 
 Configuration file: `~/.silphium/config.toml` (created with defaults on first run)
 
@@ -180,7 +203,7 @@ Configuration file: `~/.silphium/config.toml` (created with defaults on first ru
 
 [gateway]
   port = 20188
-  upstream = "http://127.0.0.1:10178/v1"
+  default_model = "deepseek/deepseek-chat"  # optional; used when SILPHIUM_MODEL is unset
   host = "127.0.0.1"        # set to "0.0.0.0" for remote access
   url = ""                  # optional shared Gateway URL, e.g. "http://192.168.1.10:20188"
   token = ""                # optional static access token (clients also store the device_code-issued token here)
@@ -189,6 +212,13 @@ Configuration file: `~/.silphium/config.toml` (created with defaults on first ru
   compress_min = 1500
   compress_keep = 4
   log_file = "~/.silphium/gateway/gateway.log"
+
+[[gateway.providers]]
+  name = "deepseek"
+  base_url = "https://api.deepseek.com/v1"
+  api_key = "sk-..."
+  api_type = "openai"        # openai (default) or anthropic
+  models = ["deepseek-chat"]
 ```
 
 With `gateway.host = "0.0.0.0"` the Gateway accepts connections from other machines; local health checks, `silphium chat`, and the agent URLs written by `silphium setup` automatically use `127.0.0.1`. When `gateway.url` is set, `silphium setup` and `silphium chat` prefer that shared address.

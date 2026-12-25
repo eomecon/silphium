@@ -666,7 +666,11 @@ func DefaultGatewayConfig() *GatewayConfig {
     home := HomeDir()
     return &GatewayConfig{
         Port:         20188,
-        Upstream:     "http://127.0.0.1:10178/v1",
+        Providers: []ProviderConfig{{
+            Name:    "deepseek",
+            BaseURL: "https://api.deepseek.com/v1",
+            APIType: "openai",
+        }},
         Host:         "127.0.0.1",
         Compress:     true,
         CompressMin:  1500,
@@ -965,7 +969,7 @@ func detectModelURL() string {
     }
 
     // Default
-    return "http://127.0.0.1:10178/v1"
+    return "http://127.0.0.1:20188/v1"
 }
 ```
 

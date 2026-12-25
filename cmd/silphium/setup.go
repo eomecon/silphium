@@ -19,7 +19,7 @@ import (
 
 // supportedAgents are the agents `silphium setup` can point at the gateway, in
 // the order they are configured by default.
-var supportedAgents = []string{"claude", "codex", "opencode", "qodercn", "hermes"}
+var supportedAgents = []string{"claude", "codex", "opencode", "qodercn", "hermes", "dsh"}
 
 // agentFlag collects --agent values. The flag is repeatable and each value may
 // also be a comma-separated list, e.g. `--agent claude,codex`.
@@ -83,14 +83,14 @@ func hasString(list []string, want string) bool {
 //  3. start DB (if not already running)
 //  4. apply schema (embedded migrations)
 //  5. start Gateway (which also ensures DB)
-//  6. point Claude Code, Codex, opencode, Qoder CN and Hermes config files at the Gateway
+//  6. point Claude Code, Codex, opencode, Qoder CN, Hermes and dsh config files at the Gateway
 //
 // It is idempotent: every step checks the current state first.
 func runSetup(args []string) error {
 	fs := newFlagSet("setup")
-	skipAgents := fs.Bool("no-agents", false, "skip updating Claude Code / Codex / opencode / Qoder CN / Hermes config files")
+	skipAgents := fs.Bool("no-agents", false, "skip updating Claude Code / Codex / opencode / Qoder CN / Hermes / dsh config files")
 	var agents agentFlag
-	fs.Var(&agents, "agent", "only configure these agents: claude, codex, opencode, qodercn, hermes (repeatable or comma-separated)")
+	fs.Var(&agents, "agent", "only configure these agents: claude, codex, opencode, qodercn, hermes, dsh (repeatable or comma-separated)")
 	gatewayHost := fs.String("gateway-host", "", "Gateway 监听地址写入配置，远程访问用 0.0.0.0")
 	gatewayFlag := fs.String("gateway", "", "Gateway 地址；多台电脑共享远程 Gateway 时指定（如 http://192.168.1.10:20188），本机地址则恢复本地 Gateway")
 	gatewayToken := fs.String("gateway-token", "", "Gateway 共享访问 token；服务端与客户端填同一个即可，显式传空字符串可清除")
@@ -272,6 +272,13 @@ func runSetup(args []string) error {
 		for _, s := range skipped {
 			fmt.Printf("- %s\n", s)
 		}
+	}
+
+	if !remoteGateway && len(cfg.Gateway.Providers) == 0 {
+		fmt.Println()
+		fmt.Println("Models: no gateway provider configured yet.")
+		fmt.Println("  Configure: silphium gateway providers set <name> --base-url <url> --api-key <key> --models <model>")
+		fmt.Println("  Apply:     silphium gateway reload")
 	}
 
 	fmt.Println()
@@ -470,7 +477,8 @@ func isLocalGatewayURL(raw string, cfg *service.Config) bool {
 // missing is reported as skipped, not created from scratch.
 // When token is non-empty the agent is also configured to present it to the
 // gateway (Claude ANTHROPIC_AUTH_TOKEN, Codex experimental_bearer_token,
-// opencode/Qoder apiKey, Hermes key_env/api_key with ~/.hermes/.env).
+// opencode/Qoder apiKey, Hermes key_env/api_key with ~/.hermes/.env, dsh
+// apiKeyEnv with ~/.dsh/.credentials.yaml).
 func configureAgents(gwURL, token string, agents []string) (updated, skipped []string, err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -529,6 +537,16 @@ func configureAgents(gwURL, token string, agents []string) (updated, skipped []s
 			} else {
 				skipped = append(skipped, s)
 			}
+		case "dsh":
+			u, s, err := configureDsh(home, gwURL, token)
+			if err != nil {
+				return nil, nil, err
+			}
+			if u != "" {
+				updated = append(updated, u)
+			} else {
+				skipped = append(skipped, s)
+			}
 		default:
 			return nil, nil, fmt.Errorf("未知 agent %q", agent)
 		}
@@ -536,9 +554,12 @@ func configureAgents(gwURL, token string, agents []string) (updated, skipped []s
 	return updated, skipped, nil
 }
 
-// configureClaude sets env.ANTHROPIC_BASE_URL (and, when a gateway token is
-// configured, env.ANTHROPIC_AUTH_TOKEN) in ~/.claude/settings.json.
-// It returns an updated message, a skipped message, or an error; never both.
+// configureClaude sets env.ANTHROPIC_BASE_URL, env.ANTHROPIC_AUTH_TOKEN (when a
+// gateway token is configured), and the model env vars in
+// ~/.claude/settings.json. Model env vars point at the gateway virtual model
+// (or SILPHIUM_MODEL override) so changing the upstream model needs no Claude
+// Code changes. It returns an updated message, a skipped message, or an error;
+// never both.
 func configureClaude(home, gwURL, token string) (updated, skipped string, err error) {
 	claudePath := filepath.Join(home, ".claude", "settings.json")
 	if _, statErr := os.Stat(claudePath); statErr != nil {
@@ -561,16 +582,27 @@ func configureClaude(home, gwURL, token string) (updated, skipped string, err er
 	if token != "" {
 		env["ANTHROPIC_AUTH_TOKEN"] = token
 	}
+	model := setupModelName()
+	env["ANTHROPIC_MODEL"] = model
+	env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = model
+	env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = model
+	env["ANTHROPIC_DEFAULT_OPUS_MODEL"] = model
+	for _, key := range []string{"ANTHROPIC_CUSTOM_MODEL_OPTION", "ANTHROPIC_SMALL_FAST_MODEL"} {
+		if _, ok := env[key]; ok {
+			env[key] = model
+		}
+	}
 	if err := writeJSON(claudePath, doc); err != nil {
 		return "", "", err
 	}
 	return "Claude Code: ANTHROPIC_BASE_URL -> " + gwURL, "", nil
 }
 
-// configureCodex rewrites [model_providers.<current>].base_url (and, when a
-// gateway token is configured, experimental_bearer_token) in
-// ~/.codex/config.toml. It returns an updated message, a skipped message, or an
-// error; never both.
+// configureCodex sets the top-level model to the gateway virtual model (or
+// SILPHIUM_MODEL override) and rewrites [model_providers.<current>].base_url
+// (and, when a gateway token is configured, experimental_bearer_token) in
+// ~/.codex/config.toml. It returns an updated message, a skipped message, or
+// an error; never both.
 func configureCodex(home, gwURL, token string) (updated, skipped string, err error) {
 	codexPath := filepath.Join(home, ".codex", "config.toml")
 	data, readErr := os.ReadFile(codexPath)
@@ -578,7 +610,8 @@ func configureCodex(home, gwURL, token string) (updated, skipped string, err err
 		return "", "Codex: no ~/.codex/config.toml", nil
 	}
 	text := string(data)
-	newText, changed := pointCodexProviderAt(text, gwURL+"/v1")
+	newText := setCodexModel(text, setupModelName())
+	newText, changed := pointCodexProviderAt(newText, gwURL+"/v1")
 	if !changed {
 		return "", "Codex: no matching provider base_url found", nil
 	}
@@ -591,22 +624,29 @@ func configureCodex(home, gwURL, token string) (updated, skipped string, err err
 	return "Codex: active model provider base_url -> " + gwURL + "/v1", "", nil
 }
 
-// configureOpencode rewrites the active provider's baseURL in
-// ~/.config/opencode/opencode.json (or $XDG_CONFIG_HOME/opencode/opencode.json).
-// It supports both config shapes seen in the wild:
+// configureOpencode rewrites the active provider's baseURL and model in
+// ~/.config/opencode/opencode.json or opencode.jsonc (or under
+// $XDG_CONFIG_HOME/opencode). It supports both config shapes seen in the wild:
 //
 //	v2: {"providers": {"<name>": {"settings": {"baseURL": ...}}}, "model": "<name>/<model>"}
 //	v1: {"provider":  {"<name>": {"options":  {"baseURL": ...}}}, "model": "<name>/<model>"}
 //
-// The active provider is the prefix of "model"; other providers and settings
-// are left untouched. It returns an updated message, a skipped message, or an
-// error; never both.
+// The active provider is the prefix of "model"; the model is pointed at the
+// gateway virtual model (or SILPHIUM_MODEL override) and registered in the
+// provider's models. Other providers and settings are left untouched. It
+// returns an updated message, a skipped message, or an error; never both.
 func configureOpencode(home, gwURL, token string) (updated, skipped string, err error) {
 	configDir := filepath.Join(home, ".config", "opencode")
 	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
 		configDir = filepath.Join(xdg, "opencode")
 	}
 	path := filepath.Join(configDir, "opencode.json")
+	if _, statErr := os.Stat(path); statErr != nil {
+		alt := filepath.Join(configDir, "opencode.jsonc")
+		if _, altErr := os.Stat(alt); altErr == nil {
+			path = alt
+		}
+	}
 	data, readErr := os.ReadFile(path)
 	if readErr != nil {
 		return "", "opencode: no " + path, nil
@@ -650,28 +690,88 @@ func configureOpencode(home, gwURL, token string) (updated, skipped string, err 
 	if token != "" {
 		opts["apiKey"] = token
 	}
+	model := setupModelName()
+	doc["model"] = provider + "/" + model
+	ensureOpencodeProviderModel(prov, model)
 	if err := writeJSON(path, doc); err != nil {
 		return "", "", err
 	}
-	return fmt.Sprintf("opencode: provider %s baseURL -> %s", provider, newBaseURL), "", nil
+	return fmt.Sprintf("opencode: provider %s baseURL -> %s (model %s)", provider, newBaseURL, model), "", nil
+}
+
+func ensureOpencodeProviderModel(prov map[string]interface{}, model string) {
+	models, _ := prov["models"].(map[string]interface{})
+	if models == nil {
+		models = map[string]interface{}{}
+		prov["models"] = models
+	}
+	if _, ok := models[model]; !ok {
+		models[model] = map[string]interface{}{"name": model}
+	}
 }
 
 // Qoder CN defaults for the custom provider silphium setup creates when the
 // user has no providers configured yet.
 const (
-	qodercnProviderID   = "xylem"
-	qodercnDefaultModel = "xylem-auto-1.1"
-	qodercnAPIKey       = "sk-silphium"
+	qodercnProviderID = "silphium"
+	qodercnAPIKey     = "sk-silphium"
 )
+
+// setupModelName returns the model id written into agent configs: the gateway
+// virtual model, which the gateway maps to gateway.default_model, unless
+// SILPHIUM_MODEL overrides it.
+func setupModelName() string {
+	if model := strings.TrimSpace(os.Getenv("SILPHIUM_MODEL")); model != "" {
+		return model
+	}
+	return service.GatewayVirtualModel
+}
+
+func setQodercnProviderModels(doc, prov map[string]interface{}, provider string, modelIDs []string, selected string) {
+	displayNames := map[string]string{}
+	if existing, ok := prov["models"].([]interface{}); ok {
+		for _, raw := range existing {
+			entry, _ := raw.(map[string]interface{})
+			id, _ := entry["model"].(string)
+			name, _ := entry["displayName"].(string)
+			if id != "" && name != "" {
+				displayNames[id] = name
+			}
+		}
+	}
+	entries := make([]interface{}, 0, len(modelIDs))
+	for _, id := range modelIDs {
+		displayName := displayNames[id]
+		if displayName == "" {
+			displayName = id
+		}
+		entries = append(entries, map[string]interface{}{
+			"model":       id,
+			"displayName": displayName,
+		})
+	}
+	model, _ := doc["model"].(map[string]interface{})
+	if model == nil {
+		model = map[string]interface{}{}
+		doc["model"] = model
+	}
+	model["name"] = provider + "/" + selected
+	prov["model"] = selected
+	prov["models"] = entries
+}
 
 // configureQodercn points Qoder CN CLI's active custom provider at the
 // gateway in settings.json ($QODER_CONFIG_DIR/settings.json, default
 // ~/.qoder-cn). The active provider is the prefix of model.name
 // ("<provider>/<model>"); when model.name is absent and exactly one provider
-// is configured, that provider is used. When no provider is configured yet,
-// a local OpenAI-compatible provider is created and selected, because the
-// CLI validates that providers exist before accepting custom models. Other
-// providers, provider fields, and unrelated settings are left untouched.
+// is configured, that provider is used. Qoder CN is configured with the
+// gateway's virtual model id ("silphium"), which the gateway maps to
+// gateway.default_model, so changing the upstream model does not require
+// updating Qoder CN. SILPHIUM_MODEL overrides the configured model id. When no
+// provider is configured yet, a local OpenAI-compatible provider is created
+// and selected, because the CLI validates that providers exist before
+// accepting custom models. Other providers, provider fields, and unrelated
+// settings are left untouched.
 func configureQodercn(home, gwURL, token string) (updated, skipped string, err error) {
 	configDir := os.Getenv("QODER_CONFIG_DIR")
 	if configDir == "" {
@@ -708,58 +808,50 @@ func configureQodercn(home, gwURL, token string) (updated, skipped string, err e
 			provider = name
 		}
 	}
-
+	if provider == "" && len(providers) > 1 {
+		return "", "Qoder CN: no model.name '<provider>/<model>' to locate the active provider", nil
+	}
 	if provider != "" {
-		prov, _ := providers[provider].(map[string]interface{})
-		if prov == nil {
+		if prov, _ := providers[provider].(map[string]interface{}); prov == nil {
 			return "", fmt.Sprintf("Qoder CN: provider %q not found in providers", provider), nil
 		}
-		prov["baseUrl"] = newBaseURL
-		if token != "" {
-			prov["apiKey"] = token
-		}
-		doc["providers"] = providers
-		if err := writeJSON(path, doc); err != nil {
-			return "", "", err
-		}
-		return fmt.Sprintf("Qoder CN: provider %s baseUrl -> %s", provider, newBaseURL), "", nil
-	}
-
-	if len(providers) > 1 {
-		return "", "Qoder CN: no model.name '<provider>/<model>' to locate the active provider", nil
 	}
 
 	modelID := strings.TrimSpace(os.Getenv("SILPHIUM_MODEL"))
 	if modelID == "" {
-		modelID = qodercnDefaultModel
+		modelID = service.GatewayVirtualModel
 	}
+	modelIDs := []string{modelID}
+
+	if provider != "" {
+		prov, _ := providers[provider].(map[string]interface{})
+		prov["baseUrl"] = newBaseURL
+		if token != "" {
+			prov["apiKey"] = token
+		}
+		setQodercnProviderModels(doc, prov, provider, modelIDs, modelID)
+		doc["providers"] = providers
+		if err := writeJSON(path, doc); err != nil {
+			return "", "", err
+		}
+		return fmt.Sprintf("Qoder CN: provider %s baseUrl -> %s (model %s)", provider, newBaseURL, modelID), "", nil
+	}
+
 	apiKey := qodercnAPIKey
 	if token != "" {
 		apiKey = token
 	}
-	providers[qodercnProviderID] = map[string]interface{}{
+	prov := map[string]interface{}{
 		"type":        "openai-compatible",
 		"protocol":    "openai",
 		"authType":    "bearer",
 		"baseUrl":     newBaseURL,
 		"apiKey":      apiKey,
-		"displayName": "Xylem",
-		"model":       modelID,
-		"models": []interface{}{
-			map[string]interface{}{
-				"model":       modelID,
-				"displayName": modelID,
-			},
-		},
+		"displayName": "Silphium",
 	}
+	providers[qodercnProviderID] = prov
+	setQodercnProviderModels(doc, prov, qodercnProviderID, modelIDs, modelID)
 	doc["providers"] = providers
-
-	model, _ := doc["model"].(map[string]interface{})
-	if model == nil {
-		model = map[string]interface{}{}
-		doc["model"] = model
-	}
-	model["name"] = qodercnProviderID + "/" + modelID
 
 	security, _ := doc["security"].(map[string]interface{})
 	if security == nil {
@@ -781,7 +873,7 @@ func configureQodercn(home, gwURL, token string) (updated, skipped string, err e
 	return fmt.Sprintf("Qoder CN: created provider %s -> %s (model %s)", qodercnProviderID, newBaseURL, modelID), "", nil
 }
 
-const hermesTokenEnv = "XYLEM_GATEWAY_KEY"
+const hermesTokenEnv = "SILPHIUM_GATEWAY_KEY"
 
 // configureHermes points Hermes Agent's active model provider at the gateway
 // in <hermes_home>/config.yaml ($HERMES_HOME, default ~/.hermes). When
@@ -828,13 +920,14 @@ func configureHermes(home, gwURL, token string) (updated, skipped string, err er
 						}
 					}
 				}
+				setHermesModelDefault(e, setupModelName())
 				if err := os.WriteFile(path, []byte(strings.Join(e.lines, "\n")), 0600); err != nil {
 					return "", "", err
 				}
 				if err := writeHermesEnv(hermesDir, envVars, token); err != nil {
 					return "", "", err
 				}
-				return fmt.Sprintf("Hermes: provider %s base_url -> %s", provider, newBaseURL), "", nil
+				return fmt.Sprintf("Hermes: provider %s base_url -> %s (model %s)", provider, newBaseURL, setupModelName()), "", nil
 			}
 		}
 	}
@@ -861,6 +954,7 @@ func configureHermes(home, gwURL, token string) (updated, skipped string, err er
 		mStart, mEnd, mIndent, _ = e.section("model")
 		updateHermesCredentials(e, mStart, mEnd, mIndent, token, envVars, "api_key")
 	}
+	setHermesModelDefault(e, setupModelName())
 	if err := os.WriteFile(path, []byte(strings.Join(e.lines, "\n")), 0600); err != nil {
 		return "", "", err
 	}
@@ -868,6 +962,20 @@ func configureHermes(home, gwURL, token string) (updated, skipped string, err er
 		return "", "", err
 	}
 	return "Hermes: active model provider base_url -> " + newBaseURL, "", nil
+}
+
+func setHermesModelDefault(e *yamlEditor, model string) {
+	mStart, mEnd, mIndent, ok := e.section("model")
+	if !ok {
+		return
+	}
+	value := model
+	if strings.ContainsAny(model, " \t:#'\"") {
+		value = hermesYAMLQuote(model)
+	}
+	if !e.replaceFields(mStart, mEnd, mIndent, []string{"default"}, value) {
+		e.insertField(mStart, mIndent, "default", value)
+	}
 }
 
 func updateHermesCredentials(e *yamlEditor, start, end, fieldIndent int, token string, envVars map[string]bool, addField string) {
@@ -1176,12 +1284,50 @@ func writeJSON(path string, doc interface{}) error {
 	return os.WriteFile(path, append(out, '\n'), 0600)
 }
 
+// setCodexModel replaces or inserts the top-level Codex model field. The edit
+// is line-based to keep comments and provider sections intact.
+func setCodexModel(text, model string) string {
+	quoted := "'" + model + "'"
+	if strings.ContainsAny(model, "'\r\n") {
+		quoted = strconv.Quote(model)
+	}
+	newLine := "model = " + quoted
+	lines := strings.Split(text, "\n")
+	insertAt := -1
+	for i, line := range lines {
+		t := strings.TrimSpace(line)
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		if insertAt < 0 {
+			insertAt = i
+		}
+		if strings.HasPrefix(t, "[") {
+			break
+		}
+		eq := strings.Index(t, "=")
+		if eq < 0 || strings.TrimSpace(t[:eq]) != "model" {
+			continue
+		}
+		indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+		lines[i] = indent + newLine
+		return strings.Join(lines, "\n")
+	}
+	if insertAt < 0 {
+		insertAt = len(lines)
+	}
+	lines = append(lines, "")
+	copy(lines[insertAt+1:], lines[insertAt:])
+	lines[insertAt] = newLine
+	return strings.Join(lines, "\n")
+}
+
 // pointCodexProviderAt rewrites the base_url of the provider named by
 // `model_provider` in a Codex config.toml. It returns the new text and whether
 // anything changed. The edit is line-based to keep the rest of the file
 // (comments, ordering) intact.
 func pointCodexProviderAt(text, newBaseURL string) (string, bool) {
-	// Find model_provider = 'xylem'
+	// Find model_provider in active configuration
 	provider := ""
 	for _, line := range strings.Split(text, "\n") {
 		t := strings.TrimSpace(line)

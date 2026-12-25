@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.5 - 2026-12-26
+
+这一版重构 Gateway 厂商配置与模型路由，新增厂商管理 UI、虚拟模型 `silphium` 与 `/v1/models`，让所有 agent 统一使用虚拟模型，并扩展对 Hermes 与 DSH 的配置支持。
+
+- **Gateway 厂商配置**：移除对 xylem 的默认依赖和旧 `gateway.upstream` 默认值；新增 `[[gateway.providers]]`、`gateway.default_model` 与 `silphium gateway providers list/set/remove`。请求按 `models` 精确匹配或 `<provider>/<model>` 显式转发，不做自动路由或兜底；`SILPHIUM_BASE_URL` 默认改为本机 Gateway `http://127.0.0.1:20188/v1`，`silphium chat` 仍需显式设置 `SILPHIUM_MODEL` 或配置 `gateway.default_model`。
+- **Gateway 厂商管理 UI**：`GET /ui` 改为中文仪表盘，新增“厂商配置”与“运行观测”页签，可在浏览器中增删改转发厂商、设置虚拟模型目标。新增 `GET/POST /api/providers`、`PUT/DELETE /api/providers/{name}` 与 `PUT /api/default-model`；API Key 只写不读（响应仅返回 `has_api_key`），保存后立即热生效。变更接口校验同源、JSON Content-Type 与 1 MiB 请求体上限，并沿用 Gateway 鉴权与 `0600` 配置文件权限。
+- **Gateway 虚拟模型与 `/v1/models`**：Gateway 新增 OpenAI 兼容的 `GET /v1/models`（受现有 Gateway 鉴权保护），返回虚拟模型 `silphium`（可路由时）、目标模型及 `[[gateway.providers]]` 中配置的模型。客户端固定请求模型 `silphium`，Gateway 将其转发到 `gateway.default_model` 指定的目标（精确模型名或 `<provider>/<model>`），切换上游模型无需重新配置客户端；`gateway.default_model` 与厂商 `models` 均保留 `silphium`。`silphium setup` 为所有支持的 agent（Claude Code / Codex / opencode / Qoder CN / Hermes / dsh）统一写入虚拟模型 `silphium`（`SILPHIUM_MODEL` 仍可作为覆盖项）：Claude Code 更新 `ANTHROPIC_MODEL` 等模型环境变量，Codex 更新顶层 `model`，opencode（含 `.jsonc`）更新 `model` 与 provider `models` 条目，Qoder CN 更新 `model.name` 并清理过期的具体模型条目，Hermes 更新 `model.default`，dsh 更新默认模型 patch。
+- **Setup Agent 扩展**：新增 `--agent hermes` 与 `--agent dsh` 支持，分别更新 `$HERMES_HOME/config.yaml` 的 provider/model 配置与 `$DSH_HOME/cordis.patch.yml` 的模型 patch（凭据写入 `.credentials.yaml`），均幂等并保留无关配置。
+
 ## 0.5.4 - 2026-12-25
 
 这一版为 Gateway 增加 `device_code` 登录与自动下发 token，远程共享不再需要手工分发静态 token。

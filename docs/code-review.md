@@ -52,17 +52,13 @@ func sleepMs(ms int) {
 
 #### C-2. Gateway 上游 URL 路径重复拼接
 
-**文件**: `internal/gateway/server.go:120`
+**文件**: `internal/gateway/server.go`（历史实现）
 
-```go
-upstreamURL := s.config.Upstream + "/v1/chat/completions"
-```
-
-默认配置中 `Upstream` 已经是 `"http://127.0.0.1:10178/v1"`（`config.go:57`），拼接后变成 `http://127.0.0.1:10178/v1/v1/chat/completions`，路径中出现了双重 `/v1`。
+当时默认上游地址带 `/v1` 后缀，直接拼接请求路径会产生双重 `/v1`（`.../v1/v1/chat/completions`）。
 
 **影响**: Gateway 代理请求会返回 404，整个代理功能不可用。
 
-**修复建议**: 要么在配置中去掉 Upstream 的 `/v1` 后缀，要么在拼接时检查并避免重复。
+**修复/现状**: 现在由 `upstreamTarget` 统一处理末尾 `/v1` 并有单元测试覆盖；旧的单一 `Upstream` 配置已由 `[[gateway.providers]]` 取代。
 
 ---
 

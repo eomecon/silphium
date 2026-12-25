@@ -17,15 +17,22 @@ import (
 )
 
 func newTestConfig(upstream string) *service.GatewayConfig {
-	return &service.GatewayConfig{
+	cfg := &service.GatewayConfig{
 		Port:         0, // pick random
-		Upstream:     upstream,
 		Host:         "127.0.0.1",
 		Compress:     true,
 		CompressMin:  100,
 		CompressKeep: 4,
 		LogFile:      "/tmp/test-gateway.log",
 	}
+	if u := strings.TrimSpace(upstream); u != "" {
+		cfg.Providers = []service.ProviderConfig{{
+			Name:    "test",
+			BaseURL: u,
+			APIType: "openai",
+		}}
+	}
+	return cfg
 }
 
 func TestHealthEndpoint(t *testing.T) {
@@ -100,8 +107,8 @@ func TestUpstreamURLNoDoubleV1(t *testing.T) {
 		upstream string
 		want     string
 	}{
-		{"http://127.0.0.1:10178/v1", "http://127.0.0.1:10178/v1/chat/completions"},
-		{"http://127.0.0.1:10178", "http://127.0.0.1:10178/v1/chat/completions"},
+		{"http://127.0.0.1:11434/v1", "http://127.0.0.1:11434/v1/chat/completions"},
+		{"http://127.0.0.1:11434", "http://127.0.0.1:11434/v1/chat/completions"},
 	}
 	for _, tc := range cases {
 		got := strings.TrimSuffix(tc.upstream, "/v1") + "/v1/chat/completions"
@@ -404,10 +411,10 @@ func TestUpstreamTarget(t *testing.T) {
 		upstream string
 		want     string
 	}{
-		{"http://127.0.0.1:10178/v1", "http://127.0.0.1:10178/v1/chat/completions"},
-		{"http://127.0.0.1:10178/v1/", "http://127.0.0.1:10178/v1/chat/completions"},
-		{"http://127.0.0.1:10178/", "http://127.0.0.1:10178/v1/chat/completions"},
-		{"http://127.0.0.1:10178", "http://127.0.0.1:10178/v1/chat/completions"},
+		{"http://127.0.0.1:11434/v1", "http://127.0.0.1:11434/v1/chat/completions"},
+		{"http://127.0.0.1:11434/v1/", "http://127.0.0.1:11434/v1/chat/completions"},
+		{"http://127.0.0.1:11434/", "http://127.0.0.1:11434/v1/chat/completions"},
+		{"http://127.0.0.1:11434", "http://127.0.0.1:11434/v1/chat/completions"},
 	}
 	for _, tc := range cases {
 		if got := upstreamTarget(tc.upstream, "/v1/chat/completions"); got != tc.want {
@@ -670,7 +677,7 @@ func TestReloadRejectsInvalidConfig(t *testing.T) {
 	}
 	empty := newTestConfig("   ")
 	if err := srv.Reload(empty); err == nil {
-		t.Error("Reload with empty upstream should return an error")
+		t.Error("Reload with no providers should return an error")
 	}
 	// A rejected reload must leave the previous config in place.
 	w := httptest.NewRecorder()

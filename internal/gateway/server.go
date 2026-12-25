@@ -45,27 +45,119 @@ type Server struct {
 	deviceMu      sync.Mutex
 	devices       map[string]*deviceSession
 	approvalFails map[string]*deviceFailWindow
+	configPath    string
+	configMu      sync.Mutex
 }
 
 // runtimeConfig holds the settings that can change while the gateway runs.
 // It is swapped atomically by Reload, so an in-flight request keeps using the
 // snapshot it started with.
 type runtimeConfig struct {
-	upstream     string
+	providers    []providerRoute
+	defaultModel string
 	compress     bool
 	compressor   *compress.Compressor
 	token        string
 	authRequired bool
 }
 
+type providerRoute struct {
+	config service.ProviderConfig
+	models map[string]struct{}
+}
+
+type proxyTarget struct {
+	upstream string
+	apiKey   string
+	apiType  string
+}
+
 func newRuntimeConfig(cfg *service.GatewayConfig) *runtimeConfig {
 	return &runtimeConfig{
-		upstream:     cfg.Upstream,
+		providers:    buildProviderRoutes(cfg.Providers),
+		defaultModel: strings.TrimSpace(cfg.DefaultModel),
 		compress:     cfg.Compress,
 		compressor:   compress.NewCompressor(cfg.CompressMin, cfg.CompressKeep),
 		token:        cfg.Token,
 		authRequired: cfg.AuthRequired(),
 	}
+}
+
+func buildProviderRoutes(providers []service.ProviderConfig) []providerRoute {
+	routes := make([]providerRoute, 0, len(providers))
+	for _, raw := range providers {
+		p := raw.Normalized()
+		models := make(map[string]struct{}, len(p.Models))
+		for _, m := range p.Models {
+			models[m] = struct{}{}
+		}
+		routes = append(routes, providerRoute{config: p, models: models})
+	}
+	return routes
+}
+
+// resolveTarget picks an explicitly configured provider for model:
+//   - an exact match in a provider's models list;
+//   - "<provider>/<model>" selects that provider and strips the prefix;
+//   - a single provider with no models list accepts any model unchanged.
+//
+// There is deliberately no automatic model/router selection and no fallback
+// between providers.
+func (rt *runtimeConfig) resolveTarget(model string) (proxyTarget, string, error) {
+	if len(rt.providers) == 0 {
+		return proxyTarget{}, "", errors.New("gateway: no providers configured")
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return proxyTarget{}, "", errors.New("gateway: model is required")
+	}
+	if model == service.GatewayVirtualModel {
+		target := strings.TrimSpace(rt.defaultModel)
+		if target == "" {
+			return proxyTarget{}, "", fmt.Errorf("gateway: virtual model %q requires gateway.default_model to be configured", model)
+		}
+		if target == service.GatewayVirtualModel {
+			return proxyTarget{}, "", fmt.Errorf("gateway: gateway.default_model must not be the virtual model %q", model)
+		}
+		model = target
+	}
+	for i := range rt.providers {
+		if _, ok := rt.providers[i].models[model]; ok {
+			return targetFromProvider(rt.providers[i].config), model, nil
+		}
+	}
+	if slash := strings.IndexByte(model, '/'); slash > 0 && slash < len(model)-1 {
+		name := strings.TrimSpace(model[:slash])
+		rest := strings.TrimSpace(model[slash+1:])
+		if rest != "" {
+			for i := range rt.providers {
+				if rt.providers[i].config.Name == name {
+					return targetFromProvider(rt.providers[i].config), rest, nil
+				}
+			}
+		}
+	}
+	if len(rt.providers) == 1 && len(rt.providers[0].models) == 0 {
+		return targetFromProvider(rt.providers[0].config), model, nil
+	}
+	return proxyTarget{}, "", fmt.Errorf("gateway: no provider configured for model %q", model)
+}
+
+func targetFromProvider(p service.ProviderConfig) proxyTarget {
+	return proxyTarget{upstream: p.BaseURL, apiKey: p.APIKey, apiType: p.APIType}
+}
+
+func applyProviderAuth(h http.Header, target proxyTarget) {
+	if target.apiKey == "" {
+		return
+	}
+	if target.apiType == "anthropic" {
+		h.Del("Authorization")
+		h.Set("x-api-key", target.apiKey)
+		return
+	}
+	h.Del("x-api-key")
+	h.Set("Authorization", "Bearer "+target.apiKey)
 }
 
 // gatewayTokenHeader is the preferred way for clients to present the gateway
@@ -172,16 +264,19 @@ func secretEqual(got, want string) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
-// Reload applies the hot-reloadable settings (upstream URL and compression)
-// to a running server. Listener settings (host, port) cannot change in place:
-// when they differ, the reloadable settings are still applied and the error
-// says a restart is required.
+// Reload applies the hot-reloadable settings (providers, default model and
+// compression) to a running server. Listener settings (host, port) cannot
+// change in place: when they differ, the reloadable settings are still applied
+// and the error says a restart is required.
 func (s *Server) Reload(cfg *service.GatewayConfig) error {
 	if cfg == nil {
 		return errors.New("gateway: nil config")
 	}
-	if strings.TrimSpace(cfg.Upstream) == "" {
-		return errors.New("gateway: upstream is empty")
+	if len(cfg.Providers) == 0 {
+		return errors.New("gateway: no providers configured")
+	}
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("gateway: %w", err)
 	}
 	s.rt.Store(newRuntimeConfig(cfg))
 	if cfg.Host != s.config.Host || cfg.Port != s.config.Port {
@@ -230,6 +325,7 @@ func NewServer(cfg *service.GatewayConfig) *Server {
 		tokens:        newTokenStore(tokenFile),
 		devices:       map[string]*deviceSession{},
 		approvalFails: map[string]*deviceFailWindow{},
+		configPath:    service.ConfigPath(),
 	}
 	s.rt.Store(newRuntimeConfig(cfg))
 	return s
@@ -245,9 +341,21 @@ func (s *Server) routes() *http.ServeMux {
 	// Observability endpoints
 	mux.HandleFunc("/stats", s.handleStats)
 	mux.HandleFunc("/ui", s.handleUI)
+
+	// Provider configuration endpoints used by the dashboard.
+	mux.HandleFunc("GET /api/providers", s.handleListProviders)
+	mux.HandleFunc("POST /api/providers", s.handleCreateProvider)
+	mux.HandleFunc("POST /api/providers/models", s.handleFetchProviderModels)
+	mux.HandleFunc("PUT /api/providers/{name}", s.handleUpdateProvider)
+	mux.HandleFunc("DELETE /api/providers/{name}", s.handleDeleteProvider)
+	mux.HandleFunc("PUT /api/default-model", s.handleDefaultModel)
+
 	// Bare root serves the dashboard; other unmatched paths 404 instead of
 	// silently returning HTML 200 to an API client with a wrong endpoint.
 	mux.HandleFunc("/", s.handleRoot)
+
+	// OpenAI-compatible proxy routes.
+	mux.HandleFunc("GET /v1/models", s.handleModels)
 
 	// Device Authorization Grant (RFC 8628) login endpoints.
 	mux.HandleFunc("/auth/status", s.authStatus)
@@ -276,7 +384,15 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 
 	fmt.Printf("Gateway listening on %s\n", addr)
-	fmt.Printf("Upstream: %s\n", s.config.Upstream)
+	fmt.Printf("Dashboard: %s/ui\n", s.config.LocalBaseURL())
+	if names := s.config.ProviderNames(); len(names) > 0 {
+		fmt.Printf("Providers: %s\n", strings.Join(names, ", "))
+	} else {
+		fmt.Printf("Providers: none configured (add one in %s or run `silphium gateway providers set`)\n", service.ConfigPath())
+	}
+	if s.config.DefaultModel != "" {
+		fmt.Printf("Default model: %s\n", s.config.DefaultModel)
+	}
 	fmt.Printf("Compression: %v (min: %d, keep: %d)\n",
 		s.config.Compress, s.config.CompressMin, s.config.CompressKeep)
 	if s.config.AuthRequired() {
@@ -361,7 +477,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	s.handleUI(w, r)
 }
 
-// handleUI serves the self-contained observability dashboard. It polls /stats.
+// handleUI serves the self-contained provider-management and observability dashboard.
 func (s *Server) handleUI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -386,9 +502,9 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	s.proxy(w, r, "/v1/responses", (*compress.Compressor).CompressResponsesRequest)
 }
 
-// proxy compresses a request body and forwards it to the upstream, then
-// streams the response back. The path is appended to the upstream base and
-// compressFn is the format-specific compressor for the request body.
+// proxy compresses a request body and forwards it to the selected provider,
+// then streams the response back. The path is appended to the provider base
+// and compressFn is the format-specific compressor for the request body.
 //
 // The whole outcome — including stream duration and response bytes — is
 // recorded once at return, so a failed or cut-short stream shows up in the
@@ -466,8 +582,24 @@ func (s *Server) proxy(
 		}
 	}
 
-	// Forward to upstream; strip trailing /v1 to avoid double /v1/v1 path.
-	upstreamURL := upstreamTarget(rt.upstream, path)
+	// Pick the explicitly configured provider for this request's model.
+	model, _ := req["model"].(string)
+	target, forwardedModel, routeErr := rt.resolveTarget(model)
+	if routeErr != nil {
+		status = http.StatusBadRequest
+		if len(rt.providers) == 0 {
+			status = http.StatusServiceUnavailable
+		}
+		errMsg = routeErr.Error()
+		http.Error(w, errMsg, status)
+		return
+	}
+	if forwardedModel != model {
+		req["model"] = forwardedModel
+	}
+
+	// Forward to the selected provider; strip trailing /v1 to avoid double /v1/v1 path.
+	upstreamURL := upstreamTarget(target.upstream, path)
 	// Tie the upstream request to the inbound request: when the downstream
 	// client disconnects, r.Context() cancels the upstream stream.
 	proxyReq, err := http.NewRequestWithContext(r.Context(), "POST", upstreamURL, nil)
@@ -481,6 +613,7 @@ func (s *Server) proxy(
 	// Copy end-to-end headers only. Content-Length and Host are recomputed from
 	// the new body and target; the hop-by-hop headers are connection-specific.
 	copyHeaders(proxyReq.Header, r.Header, map[string]bool{"Content-Length": true, "Host": true})
+	applyProviderAuth(proxyReq.Header, target)
 
 	// Marshal compressed request
 	newBody, err := json.Marshal(req)

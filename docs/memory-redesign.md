@@ -285,7 +285,7 @@ conversation_summary
 
 | | 规则类 | 事实类 |
 | --- | --- | --- |
-| 例子 | "中文文档用全角标点"、"不要主动 git push" | "主力项目是 xylem-gateway" |
+| 例子 | "中文文档用全角标点"、"不要主动 git push" | "主力项目是 silphium" |
 | 存放 | `memory` 表 `type=rule` + `pinned=true` | `memory` 表现有类型 |
 | 注入 | 常驻核心，每轮都在 | 检索命中才在 |
 | 修改 | 必须人工确认；`/mem edit` 不能绕过；`pin` 也要人显式做，模型不能自己把某条钉成常驻 | 同左，但可以走 tidy 合并 |

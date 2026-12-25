@@ -26,7 +26,7 @@ func TestHeronOptionsTokenNeverEmpty(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			h := NewHeronRunner("http://127.0.0.1:10178/v1", tc.token, "xylem-auto-1.1")
+			h := NewHeronRunner("http://127.0.0.1:11434/v1", tc.token, "test-model")
 			got := h.heronOptions(context.Background(), Options{MaxSteps: 10})
 			if got.Token != tc.want {
 				t.Fatalf("Token = %q, want %q", got.Token, tc.want)

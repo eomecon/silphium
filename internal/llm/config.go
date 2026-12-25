@@ -15,11 +15,11 @@ const (
 	EnvTimeout = "SILPHIUM_TIMEOUT"
 )
 
-// Defaults point at the local gateway, so a fresh checkout works without any
-// configuration.
+// Defaults point at the local Silphium Gateway. The model must be chosen
+// explicitly via SILPHIUM_MODEL or gateway.default_model.
 const (
-	DefaultBaseURL = "http://127.0.0.1:10178/v1"
-	DefaultModel   = "xylem-auto-1.1"
+	DefaultBaseURL = "http://127.0.0.1:20188/v1"
+	DefaultModel   = ""
 )
 
 // Config is how to reach the model endpoint.

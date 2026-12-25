@@ -15,12 +15,14 @@ import (
 
 func runGateway(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: silphium gateway <start|stop|status|restart|reload|run|tokens>")
+		return fmt.Errorf("usage: silphium gateway <start|stop|status|restart|reload|run|providers|tokens>")
 	}
 
 	switch args[0] {
 	case "run":
 		return runGatewayServer(args[1:])
+	case "providers":
+		return runGatewayProviders(args[1:])
 	case "tokens":
 		return runGatewayTokens(args[1:])
 	case "start", "stop", "status", "restart", "reload":
@@ -106,7 +108,6 @@ func runGatewayServer(args []string) error {
 	fs := flag.NewFlagSet("gateway run", flag.ContinueOnError)
 	host := fs.String("host", cfg.Gateway.Host, "listen host")
 	port := fs.Int("port", cfg.Gateway.Port, "listen port")
-	upstream := fs.String("upstream", cfg.Gateway.Upstream, "upstream API base URL")
 	compress := fs.Bool("compress", cfg.Gateway.Compress, "enable tool output compression")
 	compressMin := fs.Int("compress-min", cfg.Gateway.CompressMin, "minimum chars to compress")
 	compressKeep := fs.Int("compress-keep", cfg.Gateway.CompressKeep, "number of recent tool results to keep")
@@ -118,14 +119,15 @@ func runGatewayServer(args []string) error {
 	gwCfg := &service.GatewayConfig{
 		Host:         *host,
 		Port:         *port,
-		Upstream:     *upstream,
 		Compress:     *compress,
 		CompressMin:  *compressMin,
 		CompressKeep: *compressKeep,
+		DefaultModel: cfg.Gateway.DefaultModel,
 		LogFile:      cfg.Gateway.LogFile,
 		Token:        cfg.Gateway.Token,
 		Auth:         cfg.Gateway.Auth,
 		URL:          cfg.Gateway.URL,
+		Providers:    cfg.Gateway.Providers,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -222,6 +224,6 @@ func reloadGatewayFromFile(srv *gateway.Server) {
 		fmt.Printf("SIGHUP reload: %v\n", err)
 		return
 	}
-	fmt.Printf("Gateway config reloaded: upstream=%s compress=%v (min=%d keep=%d)\n",
-		gw.Upstream, gw.Compress, gw.CompressMin, gw.CompressKeep)
+	fmt.Printf("Gateway config reloaded: providers=%s default_model=%s compress=%v (min=%d keep=%d)\n",
+		strings.Join(gw.ProviderNames(), ","), gw.DefaultModel, gw.Compress, gw.CompressMin, gw.CompressKeep)
 }

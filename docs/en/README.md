@@ -93,8 +93,8 @@ corresponding to `SILPHIUM_ENDPOINT`, `SILPHIUM_USER`, `SILPHIUM_PASS`, `SILPHIU
 `chat` uses the model by default (OpenAI-compatible endpoint):
 
 ```sh
-SILPHIUM_BASE_URL=http://127.0.0.1:10178/v1   # default
-SILPHIUM_MODEL=xylem-auto-1.1                 # default, use xylem to manage multiple models
+SILPHIUM_BASE_URL=http://127.0.0.1:20188/v1   # default (local Silphium Gateway)
+SILPHIUM_MODEL=provider/model                 # required unless gateway.default_model is set
 SILPHIUM_API_KEY=                             # optional, sends Bearer if set
 SILPHIUM_TIMEOUT=120s
 SILPHIUM_MAX_TURNS=20                         # turn-count cap used when compaction degrades
@@ -104,7 +104,28 @@ SILPHIUM_EXEC_ROOT=/path/to/project          # directory scope for exec_task, de
 SILPHIUM_PRUNE_AFTER=168h                     # release sessions idle this long at startup; 0 disables
 ```
 
-For model management, use [xylem](https://eomecon.com/en/projects/xylem/) (unified local access layer for multiple clients).
+Configure model providers in `~/.silphium/config.toml` (or with `silphium gateway providers set`):
+
+```toml
+[gateway]
+  default_model = "deepseek/deepseek-chat"
+
+[[gateway.providers]]
+  name = "deepseek"
+  base_url = "https://api.deepseek.com/v1"
+  api_key = "sk-..."
+  api_type = "openai"        # openai (default) or anthropic
+  models = ["deepseek-chat"]
+```
+
+Requests choose a provider explicitly: an exact match in `models`, or `<provider>/<model>` (the prefix is stripped before forwarding). A single provider with no `models` list accepts any model. Unknown models return an error; there is no automatic routing or fallback.
+
+```sh
+silphium gateway providers set deepseek \
+  --base-url https://api.deepseek.com/v1 --api-key sk-... --models deepseek-chat
+silphium gateway providers list
+silphium gateway reload   # apply to a running Gateway
+```
 
 Use `./bin/silphium chat --echo` to echo input back without calling the model, for debugging; it
 always runs in line mode.

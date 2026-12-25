@@ -23,12 +23,16 @@ func newTestGatewayConfig(t *testing.T) *Config {
 		},
 		Gateway: GatewayConfig{
 			Port:         29999,
-			Upstream:     "http://127.0.0.1:29998/v1",
 			Host:         "127.0.0.1",
 			Compress:     true,
 			CompressMin:  1500,
 			CompressKeep: 4,
 			LogFile:      filepath.Join(tmpDir, "gateway", "gateway.log"),
+			Providers: []ProviderConfig{{
+				Name:    "test",
+				BaseURL: "http://127.0.0.1:29998/v1",
+				APIType: "openai",
+			}},
 		},
 	}
 }
@@ -391,12 +395,16 @@ func TestGatewayConfig_CustomDBConfig(t *testing.T) {
 		},
 		Gateway: GatewayConfig{
 			Port:         20188,
-			Upstream:     "http://127.0.0.1:10178/v1",
 			Host:         "127.0.0.1",
 			Compress:     true,
 			CompressMin:  1500,
 			CompressKeep: 4,
 			LogFile:      filepath.Join(tmpDir, "gateway", "gateway.log"),
+			Providers: []ProviderConfig{{
+				Name:    "test",
+				BaseURL: "https://api.example.com/v1",
+				APIType: "openai",
+			}},
 		},
 	}
 

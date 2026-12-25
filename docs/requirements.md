@@ -43,17 +43,18 @@
 - `status` - 查看状态（PID、端口、压缩统计）
 - `restart` - 重启
 - `reload` - 重新加载配置
+- `providers` - 配置转发厂商（`list` / `set` / `remove`）
 
 **配置**：
 - 默认端口：20188
-- 默认上游：http://127.0.0.1:10178/v1
+- 上游：在 `~/.silphium/config.toml` 的 `[[gateway.providers]]` 中显式配置（无默认上游）
 - 数据目录：~/.silphium/gateway/
 - PID 文件：~/.silphium/gateway/gateway.pid
 - 日志文件：~/.silphium/gateway/gateway.log
 
 **环境变量**：
 - `SILPHIUM_GATEWAY_PORT` - 监听端口
-- `SILPHIUM_GATEWAY_UPSTREAM` - 上游 API 地址
+- `SILPHIUM_MODEL` / `gateway.default_model` - 模型名（未设置时 chat 报错；`setup` 写入各 agent 的模型默认使用虚拟模型 `silphium`，不受 `gateway.default_model` 影响，`SILPHIUM_MODEL` 则作为覆盖项）
 - `SILPHIUM_GATEWAY_COMPRESS` - 是否启用压缩
 - `SILPHIUM_GATEWAY_COMPRESS_MIN` - 最小压缩阈值（字符）
 - `SILPHIUM_GATEWAY_COMPRESS_KEEP` - 保护最近 N 个工具结果
@@ -97,7 +98,7 @@
 **规则**：
 - `silphium chat` 自动检测 Gateway 是否运行
 - 如果运行，自动连接 Gateway（端口 20188）
-- 否则直连上游（端口 10178）
+- 否则仍尝试本机 Gateway 地址（端口 20188）；显式设置 `SILPHIUM_BASE_URL` 时直连该地址
 
 ## 3. 技术需求
 

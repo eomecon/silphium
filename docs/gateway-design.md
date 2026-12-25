@@ -15,11 +15,11 @@ Silphium 提供两个服务的管理命令：
 └──────┬──────┘
        │
        ▼
-┌─────────────┐      ┌─────────────┐
-│  silphium   │─────▶│  upstream   │
-│  gateway    │      │  (xylem)    │
-│  :20188     │      │  :10178     │
-└─────────────┘      └─────────────┘
+┌─────────────┐      ┌──────────────────────┐
+│  silphium   │─────▶│ configured providers │
+│  gateway    │      │ (OpenAI / Anthropic) │
+│  :20188     │      └──────────────────────┘
+└─────────────┘
        ▲
        │
 ┌──────┴──────┐
@@ -75,12 +75,12 @@ silphium db schema --version
 
 **Gateway**:
 - **端口**: 20188
-- **上游**: http://127.0.0.1:10178/v1
+- **上游**: 在 `~/.silphium/config.toml` 的 `[[gateway.providers]]` 中显式配置（无默认上游）
+- **虚拟模型**: `silphium setup` 写入的所有 agent（Claude Code / Codex / opencode / Qoder CN / Hermes / dsh）统一使用 `silphium`（`SILPHIUM_MODEL` 可显式覆盖模型 id），Gateway 将其映射到 `gateway.default_model`（精确模型名或 `<provider>/<model>`；未设置时 `silphium` 不可用；不做自动路由）
 - **压缩**: 启用
 - **数据目录**: ~/.silphium/gateway/
   - PID 文件: ~/.silphium/gateway/gateway.pid
   - 日志文件: ~/.silphium/gateway/gateway.log
-  - 配置文件: ~/.silphium/gateway/config.toml
 
 **DB**:
 - **端口**: 20180
@@ -110,24 +110,24 @@ OPENAI_BASE_URL=http://127.0.0.1:20188/v1 your-client
 
 ### 配置文件
 
-`~/.silphium/gateway/config.toml`:
+`~/.silphium/config.toml`:
 
 ```toml
 [gateway]
 port = 20188
-upstream = "http://127.0.0.1:10178/v1"
 host = "127.0.0.1"
+default_model = "deepseek/deepseek-chat"  # 可选：虚拟模型 silphium 的目标模型
+compress = true
+compress_min = 1500
+compress_keep = 4
+log_file = "~/.silphium/gateway/gateway.log"
 
-[compress]
-enabled = true
-min_chars = 1500
-keep_recent = 4
-
-[log]
-level = "info"  # debug, info, warn, error
-file = "~/.silphium/gateway/gateway.log"
-max_size = "100MB"
-max_backups = 3
+[[gateway.providers]]
+name = "deepseek"
+base_url = "https://api.deepseek.com/v1"
+api_key = "sk-..."
+api_type = "openai"        # openai（默认）或 anthropic
+models = ["deepseek-chat"]
 ```
 
 ### 命令行参数（覆盖配置文件）
@@ -136,15 +136,17 @@ max_backups = 3
 # 自定义端口
 silphium gateway start --port 9000
 
-# 自定义上游
-silphium gateway start --upstream http://localhost:11434/v1
+# 配置转发厂商
+silphium gateway providers set deepseek \
+  --base-url https://api.deepseek.com/v1 --api-key sk-... --models deepseek-chat
 
-# 禁用压缩
-silphium gateway start --no-compress
-
-# 调试模式（前台运行，详细日志）
-silphium gateway start --debug
+# 查看 / 删除厂商
+silphium gateway providers list
+silphium gateway providers remove deepseek
+silphium gateway reload
 ```
+
+Gateway 启动后也可以在浏览器打开 `http://<gateway-host>:20188/ui` 管理厂商和默认模型；页面通过 `/api/providers` 与 `/api/default-model` 读写 `~/.silphium/config.toml`，保存后热生效。
 
 ## 架构
 
@@ -205,7 +207,7 @@ Gateway 接收请求
 POST /v1/chat/completions    # 聊天完成（压缩工具输出）
 POST /v1/completions         # 文本完成（透传）
 POST /v1/embeddings          # 嵌入（透传）
-GET  /v1/models              # 模型列表（透传）
+GET  /v1/models              # 可路由的虚拟模型 silphium、目标模型与已配置模型列表
 
 GET  /gateway/health         # 健康检查
 GET  /gateway/stats          # 压缩统计
@@ -959,8 +961,8 @@ func detectGateway() string {
         return "http://127.0.0.1:20188/v1"
     }
     
-    // 默认直连
-    return "http://127.0.0.1:10178/v1"
+    // 默认使用本机 Gateway 地址
+    return "http://127.0.0.1:20188/v1"
 }
 ```
 

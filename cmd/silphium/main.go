@@ -92,7 +92,7 @@ func usage() {
   silphium prune    释放长期没用过的会话（默认 dry-run）
   silphium update   换二进制并迁移 schema（一条命令完成升级）
   silphium db       管理 SurrealDB（start/stop/status/restart/reload/schema）
-  silphium gateway  管理 API 网关（start/stop/status/restart/reload/tokens，start/restart 可带 --host/--port）
+  silphium gateway  管理 API 网关（start/stop/status/restart/reload/providers/tokens，start/restart 可带 --host/--port）
   silphium setup    新机器一键初始化（配置 + surreal + DB + schema + 网关 + agent 配置）
   silphium login    通过 device_code 登录远程 Gateway 并自动保存下发的 token
   silphium version  打印版本
@@ -106,7 +106,7 @@ prune 参数:
   --no-export   不导出备份（默认写 var/archive/<session-id>.jsonl.gz）
 
 setup 参数:
-  --agent       只配置指定 agent：claude、codex、opencode、qodercn、hermes（可重复或逗号分隔，默认全部）
+  --agent       只配置指定 agent：claude、codex、opencode、qodercn、hermes、dsh（可重复或逗号分隔，默认全部）
   --no-agents   跳过修改 agent 配置
   --gateway-host  Gateway 监听地址写入配置；远程访问用 0.0.0.0（本机 agent 仍连 127.0.0.1）
   --gateway      Gateway 地址；多台电脑共享远程 Gateway 时指定（如 http://192.168.1.10:20188），
@@ -124,6 +124,8 @@ login 参数:
 
 gateway 参数:
   start/restart 支持 --host、--port 临时覆盖配置（持久生效请改 config.toml 或 setup --gateway-host）
+  providers list | providers set <name> --base-url <url> [--api-key <key>] [--api-type openai|anthropic] [--models m1,m2] | providers remove <name>
+                     配置转发厂商；provider/model 显式指定，未知模型不会自动兜底
   tokens list | tokens revoke <id>  查看/吊销 device_code 登录签发的 token
   远程共享（device_code 登录）：服务端 silphium setup --gateway-host 0.0.0.0 --gateway-auth device，
   其他机器 silphium setup --gateway http://<主机IP>:20188（自动拉起浏览器验证码流程并下发 token），
@@ -160,8 +162,8 @@ scrollback，Enter 发送，Ctrl+J 换行，Ctrl+C 中断当前一轮、连按�
 终端（管道、重定向、CI）就走行模式，一行一答，/exit 退出。--plain 强制行模式。
 
 模型参数（chat 默认走模型，读环境变量）:
-  SILPHIUM_BASE_URL  默认 http://127.0.0.1:10178/v1
-  SILPHIUM_MODEL     默认 xylem-auto-1.1
+  SILPHIUM_BASE_URL  默认 http://127.0.0.1:20188/v1（本机 Gateway）
+  SILPHIUM_MODEL     模型名；未设置时读 config.toml 的 gateway.default_model，未配置则报错
   SILPHIUM_API_KEY   可选，设置后加 Authorization: Bearer
   SILPHIUM_TIMEOUT   流式空闲超时（连接、等待响应、相邻数据块间隔），默认 120s
   SILPHIUM_EXTRACT_MODEL  抽取记忆与写摘要用的小模型，默认 deepseek-v4.1-flash

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -64,7 +65,6 @@ func (s *GatewayService) Start(ctx context.Context) error {
 		"gateway",
 		"run",
 		"--port", fmt.Sprintf("%d", s.config.Gateway.Port),
-		"--upstream", s.config.Gateway.Upstream,
 		"--host", s.config.Gateway.Host,
 	}
 
@@ -96,7 +96,15 @@ func (s *GatewayService) Start(ctx context.Context) error {
 
 	fmt.Printf("Gateway started (PID %d)\n", pid)
 	fmt.Printf("  Listen: %s\n", s.config.Gateway.ListenAddr())
-	fmt.Printf("  Upstream: %s\n", s.config.Gateway.Upstream)
+	providers := s.config.Gateway.ProviderNames()
+	if len(providers) > 0 {
+		fmt.Printf("  Providers: %s\n", strings.Join(providers, ", "))
+	} else {
+		fmt.Printf("  Providers: none configured (use `silphium gateway providers set`)\n")
+	}
+	if model := strings.TrimSpace(s.config.Gateway.DefaultModel); model != "" {
+		fmt.Printf("  Default model: %s\n", model)
+	}
 	fmt.Printf("  Log: %s\n", s.config.Gateway.LogFile)
 	if IsWildcardHost(s.config.Gateway.Host) {
 		fmt.Printf("  Remote access: on (listening on %s)\n", s.config.Gateway.ListenAddr())
@@ -194,8 +202,8 @@ func (s *GatewayService) Restart(ctx context.Context) error {
 }
 
 // Reload asks the running gateway to re-read the config file via SIGHUP. The
-// gateway applies upstream and compression changes live; host/port changes
-// require a restart.
+// gateway applies provider, default_model, and compression changes live;
+// host/port changes require a restart.
 func (s *GatewayService) Reload() error {
 	pid, err := s.pidFile.Read()
 	if err != nil {

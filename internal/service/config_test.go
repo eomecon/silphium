@@ -3,6 +3,7 @@ package service
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -30,8 +31,11 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.Gateway.Port != 20188 {
 		t.Errorf("Gateway.Port = %d, want 20188", cfg.Gateway.Port)
 	}
-	if cfg.Gateway.Upstream != "http://127.0.0.1:10178/v1" {
-		t.Errorf("Gateway.Upstream = %s, want http://127.0.0.1:10178/v1", cfg.Gateway.Upstream)
+	if cfg.Gateway.DefaultModel != "" {
+		t.Errorf("Gateway.DefaultModel = %q, want empty", cfg.Gateway.DefaultModel)
+	}
+	if len(cfg.Gateway.Providers) != 0 {
+		t.Errorf("Gateway.Providers = %v, want empty", cfg.Gateway.Providers)
 	}
 	if cfg.Gateway.Host != "127.0.0.1" {
 		t.Errorf("Gateway.Host = %s, want 127.0.0.1", cfg.Gateway.Host)
@@ -90,6 +94,63 @@ func TestGatewayTokensPath(t *testing.T) {
 	path := GatewayTokensPath()
 	if filepath.Base(path) != "tokens.json" || filepath.Base(filepath.Dir(path)) != "gateway" {
 		t.Errorf("GatewayTokensPath() = %q, want .../gateway/tokens.json", path)
+	}
+}
+
+func TestGatewayConfigValidateProviders(t *testing.T) {
+	valid := GatewayConfig{
+		Providers: []ProviderConfig{{
+			Name:    " alpha ",
+			BaseURL: "https://api.example.com/v1/",
+			APIType: "",
+			Models:  []string{" alpha "},
+		}},
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid config rejected: %v", err)
+	}
+
+	bad := []GatewayConfig{
+		{Providers: []ProviderConfig{{Name: "", BaseURL: "https://example.com"}}},
+		{Providers: []ProviderConfig{{Name: "a/b", BaseURL: "https://example.com"}}},
+		{Providers: []ProviderConfig{{Name: "a", BaseURL: "not-a-url"}}},
+		{Providers: []ProviderConfig{{Name: "a", BaseURL: "https://example.com", APIType: "bogus"}}},
+		{
+			Providers: []ProviderConfig{
+				{Name: "a", BaseURL: "https://a.example", Models: []string{"m"}},
+				{Name: "b", BaseURL: "https://b.example", Models: []string{"m"}},
+			},
+		},
+		{
+			Providers: []ProviderConfig{
+				{Name: "a", BaseURL: "https://a.example"},
+				{Name: "a", BaseURL: "https://b.example"},
+			},
+		},
+		{DefaultModel: GatewayVirtualModel},
+		{Providers: []ProviderConfig{{Name: "a", BaseURL: "https://a.example", Models: []string{GatewayVirtualModel}}}},
+	}
+	for i, cfg := range bad {
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("bad config %d accepted: %+v", i, cfg)
+		}
+	}
+}
+
+func TestProviderConfigNormalized(t *testing.T) {
+	got := ProviderConfig{
+		Name:    " alpha ",
+		BaseURL: "https://api.example.com/v1/",
+		APIKey:  " key ",
+		APIType: " ",
+		Models:  []string{" m1 ", "m1", ""},
+	}.Normalized()
+	if got.Name != "alpha" ||
+		got.BaseURL != "https://api.example.com/v1" ||
+		got.APIKey != "key" ||
+		got.APIType != "openai" ||
+		!reflect.DeepEqual(got.Models, []string{"m1"}) {
+		t.Errorf("Normalized() = %+v", got)
 	}
 }
 
@@ -168,7 +229,7 @@ func TestSaveAndLoadConfig(t *testing.T) {
 		},
 		Gateway: GatewayConfig{
 			Port:         9999,
-			Upstream:     "http://localhost:8080/v1",
+			DefaultModel: "test/model",
 			Host:         "0.0.0.0",
 			URL:          "http://192.168.1.10:20188",
 			Token:        "s3cret-token",
@@ -176,6 +237,15 @@ func TestSaveAndLoadConfig(t *testing.T) {
 			CompressMin:  2000,
 			CompressKeep: 10,
 			LogFile:      "/tmp/gateway.log",
+			Providers: []ProviderConfig{
+				{
+					Name:    "test",
+					BaseURL: "https://api.example.com/v1",
+					APIKey:  "key-1",
+					APIType: "openai",
+					Models:  []string{"test/model"},
+				},
+			},
 		},
 	}
 
@@ -216,8 +286,11 @@ func TestSaveAndLoadConfig(t *testing.T) {
 	if loaded.Gateway.Port != cfg.Gateway.Port {
 		t.Errorf("Gateway.Port = %d, want %d", loaded.Gateway.Port, cfg.Gateway.Port)
 	}
-	if loaded.Gateway.Upstream != cfg.Gateway.Upstream {
-		t.Errorf("Gateway.Upstream = %s, want %s", loaded.Gateway.Upstream, cfg.Gateway.Upstream)
+	if loaded.Gateway.DefaultModel != cfg.Gateway.DefaultModel {
+		t.Errorf("Gateway.DefaultModel = %q, want %q", loaded.Gateway.DefaultModel, cfg.Gateway.DefaultModel)
+	}
+	if !reflect.DeepEqual(loaded.Gateway.Providers, cfg.Gateway.Providers) {
+		t.Errorf("Gateway.Providers = %+v, want %+v", loaded.Gateway.Providers, cfg.Gateway.Providers)
 	}
 	if loaded.Gateway.Host != cfg.Gateway.Host {
 		t.Errorf("Gateway.Host = %s, want %s", loaded.Gateway.Host, cfg.Gateway.Host)

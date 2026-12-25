@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/eomecon/silphium/internal/llm"
@@ -12,8 +13,8 @@ import (
 
 // llmFromEnv builds the model config like llm.FromEnv, except that when
 // SILPHIUM_BASE_URL is not set it probes the local Gateway (20188 by default)
-// and connects to it if healthy. The gateway compresses tool output before
-// forwarding to the upstream, so chat benefits without extra configuration.
+// and connects to it if healthy. gateway.default_model supplies the model when
+// SILPHIUM_MODEL is unset; there is no automatic model selection.
 func llmFromEnv() (llm.Config, error) {
 	cfg, err := llm.FromEnv()
 	if err != nil {
@@ -27,14 +28,17 @@ func llmFromEnv() (llm.Config, error) {
 
 	gwCfg, err := service.LoadConfig(service.ConfigPath())
 	if err != nil {
-		return cfg, nil // config error is not fatal here; fall back to direct
+		return cfg, nil // config error is not fatal here; fall back to default
+	}
+	if cfg.Model == "" {
+		cfg.Model = strings.TrimSpace(gwCfg.Gateway.DefaultModel)
 	}
 
 	base := gwCfg.Gateway.BaseURL()
 	client := &http.Client{Timeout: 500 * time.Millisecond}
 	resp, err := client.Get(base + "/health")
 	if err != nil {
-		return cfg, nil // gateway not running: use upstream directly
+		return cfg, nil // gateway not running: use configured base URL directly
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

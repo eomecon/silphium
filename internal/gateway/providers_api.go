@@ -1,0 +1,454 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/eomecon/silphium/internal/service"
+)
+
+const (
+	maxProviderAPIBodyBytes  = 1 << 20
+	maxProviderModelsBytes   = 4 << 20
+	providerModelsTimeout    = 15 * time.Second
+	maxProviderErrorRunes    = 240
+	providerModelsAPIVersion = "2023-06-01"
+)
+
+type providerAPIView struct {
+	Name      string   `json:"name"`
+	BaseURL   string   `json:"base_url"`
+	APIType   string   `json:"api_type"`
+	Models    []string `json:"models"`
+	HasAPIKey bool     `json:"has_api_key"`
+}
+
+type providerAPIResponse struct {
+	DefaultModel string            `json:"default_model"`
+	Providers    []providerAPIView `json:"providers"`
+}
+
+type providerAPIRequest struct {
+	Name    string   `json:"name"`
+	BaseURL string   `json:"base_url"`
+	APIKey  *string  `json:"api_key"`
+	APIType string   `json:"api_type"`
+	Models  []string `json:"models"`
+}
+
+type defaultModelAPIRequest struct {
+	DefaultModel string `json:"default_model"`
+}
+
+type fetchProviderModelsAPIRequest struct {
+	Name    string  `json:"name"`
+	BaseURL string  `json:"base_url"`
+	APIType string  `json:"api_type"`
+	APIKey  *string `json:"api_key"`
+}
+
+type fetchProviderModelsAPIResponse struct {
+	Models []string `json:"models"`
+}
+
+func newProviderAPIResponse(gw service.GatewayConfig) providerAPIResponse {
+	views := make([]providerAPIView, 0, len(gw.Providers))
+	for _, raw := range gw.Providers {
+		p := raw.Normalized()
+		views = append(views, providerAPIView{
+			Name:      p.Name,
+			BaseURL:   p.BaseURL,
+			APIType:   p.APIType,
+			Models:    p.Models,
+			HasAPIKey: p.APIKey != "",
+		})
+	}
+	return providerAPIResponse{
+		DefaultModel: strings.TrimSpace(gw.DefaultModel),
+		Providers:    views,
+	}
+}
+
+func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	cfg, err := service.LoadConfig(s.configPath)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("load config: %v", err))
+		return
+	}
+	writeAPIJSON(w, http.StatusOK, newProviderAPIResponse(cfg.Gateway))
+}
+
+func (s *Server) handleCreateProvider(w http.ResponseWriter, r *http.Request) {
+	if !requireSameOrigin(w, r) {
+		return
+	}
+	var req providerAPIRequest
+	if !decodeAPIJSON(w, r, &req) {
+		return
+	}
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	cfg, err := service.LoadConfig(s.configPath)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("load config: %v", err))
+		return
+	}
+	p := service.ProviderConfig{
+		Name:    req.Name,
+		BaseURL: req.BaseURL,
+		APIType: req.APIType,
+		Models:  req.Models,
+	}
+	if req.APIKey != nil {
+		p.APIKey = *req.APIKey
+	}
+	p = p.Normalized()
+	if p.Name != "" && findProviderIndex(cfg.Gateway.Providers, p.Name) >= 0 {
+		writeAPIError(w, http.StatusConflict, fmt.Sprintf("provider %q already exists", p.Name))
+		return
+	}
+	cfg.Gateway.Providers = append(cfg.Gateway.Providers, p)
+	if err := cfg.Gateway.Validate(); err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := service.SaveConfig(s.configPath, cfg); err != nil {
+		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("save config: %v", err))
+		return
+	}
+	s.applyProviderRoutes(cfg.Gateway.Providers)
+	writeAPIJSON(w, http.StatusCreated, newProviderAPIResponse(cfg.Gateway))
+}
+
+func (s *Server) handleUpdateProvider(w http.ResponseWriter, r *http.Request) {
+	if !requireSameOrigin(w, r) {
+		return
+	}
+	var req providerAPIRequest
+	if !decodeAPIJSON(w, r, &req) {
+		return
+	}
+	name := strings.TrimSpace(r.PathValue("name"))
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	cfg, err := service.LoadConfig(s.configPath)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("load config: %v", err))
+		return
+	}
+	idx := findProviderIndex(cfg.Gateway.Providers, name)
+	if idx < 0 {
+		writeAPIError(w, http.StatusNotFound, fmt.Sprintf("provider %q not found", name))
+		return
+	}
+	existing := cfg.Gateway.Providers[idx].Normalized()
+	p := service.ProviderConfig{
+		Name:    req.Name,
+		BaseURL: req.BaseURL,
+		APIType: req.APIType,
+		Models:  req.Models,
+		APIKey:  existing.APIKey,
+	}
+	if req.APIKey != nil {
+		p.APIKey = *req.APIKey
+	}
+	p = p.Normalized()
+	if p.Name != existing.Name {
+		if findProviderIndex(cfg.Gateway.Providers, p.Name) >= 0 {
+			writeAPIError(w, http.StatusConflict, fmt.Sprintf("provider %q already exists", p.Name))
+			return
+		}
+	}
+	cfg.Gateway.Providers[idx] = p
+	if err := cfg.Gateway.Validate(); err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := service.SaveConfig(s.configPath, cfg); err != nil {
+		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("save config: %v", err))
+		return
+	}
+	s.applyProviderRoutes(cfg.Gateway.Providers)
+	writeAPIJSON(w, http.StatusOK, newProviderAPIResponse(cfg.Gateway))
+}
+
+func (s *Server) handleDeleteProvider(w http.ResponseWriter, r *http.Request) {
+	if !requireSameOrigin(w, r) {
+		return
+	}
+	name := strings.TrimSpace(r.PathValue("name"))
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	cfg, err := service.LoadConfig(s.configPath)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("load config: %v", err))
+		return
+	}
+	idx := findProviderIndex(cfg.Gateway.Providers, name)
+	if idx < 0 {
+		writeAPIError(w, http.StatusNotFound, fmt.Sprintf("provider %q not found", name))
+		return
+	}
+	if len(cfg.Gateway.Providers) == 1 {
+		writeAPIError(w, http.StatusConflict, "cannot remove the last provider; add another provider first")
+		return
+	}
+	cfg.Gateway.Providers = append(cfg.Gateway.Providers[:idx], cfg.Gateway.Providers[idx+1:]...)
+	if err := cfg.Gateway.Validate(); err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := service.SaveConfig(s.configPath, cfg); err != nil {
+		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("save config: %v", err))
+		return
+	}
+	s.applyProviderRoutes(cfg.Gateway.Providers)
+	writeAPIJSON(w, http.StatusOK, newProviderAPIResponse(cfg.Gateway))
+}
+
+func (s *Server) handleDefaultModel(w http.ResponseWriter, r *http.Request) {
+	if !requireSameOrigin(w, r) {
+		return
+	}
+	var req defaultModelAPIRequest
+	if !decodeAPIJSON(w, r, &req) {
+		return
+	}
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	cfg, err := service.LoadConfig(s.configPath)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("load config: %v", err))
+		return
+	}
+	cfg.Gateway.DefaultModel = strings.TrimSpace(req.DefaultModel)
+	if err := cfg.Gateway.Validate(); err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := service.SaveConfig(s.configPath, cfg); err != nil {
+		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("save config: %v", err))
+		return
+	}
+	s.applyDefaultModel(cfg.Gateway.DefaultModel)
+	writeAPIJSON(w, http.StatusOK, newProviderAPIResponse(cfg.Gateway))
+}
+
+func (s *Server) handleFetchProviderModels(w http.ResponseWriter, r *http.Request) {
+	if !requireSameOrigin(w, r) {
+		return
+	}
+	var req fetchProviderModelsAPIRequest
+	if !decodeAPIJSON(w, r, &req) {
+		return
+	}
+	baseURL := strings.TrimSpace(req.BaseURL)
+	u, err := url.Parse(baseURL)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		writeAPIError(w, http.StatusBadRequest, "base_url must be a valid http or https URL")
+		return
+	}
+	apiType := strings.ToLower(strings.TrimSpace(req.APIType))
+	if apiType == "" {
+		apiType = "openai"
+	}
+	if apiType != "openai" && apiType != "anthropic" {
+		writeAPIError(w, http.StatusBadRequest, `api_type must be "openai" or "anthropic"`)
+		return
+	}
+	apiKey := ""
+	if req.APIKey != nil {
+		apiKey = strings.TrimSpace(*req.APIKey)
+	}
+	name := strings.TrimSpace(req.Name)
+	if apiKey == "" && name != "" {
+		s.configMu.Lock()
+		cfg, loadErr := service.LoadConfig(s.configPath)
+		s.configMu.Unlock()
+		if loadErr != nil {
+			writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("load config: %v", loadErr))
+			return
+		}
+		if idx := findProviderIndex(cfg.Gateway.Providers, name); idx >= 0 {
+			apiKey = cfg.Gateway.Providers[idx].Normalized().APIKey
+		}
+	}
+	models, err := s.fetchProviderModels(r.Context(), baseURL, apiType, apiKey)
+	if err != nil {
+		writeAPIError(w, http.StatusBadGateway, fmt.Sprintf("fetch models: %v", err))
+		return
+	}
+	writeAPIJSON(w, http.StatusOK, fetchProviderModelsAPIResponse{Models: models})
+}
+
+func (s *Server) fetchProviderModels(ctx context.Context, baseURL, apiType, apiKey string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, providerModelsTimeout)
+	defer cancel()
+
+	target := upstreamTarget(baseURL, "/v1/models")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build request: %v", redactProviderSecret(err.Error(), apiKey))
+	}
+	req.Header.Set("Accept", "application/json")
+	applyProviderAuth(req.Header, proxyTarget{upstream: baseURL, apiKey: apiKey, apiType: apiType})
+	if apiType == "anthropic" {
+		req.Header.Set("anthropic-version", providerModelsAPIVersion)
+	}
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("request upstream: %v", redactProviderSecret(err.Error(), apiKey))
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxProviderModelsBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read upstream response: %v", redactProviderSecret(err.Error(), apiKey))
+	}
+	if len(body) > maxProviderModelsBytes {
+		return nil, fmt.Errorf("upstream response exceeds %d bytes", maxProviderModelsBytes)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		detail := summarizeProviderError(body)
+		if detail != "" {
+			return nil, fmt.Errorf("upstream returned HTTP %d: %s", resp.StatusCode, redactProviderSecret(detail, apiKey))
+		}
+		return nil, fmt.Errorf("upstream returned HTTP %d", resp.StatusCode)
+	}
+
+	var payload struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, fmt.Errorf("decode upstream response: %v", redactProviderSecret(err.Error(), apiKey))
+	}
+	models := make([]string, 0, len(payload.Data))
+	seen := make(map[string]bool, len(payload.Data))
+	for _, item := range payload.Data {
+		id := strings.TrimSpace(item.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		models = append(models, id)
+	}
+	return models, nil
+}
+
+func summarizeProviderError(body []byte) string {
+	text := strings.TrimSpace(string(body))
+	if text == "" {
+		return ""
+	}
+	var payload map[string]json.RawMessage
+	if json.Unmarshal(body, &payload) == nil {
+		if raw, ok := payload["error"]; ok {
+			var nested struct {
+				Message string `json:"message"`
+			}
+			var msg string
+			switch {
+			case json.Unmarshal(raw, &nested) == nil && strings.TrimSpace(nested.Message) != "":
+				text = nested.Message
+			case json.Unmarshal(raw, &msg) == nil && strings.TrimSpace(msg) != "":
+				text = msg
+			}
+		} else if raw, ok := payload["message"]; ok {
+			var msg string
+			if json.Unmarshal(raw, &msg) == nil && strings.TrimSpace(msg) != "" {
+				text = msg
+			}
+		}
+	}
+	text = strings.Join(strings.Fields(text), " ")
+	if runes := []rune(text); len(runes) > maxProviderErrorRunes {
+		text = string(runes[:maxProviderErrorRunes]) + "…"
+	}
+	return text
+}
+
+func redactProviderSecret(text, secret string) string {
+	if secret == "" {
+		return text
+	}
+	return strings.ReplaceAll(text, secret, "[redacted]")
+}
+
+func (s *Server) applyProviderRoutes(providers []service.ProviderConfig) {
+	next := *s.rt.Load()
+	next.providers = buildProviderRoutes(providers)
+	s.rt.Store(&next)
+}
+
+func (s *Server) applyDefaultModel(model string) {
+	next := *s.rt.Load()
+	next.defaultModel = strings.TrimSpace(model)
+	s.rt.Store(&next)
+}
+
+func findProviderIndex(providers []service.ProviderConfig, name string) int {
+	for i, raw := range providers {
+		if raw.Normalized().Name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+func requireSameOrigin(w http.ResponseWriter, r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" || !strings.EqualFold(u.Host, r.Host) {
+		writeAPIError(w, http.StatusForbidden, "cross-origin request rejected")
+		return false
+	}
+	return true
+}
+
+func decodeAPIJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mt != "application/json" {
+		writeAPIError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxProviderAPIBodyBytes)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		writeAPIError(w, http.StatusBadRequest, "body must contain a single JSON object")
+		return false
+	}
+	return true
+}
+
+func writeAPIJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		fmt.Printf("encode api response: %v\n", err)
+	}
+}
+
+func writeAPIError(w http.ResponseWriter, status int, msg string) {
+	writeAPIJSON(w, status, map[string]string{"error": msg})
+}

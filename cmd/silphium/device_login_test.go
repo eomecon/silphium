@@ -288,7 +288,7 @@ func TestRunLoginSavesTokenAndConfiguresAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	claudeSettings := filepath.Join(claudeDir, "settings.json")
-	if err := os.WriteFile(claudeSettings, []byte(`{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:10178"}}`), 0600); err != nil {
+	if err := os.WriteFile(claudeSettings, []byte(`{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:18080"}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 

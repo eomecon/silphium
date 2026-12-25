@@ -3,12 +3,18 @@ package service
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/BurntSushi/toml"
 )
+
+// GatewayVirtualModel is the stable model id clients send to the gateway.
+// Requests for it are routed to gateway.default_model, so the upstream target
+// can change without reconfiguring clients.
+const GatewayVirtualModel = "silphium"
 
 // Config represents the service configuration.
 type Config struct {
@@ -30,11 +36,45 @@ type DBConfig struct {
 	LogFile string `toml:"log_file"`
 }
 
+// ProviderConfig is one explicit model backend. Requests reach it by an exact
+// match in Models or by the "<name>/<model>" prefix. There is no automatic
+// provider or model selection.
+type ProviderConfig struct {
+	Name    string   `toml:"name"`
+	BaseURL string   `toml:"base_url"`
+	APIKey  string   `toml:"api_key"`
+	APIType string   `toml:"api_type"`
+	Models  []string `toml:"models"`
+}
+
+// Normalized returns a trimmed copy with defaults applied and empty entries
+// dropped.
+func (p ProviderConfig) Normalized() ProviderConfig {
+	p.Name = strings.TrimSpace(p.Name)
+	p.BaseURL = strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
+	p.APIKey = strings.TrimSpace(p.APIKey)
+	p.APIType = strings.ToLower(strings.TrimSpace(p.APIType))
+	if p.APIType == "" {
+		p.APIType = "openai"
+	}
+	models := make([]string, 0, len(p.Models))
+	seen := make(map[string]bool, len(p.Models))
+	for _, raw := range p.Models {
+		m := strings.TrimSpace(raw)
+		if m == "" || seen[m] {
+			continue
+		}
+		seen[m] = true
+		models = append(models, m)
+	}
+	p.Models = models
+	return p
+}
+
 // GatewayConfig represents gateway configuration.
 type GatewayConfig struct {
-	Port     int    `toml:"port"`
-	Upstream string `toml:"upstream"`
-	Host     string `toml:"host"`
+	Port int    `toml:"port"`
+	Host string `toml:"host"`
 	// URL is an optional externally reachable gateway address, used on machines
 	// that share another machine's gateway instead of running their own. When
 	// empty, clients use the local listen address (Host:Port).
@@ -55,7 +95,64 @@ type GatewayConfig struct {
 	Compress     bool   `toml:"compress"`
 	CompressMin  int    `toml:"compress_min"`
 	CompressKeep int    `toml:"compress_keep"`
+	// DefaultModel is the target model that requests for GatewayVirtualModel
+	// are routed to. It is also used as the default model when no virtual alias
+	// is involved. Empty means the client must choose a model explicitly.
+	DefaultModel string `toml:"default_model"`
 	LogFile      string `toml:"log_file"`
+	// Providers must stay last so the TOML encoder writes the array of tables
+	// after all scalar gateway fields.
+	Providers []ProviderConfig `toml:"providers"`
+}
+
+// Validate checks that providers are unambiguous and reachable by URL.
+func (g GatewayConfig) Validate() error {
+	if strings.TrimSpace(g.DefaultModel) == GatewayVirtualModel {
+		return fmt.Errorf("gateway.default_model must not be the virtual model %q", GatewayVirtualModel)
+	}
+	names := map[string]bool{}
+	modelOwners := map[string]string{}
+	for i, raw := range g.Providers {
+		p := raw.Normalized()
+		if p.Name == "" {
+			return fmt.Errorf("gateway.providers[%d]: name is required", i)
+		}
+		if strings.ContainsAny(p.Name, "/ \t\r\n") {
+			return fmt.Errorf("gateway.providers[%d]: name %q must not contain whitespace or '/'", i, p.Name)
+		}
+		if names[p.Name] {
+			return fmt.Errorf("gateway.providers[%d]: duplicate provider name %q", i, p.Name)
+		}
+		names[p.Name] = true
+		u, err := url.Parse(p.BaseURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("gateway.providers[%d] (%s): base_url must be an http(s) URL", i, p.Name)
+		}
+		if p.APIType != "openai" && p.APIType != "anthropic" {
+			return fmt.Errorf("gateway.providers[%d] (%s): api_type must be openai or anthropic", i, p.Name)
+		}
+		for _, model := range p.Models {
+			if model == GatewayVirtualModel {
+				return fmt.Errorf("gateway.providers[%d] (%s): model %q is reserved for the gateway virtual model", i, p.Name, model)
+			}
+			if owner, ok := modelOwners[model]; ok && owner != p.Name {
+				return fmt.Errorf("gateway.providers[%d] (%s): model %q is also configured on provider %q", i, p.Name, model, owner)
+			}
+			modelOwners[model] = p.Name
+		}
+	}
+	return nil
+}
+
+// ProviderNames returns configured provider names in declaration order.
+func (g GatewayConfig) ProviderNames() []string {
+	names := make([]string, 0, len(g.Providers))
+	for _, p := range g.Providers {
+		if name := p.Normalized().Name; name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // AuthRequired reports whether remote requests must present a valid gateway
@@ -141,7 +238,6 @@ func DefaultConfig() *Config {
 		},
 		Gateway: GatewayConfig{
 			Port:         20188,
-			Upstream:     "http://127.0.0.1:10178/v1",
 			Host:         "127.0.0.1",
 			Compress:     true,
 			CompressMin:  1500,
@@ -166,6 +262,9 @@ func LoadConfig(path string) (*Config, error) {
 
 	if _, err := toml.DecodeFile(path, cfg); err != nil {
 		return nil, fmt.Errorf("decode config: %w", err)
+	}
+	if err := cfg.Gateway.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid config: %w", err)
 	}
 
 	return cfg, nil

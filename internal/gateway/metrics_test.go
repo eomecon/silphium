@@ -110,7 +110,18 @@ func TestUIEndpoint(t *testing.T) {
 		t.Fatalf("status = %d, want 200", w.Code)
 	}
 	body := w.Body.String()
-	for _, want := range []string{"<title>Silphium Gateway</title>", "/stats", "Recent requests"} {
+	for _, want := range []string{
+		"<title>Silphium Gateway</title>",
+		"/stats",
+		"按端点统计",
+		"最近请求",
+		"/api/providers",
+		"/api/providers/models",
+		"/api/default-model",
+		"添加厂商",
+		"获取模型",
+		"model-picker-menu",
+	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("UI missing %q", want)
 		}

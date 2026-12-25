@@ -52,7 +52,7 @@ make build     # 产出 bin/silphium，版本打印为 dev
 silphium setup
 ```
 
-它会写 `~/.silphium/config.toml`（默认值）、缺少时安装 SurrealDB、启动 DB、应用 schema、启动 Gateway，并把 Claude Code / Codex / opencode / Qoder CN / Hermes 的配置文件指向 Gateway。幂等，可重复执行。`--agent claude`、`--agent codex`、`--agent opencode`、`--agent qodercn` 或 `--agent hermes`（可重复、也支持逗号分隔）只改指定 agent 的配置；`--no-agents` 跳过修改 agent 配置。
+它会写 `~/.silphium/config.toml`（默认值）、缺少时安装 SurrealDB、启动 DB、应用 schema、启动 Gateway，并把 Claude Code / Codex / opencode / Qoder CN / Hermes / dsh 的配置文件指向 Gateway。所有配置的 agent 默认使用 Gateway 虚拟模型 `silphium`，由 Gateway 映射到 `gateway.default_model`，切换上游模型无需重新配置 agent；可用 `SILPHIUM_MODEL` 覆盖模型 id。幂等，可重复执行。`--agent claude`、`--agent codex`、`--agent opencode`、`--agent qodercn`、`--agent hermes` 或 `--agent dsh`（可重复、也支持逗号分隔）只改指定 agent 的配置；`--no-agents` 跳过修改 agent 配置。
 
 多台电脑共享一台机器的 Gateway 时：
 
@@ -80,7 +80,7 @@ silphium setup --gateway http://127.0.0.1:20188
 
 `--gateway-auth device` 会写入 `gateway.auth`：远程请求必须携带有效 token，客户端通过 RFC 8628 设备授权流程（`POST /auth/device/code`、`POST /auth/device/token` 与浏览器验证页 `/auth/device`）登录。验证码 5 分钟有效、一次性使用，验证页对错误尝试有限流；批准后网关签发 `sph_...` 形式的 token，服务端只把 SHA-256 哈希保存在 `~/.silphium/gateway/tokens.json`（`0600`），客户端把明文 token 写入本机 `gateway.token` 并同步到各 agent 配置。`silphium gateway tokens list` 查看已签发 token，`silphium gateway tokens revoke <id>` 吊销（运行中的 Gateway 会立即生效）。`silphium setup --gateway <远程地址>` 会自动探测远程 `/auth/status`：需要鉴权且本地没有有效 token 时自动走 device_code 登录，已有有效 token 则跳过；`silphium login --gateway <远程地址>` 可随时重新登录。
 
-`--gateway-token` 会写入 `gateway.token`（服务端与客户端填同一个静态值，至少 8 个字符，显式传空字符串可清除）。配置 `gateway.token` 或 `gateway.auth = "device"` 后，远程请求除 `/health` 与 `/auth/*` 登录端点外（含 `/stats`、`/ui`）都需要在 `X-Silphium-Token`、`Authorization: Bearer` 或 `x-api-key` 中携带有效 token（静态 token 或 device 签发 token）；本机回环请求始终免 token（单用户机器）；Gateway 校验后会将该凭据头从转发给上游的请求中移除。`silphium setup` 会把 token 一并写进 Claude Code（`ANTHROPIC_AUTH_TOKEN`）、Codex（`experimental_bearer_token`）、opencode/Qoder CN（`apiKey`）、Hermes（`key_env`/`api_key` 与 `~/.hermes/.env`）配置和 `silphium chat`。未配置 token 且未启用 `gateway.auth = "device"` 时 Gateway 不鉴权（兼容旧用法，内网可信场景可直接共享），监听非回环地址启动时会打印警告，建议共享时启用 device 登录或设置 token。`~/.silphium/config.toml` 以 `0600` 权限写入。
+`--gateway-token` 会写入 `gateway.token`（服务端与客户端填同一个静态值，至少 8 个字符，显式传空字符串可清除）。配置 `gateway.token` 或 `gateway.auth = "device"` 后，远程请求除 `/health` 与 `/auth/*` 登录端点外（含 `/stats`、`/ui`）都需要在 `X-Silphium-Token`、`Authorization: Bearer` 或 `x-api-key` 中携带有效 token（静态 token 或 device 签发 token）；本机回环请求始终免 token（单用户机器）；Gateway 校验后会将该凭据头从转发给上游的请求中移除。`silphium setup` 会把 token 一并写进 Claude Code（`ANTHROPIC_AUTH_TOKEN`）、Codex（`experimental_bearer_token`）、opencode/Qoder CN（`apiKey`）、Hermes（`key_env`/`api_key` 与 `~/.hermes/.env`）、dsh（`apiKeyEnv` 与 `~/.dsh/.credentials.yaml`）配置和 `silphium chat`。未配置 token 且未启用 `gateway.auth = "device"` 时 Gateway 不鉴权（兼容旧用法，内网可信场景可直接共享），监听非回环地址启动时会打印警告，建议共享时启用 device 登录或设置 token。`~/.silphium/config.toml` 以 `0600` 权限写入。
 
 ## 依赖
 
@@ -122,8 +122,8 @@ make build
 `chat` 默认走模型（OpenAI 兼容接口）：
 
 ```sh
-SILPHIUM_BASE_URL=http://127.0.0.1:10178/v1   # 默认值
-SILPHIUM_MODEL=xylem-auto-1.1                 # 默认值，推荐用 xylem 管理多模型
+SILPHIUM_BASE_URL=http://127.0.0.1:20188/v1   # 默认值（本机 Silphium Gateway）
+SILPHIUM_MODEL=provider/model                 # 未设置 gateway.default_model 时需要显式指定
 SILPHIUM_API_KEY=                             # 可选，有就发 Bearer
 SILPHIUM_TIMEOUT=120s
 SILPHIUM_MAX_TURNS=20                         # 按轮数截断的上限（压缩兜底时用）
@@ -133,7 +133,30 @@ SILPHIUM_EXEC_ROOT=/path/to/project          # exec_task 能操作的目录范�
 SILPHIUM_PRUNE_AFTER=168h                     # 多久没动过的会话在启动时回收，0 关闭
 ```
 
-模型管理推荐用 [xylem](https://eomecon.com/zh/projects/xylem/)（本机多客户端统一接入层）。
+在 `~/.silphium/config.toml` 中配置转发厂商（也可以用 `silphium gateway providers set`）：
+
+```toml
+[gateway]
+  default_model = "deepseek/deepseek-chat"
+
+[[gateway.providers]]
+  name = "deepseek"
+  base_url = "https://api.deepseek.com/v1"
+  api_key = "sk-..."
+  api_type = "openai"        # openai（默认）或 anthropic
+  models = ["deepseek-chat"]
+```
+
+请求必须显式选厂商：`models` 精确匹配，或 `<provider>/<model>`（转发前会去掉厂商前缀）；只有一个厂商且未配置 `models` 时接受任意模型。未知模型直接报错，不做自动路由或兜底。
+
+也可以在浏览器打开 Gateway 仪表盘 `http://127.0.0.1:20188/ui`（远程 Gateway 用对应地址）添加、编辑、删除厂商并设置默认模型。API Key 只写不读，页面仅显示是否已设置；保存后立即热生效，无需 `gateway reload`。
+
+```sh
+silphium gateway providers set deepseek \
+  --base-url https://api.deepseek.com/v1 --api-key sk-... --models deepseek-chat
+silphium gateway providers list
+silphium gateway reload   # 让运行中的 Gateway 生效
+```
 
 不接模型、只排查输入输出时用 `./bin/silphium chat --echo`，它把输入原样回显（走行模式）。
 
@@ -163,10 +186,10 @@ silphium gateway restart --host 0.0.0.0 --port 20188
 
 **Gateway** 在 20188 端口提供 OpenAI 兼容的 API 代理与工具输出压缩：
 - 代理 `/v1/messages`（Anthropic）、`/v1/responses`（OpenAI Responses）、`/v1/chat/completions`
-- 转发前压缩工具输出（JSON / 代码 / 日志 / 散文）
+- 转发到配置的厂商前压缩工具输出（JSON / 代码 / 日志 / 散文）
 - 工具调用多的会话可减少 50-70% token 消耗
 - 自动启动 DB 依赖（如果未运行）
-- 观测：`GET /stats`（JSON 指标）和 `GET /ui`（仪表盘页面，`/` 也可访问）
+- 观测：`GET /stats`（JSON 指标）和 `GET /ui`（仪表盘页面，包含厂商配置与运行观测，`/` 也可访问）
 
 配置文件：`~/.silphium/config.toml`（首次运行自动创建默认值）
 
@@ -182,7 +205,7 @@ silphium gateway restart --host 0.0.0.0 --port 20188
 
 [gateway]
   port = 20188
-  upstream = "http://127.0.0.1:10178/v1"
+  default_model = "deepseek/deepseek-chat"  # 可选：SILPHIUM_MODEL 未设置时使用
   host = "127.0.0.1"        # 远程访问改为 "0.0.0.0"
   url = ""                  # 可选：共享的远程 Gateway 地址，如 "http://192.168.1.10:20188"
   token = ""                # 可选：静态共享访问 token（客户端会自动写入 device_code 下发的 token）
@@ -191,6 +214,13 @@ silphium gateway restart --host 0.0.0.0 --port 20188
   compress_min = 1500
   compress_keep = 4
   log_file = "~/.silphium/gateway/gateway.log"
+
+[[gateway.providers]]
+  name = "deepseek"
+  base_url = "https://api.deepseek.com/v1"
+  api_key = "sk-..."
+  api_type = "openai"        # openai（默认）或 anthropic
+  models = ["deepseek-chat"]
 ```
 
 `gateway.host` 设为 `0.0.0.0` 时 Gateway 接受其他机器的连接；本机健康检查、`silphium chat` 与 `silphium setup` 写进 agent 配置的地址会自动改用 `127.0.0.1`。`gateway.url` 非空时，`silphium setup` 与 `silphium chat` 都优先使用该共享地址。
