@@ -387,6 +387,7 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
           <option value="auto">自动识别（按 Base URL）</option>
           <option value="bailian">阿里云百炼</option>
           <option value="deepseek">DeepSeek</option>
+          <option value="volcengine">火山引擎</option>
           <option value="moonshot">Moonshot / Kimi</option>
           <option value="zhipu">智谱 GLM</option>
           <option value="openai">OpenAI</option>
@@ -439,6 +440,7 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
     {value: "auto", label: "自动识别"},
     {value: "bailian", label: "阿里云百炼"},
     {value: "deepseek", label: "DeepSeek"},
+    {value: "volcengine", label: "火山引擎"},
     {value: "moonshot", label: "Moonshot / Kimi"},
     {value: "zhipu", label: "智谱 GLM"},
     {value: "openai", label: "OpenAI"},

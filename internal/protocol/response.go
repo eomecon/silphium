@@ -17,6 +17,9 @@ type openAIUsageJSON struct {
 	PromptTokensDetails   *struct {
 		CachedTokens int `json:"cached_tokens"`
 	} `json:"prompt_tokens_details"`
+	CompletionTokensDetails *struct {
+		ReasoningTokens int `json:"reasoning_tokens"`
+	} `json:"completion_tokens_details"`
 }
 
 func (u *openAIUsageJSON) canonical() Usage {
@@ -30,7 +33,11 @@ func (u *openAIUsageJSON) canonical() Usage {
 	if cached == 0 {
 		cached = u.PromptCacheHitTokens
 	}
-	return usageFromOpenAI(u.PromptTokens, u.CompletionTokens, u.TotalTokens, cached)
+	usage := usageFromOpenAI(u.PromptTokens, u.CompletionTokens, u.TotalTokens, cached)
+	if u.CompletionTokensDetails != nil {
+		usage.ReasoningTokens = u.CompletionTokensDetails.ReasoningTokens
+	}
+	return usage
 }
 
 type anthropicUsageJSON struct {
@@ -68,6 +75,7 @@ func decodeOpenAIResponse(body []byte) (*Response, error) {
 				Content          json.RawMessage `json:"content"`
 				ReasoningContent string          `json:"reasoning_content"`
 				Reasoning        string          `json:"reasoning"`
+				EncryptedContent string          `json:"encrypted_content"`
 				ToolCalls        []struct {
 					ID       string `json:"id"`
 					Type     string `json:"type"`
@@ -98,6 +106,7 @@ func decodeOpenAIResponse(body []byte) (*Response, error) {
 	if resp.Reasoning == "" {
 		resp.Reasoning = choice.Message.Reasoning
 	}
+	resp.ReasoningSignature = choice.Message.EncryptedContent
 	for _, tc := range choice.Message.ToolCalls {
 		resp.ToolCalls = append(resp.ToolCalls, ToolCall{
 			ID:        tc.ID,
@@ -193,6 +202,9 @@ func encodeOpenAIResponse(resp *Response, model string) map[string]any {
 	if resp.Reasoning != "" {
 		message["reasoning_content"] = resp.Reasoning
 	}
+	if resp.ReasoningSignature != "" {
+		message["encrypted_content"] = resp.ReasoningSignature
+	}
 	if len(resp.ToolCalls) > 0 {
 		calls := make([]any, 0, len(resp.ToolCalls))
 		for _, tc := range resp.ToolCalls {
@@ -231,7 +243,7 @@ func encodeAnthropicResponse(resp *Response, model string) map[string]any {
 		id = "msg_" + randomHex(24)
 	}
 	content := make([]any, 0, 2+len(resp.ToolCalls))
-	if resp.Reasoning != "" {
+	if resp.Reasoning != "" || resp.ReasoningSignature != "" {
 		content = append(content, map[string]any{
 			"type":      "thinking",
 			"thinking":  resp.Reasoning,
@@ -268,8 +280,8 @@ func encodeAnthropicResponse(resp *Response, model string) map[string]any {
 func encodeResponsesResponse(resp *Response, model string) map[string]any {
 	id := responsesID(resp.ID)
 	output := make([]any, 0, 2+len(resp.ToolCalls))
-	if resp.Reasoning != "" {
-		output = append(output, responsesReasoningItem("rs_"+randomHex(24), resp.Reasoning, "completed"))
+	if resp.Reasoning != "" || resp.ReasoningSignature != "" {
+		output = append(output, responsesReasoningItem("rs_"+randomHex(24), resp.Reasoning, resp.ReasoningSignature, "completed"))
 	}
 	if resp.Content != "" {
 		output = append(output, responsesMessageItem("msg_"+randomHex(24), resp.Content, "completed"))
@@ -344,16 +356,24 @@ func responsesFunctionItem(id, callID, name, arguments, status string) map[strin
 	}
 }
 
-func responsesReasoningItem(id, text, status string) map[string]any {
-	return map[string]any{
+func responsesReasoningItem(id, text, signature, status string) map[string]any {
+	summary := []any{}
+	if text != "" {
+		summary = []any{map[string]any{"type": "summary_text", "text": text}}
+	}
+	item := map[string]any{
 		"id":     id,
 		"type":   "reasoning",
 		"status": status,
 		"content": []any{
 			map[string]any{"type": "reasoning_text", "text": text},
 		},
-		"summary": []any{},
+		"summary": summary,
 	}
+	if signature != "" {
+		item["encrypted_content"] = signature
+	}
+	return item
 }
 
 func anthropicResponseInput(arguments string) any {

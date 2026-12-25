@@ -173,6 +173,9 @@ func encodeOpenAIRequest(req *Request) map[string]any {
 			if m.Reasoning != "" {
 				item["reasoning_content"] = m.Reasoning
 			}
+			if m.ReasoningSignature != "" {
+				item["encrypted_content"] = m.ReasoningSignature
+			}
 			if len(m.ToolCalls) > 0 {
 				calls := make([]any, 0, len(m.ToolCalls))
 				for _, tc := range m.ToolCalls {
@@ -500,7 +503,7 @@ func encodeAnthropicRequest(req *Request) map[string]any {
 			}
 		case "assistant":
 			var blocks []any
-			if m.Reasoning != "" {
+			if m.Reasoning != "" || m.ReasoningSignature != "" {
 				block := map[string]any{
 					"type":     "thinking",
 					"thinking": m.Reasoning,
@@ -657,17 +660,24 @@ func decodeResponsesRequest(raw map[string]any) (*Request, error) {
 		}
 	case []any:
 		pendingReasoning := ""
+		pendingSignature := ""
 		newAssistant := false
 		attachReasoning := func(msg *Message) {
-			if pendingReasoning == "" {
+			if pendingReasoning == "" && pendingSignature == "" {
 				return
 			}
-			if msg.Reasoning == "" {
-				msg.Reasoning = pendingReasoning
-			} else {
-				msg.Reasoning = pendingReasoning + msg.Reasoning
+			if pendingReasoning != "" {
+				if msg.Reasoning == "" {
+					msg.Reasoning = pendingReasoning
+				} else {
+					msg.Reasoning = pendingReasoning + msg.Reasoning
+				}
+			}
+			if msg.ReasoningSignature == "" {
+				msg.ReasoningSignature = pendingSignature
 			}
 			pendingReasoning = ""
+			pendingSignature = ""
 		}
 		for _, item := range input {
 			m, ok := item.(map[string]any)
@@ -711,7 +721,12 @@ func decodeResponsesRequest(raw map[string]any) (*Request, error) {
 					text = textFromContent(m["summary"])
 				}
 				pendingReasoning += text
-				if text != "" && len(req.Messages) > 0 && req.Messages[len(req.Messages)-1].Role == "assistant" {
+				if sig := valueToText(m["encrypted_content"]); sig != "" {
+					pendingSignature = sig
+				} else if sig := valueToText(m["signature"]); sig != "" {
+					pendingSignature = sig
+				}
+				if (text != "" || pendingSignature != "") && len(req.Messages) > 0 && req.Messages[len(req.Messages)-1].Role == "assistant" {
 					newAssistant = true
 				}
 			case "item_reference":
@@ -733,20 +748,22 @@ func decodeResponsesRequest(raw map[string]any) (*Request, error) {
 					reasoning = strVal(m, "reasoning")
 				}
 				if text != "" || role == "assistant" {
-					msg := Message{Role: role, Content: text, Reasoning: reasoning}
+					msg := Message{Role: role, Content: text, Reasoning: reasoning, ReasoningSignature: reasoningSignature(m)}
 					if role == "assistant" {
 						attachReasoning(&msg)
-					} else if pendingReasoning != "" {
+					} else if pendingReasoning != "" || pendingSignature != "" {
 						if n := len(req.Messages); n > 0 && req.Messages[n-1].Role == "assistant" {
 							attachReasoning(&req.Messages[n-1])
 						} else {
 							pendingReasoning = ""
+							pendingSignature = ""
 						}
 					}
 					req.Messages = append(req.Messages, msg)
 					newAssistant = false
 				} else {
 					pendingReasoning = ""
+					pendingSignature = ""
 				}
 			}
 		}
@@ -835,4 +852,14 @@ func anthropicText(v any) string {
 		}
 	}
 	return ""
+}
+
+func reasoningSignature(m map[string]any) string {
+	if sig := valueToText(m["encrypted_content"]); sig != "" {
+		return sig
+	}
+	if sig := valueToText(m["reasoning_signature"]); sig != "" {
+		return sig
+	}
+	return valueToText(m["signature"])
 }

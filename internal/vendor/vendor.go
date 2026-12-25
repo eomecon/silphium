@@ -3,25 +3,27 @@ package vendor
 import "strings"
 
 const (
-	Auto      = "auto"
-	Bailian   = "bailian"
-	DeepSeek  = "deepseek"
-	Moonshot  = "moonshot"
-	Zhipu     = "zhipu"
-	OpenAI    = "openai"
-	Anthropic = "anthropic"
-	Generic   = "generic"
+	Auto       = "auto"
+	Bailian    = "bailian"
+	DeepSeek   = "deepseek"
+	Volcengine = "volcengine"
+	Moonshot   = "moonshot"
+	Zhipu      = "zhipu"
+	OpenAI     = "openai"
+	Anthropic  = "anthropic"
+	Generic    = "generic"
 )
 
 var known = map[string]struct{}{
-	Auto:      {},
-	Bailian:   {},
-	DeepSeek:  {},
-	Moonshot:  {},
-	Zhipu:     {},
-	OpenAI:    {},
-	Anthropic: {},
-	Generic:   {},
+	Auto:       {},
+	Bailian:    {},
+	DeepSeek:   {},
+	Volcengine: {},
+	Moonshot:   {},
+	Zhipu:      {},
+	OpenAI:     {},
+	Anthropic:  {},
+	Generic:    {},
 }
 
 func Normalize(raw string) string {

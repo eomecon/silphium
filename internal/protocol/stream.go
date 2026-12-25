@@ -142,6 +142,7 @@ func parseOpenAIStream(r io.Reader, emit func(Chunk) error) (StreamResult, error
 					Content          string `json:"content"`
 					ReasoningContent string `json:"reasoning_content"`
 					Reasoning        string `json:"reasoning"`
+					EncryptedContent string `json:"encrypted_content"`
 					ToolCalls        []struct {
 						Index    int    `json:"index"`
 						ID       string `json:"id"`
@@ -180,6 +181,7 @@ func parseOpenAIStream(r io.Reader, emit func(Chunk) error) (StreamResult, error
 			if chunk.Reasoning == "" {
 				chunk.Reasoning = choice.Delta.Reasoning
 			}
+			chunk.ReasoningSignature = choice.Delta.EncryptedContent
 			for _, tc := range choice.Delta.ToolCalls {
 				chunk.ToolCalls = append(chunk.ToolCalls, ToolCallDelta{
 					Index:     tc.Index,
@@ -197,7 +199,7 @@ func parseOpenAIStream(r io.Reader, emit func(Chunk) error) (StreamResult, error
 			u := up.Usage.canonical()
 			res.Usage = &u
 		}
-		if chunk.Content != "" || chunk.Reasoning != "" || len(chunk.ToolCalls) > 0 {
+		if chunk.Content != "" || chunk.Reasoning != "" || chunk.ReasoningSignature != "" || len(chunk.ToolCalls) > 0 {
 			if err := emit(chunk); err != nil {
 				return err
 			}
@@ -282,7 +284,7 @@ func parseAnthropicStream(r io.Reader, emit func(Chunk) error) (StreamResult, er
 					Arguments: args,
 				}}
 			}
-			if chunk.Content != "" || chunk.Reasoning != "" || len(chunk.ToolCalls) > 0 {
+			if chunk.Content != "" || chunk.Reasoning != "" || chunk.ReasoningSignature != "" || len(chunk.ToolCalls) > 0 {
 				return emit(chunk)
 			}
 		case "content_block_delta":
@@ -292,6 +294,7 @@ func parseAnthropicStream(r io.Reader, emit func(Chunk) error) (StreamResult, er
 					Type        string `json:"type"`
 					Text        string `json:"text"`
 					Thinking    string `json:"thinking"`
+					Signature   string `json:"signature"`
 					PartialJSON string `json:"partial_json"`
 				} `json:"delta"`
 			}
@@ -304,6 +307,8 @@ func parseAnthropicStream(r io.Reader, emit func(Chunk) error) (StreamResult, er
 				chunk.Content = ev.Delta.Text
 			case "thinking_delta":
 				chunk.Reasoning = ev.Delta.Thinking
+			case "signature_delta":
+				chunk.ReasoningSignature = ev.Delta.Signature
 			case "input_json_delta":
 				idx, ok := toolIndexes[ev.Index]
 				if !ok {
@@ -316,7 +321,7 @@ func parseAnthropicStream(r io.Reader, emit func(Chunk) error) (StreamResult, er
 					Arguments: ev.Delta.PartialJSON,
 				}}
 			}
-			if chunk.Content != "" || chunk.Reasoning != "" || len(chunk.ToolCalls) > 0 {
+			if chunk.Content != "" || chunk.Reasoning != "" || chunk.ReasoningSignature != "" || len(chunk.ToolCalls) > 0 {
 				return emit(chunk)
 			}
 		case "message_delta":
@@ -449,6 +454,11 @@ func (s *chatStream) Write(c Chunk) error {
 	}
 	if c.Reasoning != "" {
 		if err := s.sw.sendEvent("", s.chunkPayload(map[string]any{"reasoning_content": c.Reasoning}, nil)); err != nil {
+			return err
+		}
+	}
+	if c.ReasoningSignature != "" {
+		if err := s.sw.sendEvent("", s.chunkPayload(map[string]any{"encrypted_content": c.ReasoningSignature}, nil)); err != nil {
 			return err
 		}
 	}
@@ -661,6 +671,28 @@ func (s *anthropicStream) Write(c Chunk) error {
 			return err
 		}
 	}
+	if c.ReasoningSignature != "" {
+		if err := s.ensureStart(); err != nil {
+			return err
+		}
+		if s.current == nil || s.current.kind != "thinking" {
+			if err := s.closeAll(); err != nil {
+				return err
+			}
+			index, err := s.startBlock("thinking", map[string]any{"type": "thinking", "thinking": ""})
+			if err != nil {
+				return err
+			}
+			s.current = &streamBlock{index: index, kind: "thinking"}
+		}
+		if err := s.sw.sendEvent("content_block_delta", map[string]any{
+			"type":  "content_block_delta",
+			"index": s.current.index,
+			"delta": map[string]any{"type": "signature_delta", "signature": c.ReasoningSignature},
+		}); err != nil {
+			return err
+		}
+	}
 	if c.Content != "" {
 		if err := s.ensureStart(); err != nil {
 			return err
@@ -802,6 +834,7 @@ type responsesStream struct {
 	reasoningItemID      string
 	reasoningOutputIndex int
 	reasoningBuf         strings.Builder
+	reasoningSignature   string
 	reasoningItem        map[string]any
 	nextOutputIndex      int
 	tools                map[int]*responsesToolState
@@ -858,6 +891,9 @@ func (s *responsesStream) Write(c Chunk) error {
 	}
 	if c.Model != "" {
 		s.model = c.Model
+	}
+	if c.ReasoningSignature != "" {
+		s.reasoningSignature = c.ReasoningSignature
 	}
 	if c.Reasoning != "" {
 		if err := s.ensureStart(); err != nil {
@@ -1026,7 +1062,7 @@ func (s *responsesStream) finishReasoning() error {
 	}); err != nil {
 		return err
 	}
-	item := responsesReasoningItem(s.reasoningItemID, reasoning, "completed")
+	item := responsesReasoningItem(s.reasoningItemID, reasoning, s.reasoningSignature, "completed")
 	if err := s.send("response.output_item.done", map[string]any{
 		"output_index": s.reasoningOutputIndex,
 		"item":         item,
@@ -1036,6 +1072,7 @@ func (s *responsesStream) finishReasoning() error {
 	s.reasoningItem = item
 	s.reasoningOpen = false
 	s.reasoningBuf.Reset()
+	s.reasoningSignature = ""
 	return nil
 }
 

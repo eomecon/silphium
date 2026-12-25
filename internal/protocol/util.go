@@ -195,6 +195,9 @@ func usageToOpenAI(u Usage) map[string]any {
 	if u.CachedTokens > 0 {
 		out["prompt_tokens_details"] = map[string]any{"cached_tokens": u.CachedTokens}
 	}
+	if u.ReasoningTokens > 0 {
+		out["completion_tokens_details"] = map[string]any{"reasoning_tokens": u.ReasoningTokens}
+	}
 	return out
 }
 
@@ -213,6 +216,9 @@ func usageToResponses(u Usage) map[string]any {
 			"cached_tokens":         u.CachedTokens,
 			"cache_creation_tokens": u.CacheWriteTokens,
 		}
+	}
+	if u.ReasoningTokens > 0 {
+		out["output_tokens_details"] = map[string]any{"reasoning_tokens": u.ReasoningTokens}
 	}
 	return out
 }

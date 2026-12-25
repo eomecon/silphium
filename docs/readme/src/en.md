@@ -144,6 +144,8 @@ Configure model providers in `~/.silphium/config.toml` (or with `silphium gatewa
 
 Requests choose a provider explicitly: an exact match in `models`, or `<provider>/<model>` (the prefix is stripped before forwarding). A single provider with no `models` list accepts any model. Unknown models return an error; there is no automatic routing or fallback.
 
+`vendor` accepts `auto` (default, inferred from the base URL), `bailian`, `deepseek`, `volcengine`, `moonshot`, `zhipu`, `openai`, `anthropic`, or `generic`, with optional per-model `model_vendors` overrides; explicit `generic` disables vendor adaptation. Volcengine Ark OpenAI-compatible endpoints use `https://ark.cn-beijing.volces.com/api/v3`, and Anthropic Messages-compatible endpoints use `https://ark.cn-beijing.volces.com/api/compatible`.
+
 You can also open the Gateway dashboard at `http://127.0.0.1:20188/ui` (or the corresponding address for a remote Gateway) to add, edit, and remove providers and set the default model. API keys are write-only: the page only shows whether a key is set, and changes take effect immediately without `gateway reload`.
 
 ```sh

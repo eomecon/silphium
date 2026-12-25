@@ -107,6 +107,7 @@ type Usage struct {
 	TotalTokens      int
 	CachedTokens     int
 	CacheWriteTokens int
+	ReasoningTokens  int
 }
 
 type Response struct {
@@ -121,11 +122,12 @@ type Response struct {
 }
 
 type Chunk struct {
-	ID        string
-	Model     string
-	Content   string
-	Reasoning string
-	ToolCalls []ToolCallDelta
+	ID                 string
+	Model              string
+	Content            string
+	Reasoning          string
+	ReasoningSignature string
+	ToolCalls          []ToolCallDelta
 }
 
 type StreamResult struct {

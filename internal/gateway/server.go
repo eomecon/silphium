@@ -21,6 +21,7 @@ import (
 	"github.com/eomecon/silphium/internal/protocol"
 	"github.com/eomecon/silphium/internal/service"
 	"github.com/eomecon/silphium/internal/vendor"
+	"github.com/eomecon/silphium/internal/volcengine"
 )
 
 // maxRequestBodyBytes caps the request body the gateway will read into memory.
@@ -167,6 +168,9 @@ func (t proxyTarget) effectiveVendor() string {
 	}
 	if deepseek.IsEndpoint(t.upstream) {
 		return vendor.DeepSeek
+	}
+	if volcengine.IsEndpoint(t.upstream) {
+		return vendor.Volcengine
 	}
 	return vendor.Generic
 }
@@ -627,7 +631,7 @@ func (s *Server) proxy(
 	// instead of rewriting one old result each turn.
 	if rt.compress {
 		compressor := rt.compressor
-		if effectiveVendor == vendor.Bailian || effectiveVendor == vendor.DeepSeek {
+		if effectiveVendor == vendor.Bailian || effectiveVendor == vendor.DeepSeek || effectiveVendor == vendor.Volcengine {
 			compressor = compressor.Stable()
 		}
 		if compressedReq, ok := compressFn(compressor, req); ok {
@@ -660,6 +664,8 @@ func (s *Server) proxy(
 		bailian.AdaptRequest(upstreamProto, forwardedModel, req)
 	case vendor.DeepSeek:
 		deepseek.AdaptRequest(upstreamProto, forwardedModel, req)
+	case vendor.Volcengine:
+		volcengine.AdaptRequest(upstreamProto, forwardedModel, req)
 	}
 
 	// Forward to the selected provider; strip trailing /v1 to avoid double /v1/v1 path.
@@ -996,6 +1002,7 @@ func (s *Server) writeBridgedResponse(
 func upstreamTarget(upstream, path string) string {
 	base := strings.TrimRight(upstream, "/")
 	base = strings.TrimSuffix(base, "/v1")
+	path = volcengine.NormalizePath(base, path)
 	return base + path
 }
 
