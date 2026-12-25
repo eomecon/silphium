@@ -748,6 +748,19 @@ func TestEventCASConflictReadsAndSends(t *testing.T) {
 		if res.Note != "另一终端已完成压缩" {
 			t.Fatalf("Note = %q", res.Note)
 		}
+		// The conflict result must not be overwritten by this event's local
+		// newRow/folded values: After is the estimate of the row we send, and
+		// no fallback/pause/watermark suffix leaks in.
+		cur, found, _ := st.LockedSummary(context.Background(), "session:t")
+		if !found {
+			t.Fatal("no locked row after conflict")
+		}
+		if want := eventEstimate(cur, turns); res.After != want {
+			t.Fatalf("After = %d, want eventEstimate(cur) = %d", res.After, want)
+		}
+		if res.Fallback || res.Paused != 0 {
+			t.Fatalf("conflict result carries local ladder state: Fallback %v Paused %v", res.Fallback, res.Paused)
+		}
 		if len(st.rows) != 2 {
 			t.Fatalf("rows = %d, the conflicting write must not land", len(st.rows))
 		}
@@ -828,6 +841,21 @@ func TestEventCASConflictReadsAndSends(t *testing.T) {
 		}
 		if len(st.rows) != 2 {
 			t.Fatalf("rows = %d, no write may land after the second conflict", len(st.rows))
+		}
+		// The retry's local newRow/folded values must not overwrite the
+		// conflict result either.
+		if res.Note != "另一终端已完成压缩" {
+			t.Fatalf("Note = %q, want 另一终端已完成压缩", res.Note)
+		}
+		cur, found, _ := st.LockedSummary(context.Background(), "session:t")
+		if !found {
+			t.Fatal("no locked row after retry conflict")
+		}
+		if want := eventEstimate(cur, turns); res.After != want {
+			t.Fatalf("After = %d, want eventEstimate(cur) = %d", res.After, want)
+		}
+		if res.Fallback || res.Paused != 0 {
+			t.Fatalf("retry conflict result carries local ladder state: Fallback %v Paused %v", res.Fallback, res.Paused)
 		}
 	})
 }

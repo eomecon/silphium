@@ -547,6 +547,14 @@ func (c *Compactor) eventOnce(ctx context.Context, sessionID string, prev Summar
 	if lerr != nil {
 		return res, lerr
 	}
+	// lockResult may have returned something that is NOT this event's new row:
+	// a CAS conflict re-reads the other terminal's locked row (Conflict=true)
+	// or falls back to turn-count truncation (Truncated=true), or the event
+	// found nothing to do (Skipped). The local newRow/folded values must not
+	// overwrite those results' Note/After/Fallback/Paused.
+	if res.Conflict || res.Truncated || res.Skipped {
+		return res, nil
+	}
 	// The after estimate for a summary row: the new digest plus the emitted
 	// history after the lock (frozen stubs plus turns after to_seq).
 	res.After = estimate(newRow.Content, emitHistory(res.Summary, turns))
@@ -559,7 +567,7 @@ func (c *Compactor) eventOnce(ctx context.Context, sessionID string, prev Summar
 	if folded.note != "" {
 		res.Note = folded.note
 	}
-	if !res.Truncated && res.After > c.watermark() {
+	if res.After > c.watermark() {
 		res.Note = joinNote(res.Note, "已压缩但仍高于安全水位")
 	}
 	return res, nil
