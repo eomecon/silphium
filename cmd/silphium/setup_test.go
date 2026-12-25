@@ -72,6 +72,8 @@ func TestConfigureAgents(t *testing.T) {
 	// so isolate both in the temp dir.
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("QODER_CONFIG_DIR", "")
+	t.Setenv("HERMES_HOME", "")
 
 	updated, skipped, err := configureAgents("http://127.0.0.1:20188", "", supportedAgents)
 	if err != nil {
@@ -502,6 +504,13 @@ func TestAgentFlagParse(t *testing.T) {
 	if err := oc.Set("opencode"); err != nil {
 		t.Fatalf("opencode should be a supported agent: %v", err)
 	}
+	var h agentFlag
+	if err := h.Set("Hermes-Agent, HERMES"); err != nil {
+		t.Fatalf("hermes should be a supported agent: %v", err)
+	}
+	if len(h.names) != 1 || h.names[0] != "hermes" {
+		t.Errorf("hermes names = %v, want [hermes]", h.names)
+	}
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Errorf("names = %v, want %v", got, want)
 	}
@@ -754,6 +763,7 @@ func TestConfigureAgentsWithToken(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("QODER_CONFIG_DIR", "")
+	t.Setenv("HERMES_HOME", "")
 
 	const token = "s3cret-token"
 	if _, _, err := configureAgents("http://127.0.0.1:20188", token, supportedAgents); err != nil {
@@ -805,6 +815,345 @@ key = 'value'
 	}
 	if strings.Count(again, "experimental_bearer_token") != 1 {
 		t.Errorf("duplicate field lines:\n%s", again)
+	}
+}
+
+func TestConfigureHermesNamedProvider(t *testing.T) {
+	home := t.TempDir()
+	hermesDir := filepath.Join(home, ".hermes")
+	if err := os.MkdirAll(hermesDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(hermesDir, "config.yaml")
+	config := `model:
+  default: xylem-v1
+  provider: xylem
+  base_url: http://127.0.0.1:10178/v1
+  api_mode: chat_completions
+  api_key: ${XYLEM_GATEWAY_KEY}
+
+smart_model_routing:
+  cheap_model:
+    base_url: https://openrouter.ai/api/v1
+    api_key: keep-me
+
+providers:
+  opencode:
+    api_key: oc_sk_dummy
+    api: https://opencode.ai/zen/go/v1
+  xylem:
+    api: http://127.0.0.1:10178/v1
+    key_env: XYLEM_GATEWAY_KEY
+    extra_headers:
+      User-Agent: hermes-agent
+    session_affinity_header: x-opencode-session
+`
+	if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	envPath := filepath.Join(hermesDir, ".env")
+	if err := os.WriteFile(envPath, []byte("OTHER=keep\nXYLEM_GATEWAY_KEY=old-token\nexport EXTRA=1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", home)
+	t.Setenv("HERMES_HOME", "")
+	token := "sph_test_token_123"
+	updated, skipped, err := configureAgents("http://127.0.0.1:20188/", token, []string{"hermes"})
+	if err != nil {
+		t.Fatalf("configureAgents: %v", err)
+	}
+	if len(updated) != 1 || len(skipped) != 0 {
+		t.Fatalf("updated = %v, skipped = %v", updated, skipped)
+	}
+	if !contains(updated[0], "xylem") || !contains(updated[0], "http://127.0.0.1:20188/v1") {
+		t.Errorf("updated message = %q", updated[0])
+	}
+
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	for _, want := range []string{
+		"  provider: xylem\n",
+		"  base_url: http://127.0.0.1:20188/v1\n",
+		"  api_mode: chat_completions\n",
+		"  api_key: ${XYLEM_GATEWAY_KEY}\n",
+		"    api: http://127.0.0.1:20188/v1\n",
+		"    key_env: XYLEM_GATEWAY_KEY\n",
+		"      User-Agent: hermes-agent\n",
+		"    session_affinity_header: x-opencode-session\n",
+		"  opencode:\n    api_key: oc_sk_dummy\n    api: https://opencode.ai/zen/go/v1\n",
+		"    base_url: https://openrouter.ai/api/v1\n    api_key: keep-me\n",
+	} {
+		if !contains(got, want) {
+			t.Errorf("config missing %q:\n%s", want, got)
+		}
+	}
+	if contains(got, "10178") {
+		t.Errorf("old gateway URL still present:\n%s", got)
+	}
+
+	envData, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envGot := string(envData)
+	for _, want := range []string{"OTHER=keep\n", "XYLEM_GATEWAY_KEY=" + token + "\n", "export EXTRA=1\n"} {
+		if !contains(envGot, want) {
+			t.Errorf(".env missing %q:\n%s", want, envGot)
+		}
+	}
+	if contains(envGot, "old-token") || strings.Count(envGot, "XYLEM_GATEWAY_KEY") != 1 {
+		t.Errorf("unexpected .env:\n%s", envGot)
+	}
+	info, err := os.Stat(envPath)
+	if err != nil {
+		t.Fatalf(".env stat: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0600 {
+		t.Errorf(".env mode = %v", perm)
+	}
+
+	if _, _, err := configureAgents("http://127.0.0.1:20188/", token, []string{"hermes"}); err != nil {
+		t.Fatalf("configureAgents rerun: %v", err)
+	}
+	dataAgain, _ := os.ReadFile(configPath)
+	envAgain, _ := os.ReadFile(envPath)
+	if string(dataAgain) != got || string(envAgain) != envGot {
+		t.Errorf("hermes configuration is not idempotent:\nconfig:\n%s\n.env:\n%s", dataAgain, envAgain)
+	}
+}
+
+func TestConfigureHermesCustomModelProvider(t *testing.T) {
+	home := t.TempDir()
+	hermesDir := filepath.Join(home, ".hermes")
+	if err := os.MkdirAll(hermesDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(hermesDir, "config.yaml")
+	config := `model:
+  default: anthropic/claude-opus-4.6
+  provider: auto
+  base_url: https://openrouter.ai/api/v1
+  # api_key: "your-key-here"
+
+providers:
+  other:
+    api: https://example.com/v1
+`
+	if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", home)
+	t.Setenv("HERMES_HOME", "")
+	token := "sph_custom_token_456"
+	updated, skipped, err := configureAgents("http://127.0.0.1:20188", token, []string{"hermes"})
+	if err != nil {
+		t.Fatalf("configureAgents: %v", err)
+	}
+	if len(updated) != 1 || len(skipped) != 0 || !contains(updated[0], "http://127.0.0.1:20188/v1") {
+		t.Fatalf("updated = %v, skipped = %v", updated, skipped)
+	}
+
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	for _, want := range []string{
+		"  default: anthropic/claude-opus-4.6\n",
+		"  provider: custom\n",
+		"  base_url: http://127.0.0.1:20188/v1\n",
+		"  api_key: ${XYLEM_GATEWAY_KEY}\n",
+		"  # api_key: \"your-key-here\"\n",
+		"  other:\n    api: https://example.com/v1\n",
+	} {
+		if !contains(got, want) {
+			t.Errorf("config missing %q:\n%s", want, got)
+		}
+	}
+	if contains(got, "openrouter.ai") || strings.Count(got, "api_key:") != 2 {
+		t.Errorf("unexpected config:\n%s", got)
+	}
+
+	envPath := filepath.Join(hermesDir, ".env")
+	envData, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(envData) != "XYLEM_GATEWAY_KEY="+token+"\n" {
+		t.Errorf(".env = %q", envData)
+	}
+
+	if _, _, err := configureAgents("http://127.0.0.1:20188", token, []string{"hermes"}); err != nil {
+		t.Fatalf("configureAgents rerun: %v", err)
+	}
+	dataAgain, _ := os.ReadFile(configPath)
+	envAgain, _ := os.ReadFile(envPath)
+	if string(dataAgain) != got || string(envAgain) != string(envData) {
+		t.Errorf("hermes configuration is not idempotent:\nconfig:\n%s\n.env:\n%s", dataAgain, envAgain)
+	}
+}
+
+func TestConfigureHermesNamedProviderBaseURLAndLiteralKey(t *testing.T) {
+	home := t.TempDir()
+	hermesDir := filepath.Join(home, ".hermes")
+	if err := os.MkdirAll(hermesDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(hermesDir, "config.yaml")
+	config := `model:
+  provider: Work-Provider
+providers:
+  work-provider:
+    base_url: http://127.0.0.1:10178/v1
+    url: http://127.0.0.1:10179/v1
+    api_key: old-literal-key
+`
+	if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", home)
+	t.Setenv("HERMES_HOME", "")
+	token := "sph_literal_token_789"
+	updated, skipped, err := configureAgents("http://127.0.0.1:20188", token, []string{"hermes"})
+	if err != nil {
+		t.Fatalf("configureAgents: %v", err)
+	}
+	if len(updated) != 1 || len(skipped) != 0 {
+		t.Fatalf("updated = %v, skipped = %v", updated, skipped)
+	}
+
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	for _, want := range []string{
+		"  provider: Work-Provider\n",
+		"    base_url: http://127.0.0.1:20188/v1\n",
+		"    url: http://127.0.0.1:20188/v1\n",
+		"    api_key: 'sph_literal_token_789'\n",
+	} {
+		if !contains(got, want) {
+			t.Errorf("config missing %q:\n%s", want, got)
+		}
+	}
+	if contains(got, "10178") || contains(got, "10179") || contains(got, "old-literal-key") || contains(got, "\n    api:") {
+		t.Errorf("unexpected config:\n%s", got)
+	}
+	if _, err := os.Stat(filepath.Join(hermesDir, ".env")); !os.IsNotExist(err) {
+		t.Errorf(".env should not be created for literal api_key, err = %v", err)
+	}
+}
+
+func TestConfigureHermesAlternateProviderAlias(t *testing.T) {
+	home := t.TempDir()
+	hermesDir := filepath.Join(home, ".hermes")
+	if err := os.MkdirAll(hermesDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(hermesDir, "config.yaml")
+	config := `model:
+  provider: ollama
+  base_url: http://127.0.0.1:10178/v1
+  api_key: old-secret
+`
+	if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", home)
+	t.Setenv("HERMES_HOME", "")
+	token := "sph_alias_token_000"
+	updated, skipped, err := configureAgents("http://127.0.0.1:20188", token, []string{"hermes"})
+	if err != nil {
+		t.Fatalf("configureAgents: %v", err)
+	}
+	if len(updated) != 1 || len(skipped) != 0 {
+		t.Fatalf("updated = %v, skipped = %v", updated, skipped)
+	}
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	for _, want := range []string{
+		"  provider: ollama\n",
+		"  base_url: http://127.0.0.1:20188/v1\n",
+		"  api_key: 'sph_alias_token_000'\n",
+	} {
+		if !contains(got, want) {
+			t.Errorf("config missing %q:\n%s", want, got)
+		}
+	}
+	if contains(got, "old-secret") || contains(got, "10178") {
+		t.Errorf("unexpected config:\n%s", got)
+	}
+	if _, err := os.Stat(filepath.Join(hermesDir, ".env")); !os.IsNotExist(err) {
+		t.Errorf(".env should not be created when replacing literal api_key, err = %v", err)
+	}
+}
+
+func TestConfigureHermesSkipAndHomeOverride(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("HERMES_HOME", "")
+	updated, skipped, err := configureAgents("http://127.0.0.1:20188", "", []string{"hermes"})
+	if err != nil {
+		t.Fatalf("configureAgents: %v", err)
+	}
+	if len(updated) != 0 || len(skipped) != 1 || !contains(skipped[0], "Hermes: no ") {
+		t.Fatalf("updated = %v, skipped = %v", updated, skipped)
+	}
+
+	// A built-in provider without a matching providers: entry is left alone.
+	hermesDir := filepath.Join(home, ".hermes")
+	if err := os.MkdirAll(hermesDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(hermesDir, "config.yaml")
+	original := "model:\n  provider: openrouter\n  base_url: https://openrouter.ai/api/v1\n"
+	if err := os.WriteFile(configPath, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	updated, skipped, err = configureAgents("http://127.0.0.1:20188", "", []string{"hermes"})
+	if err != nil {
+		t.Fatalf("configureAgents: %v", err)
+	}
+	if len(updated) != 0 || len(skipped) != 1 || !contains(skipped[0], "no matching providers entry") {
+		t.Fatalf("updated = %v, skipped = %v", updated, skipped)
+	}
+	data, _ := os.ReadFile(configPath)
+	if string(data) != original {
+		t.Errorf("unsupported provider config was modified:\n%s", data)
+	}
+
+	// HERMES_HOME redirects setup away from ~/.hermes.
+	customHome := t.TempDir()
+	customConfig := filepath.Join(customHome, "config.yaml")
+	if err := os.WriteFile(customConfig, []byte("model:\n  provider: custom\n  base_url: http://old/v1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HERMES_HOME", customHome)
+	updated, skipped, err = configureAgents("http://127.0.0.1:20188", "", []string{"hermes"})
+	if err != nil {
+		t.Fatalf("configureAgents: %v", err)
+	}
+	if len(updated) != 1 || len(skipped) != 0 {
+		t.Fatalf("updated = %v, skipped = %v", updated, skipped)
+	}
+	data, _ = os.ReadFile(customConfig)
+	if !contains(string(data), "base_url: http://127.0.0.1:20188/v1") {
+		t.Errorf("HERMES_HOME config not updated:\n%s", data)
+	}
+	data, _ = os.ReadFile(configPath)
+	if string(data) != original {
+		t.Errorf("default home config was modified while HERMES_HOME was set:\n%s", data)
 	}
 }
 

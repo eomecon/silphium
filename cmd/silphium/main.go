@@ -106,7 +106,7 @@ prune 参数:
   --no-export   不导出备份（默认写 var/archive/<session-id>.jsonl.gz）
 
 setup 参数:
-  --agent       只配置指定 agent：claude、codex、opencode、qodercn（可重复或逗号分隔，默认全部）
+  --agent       只配置指定 agent：claude、codex、opencode、qodercn、hermes（可重复或逗号分隔，默认全部）
   --no-agents   跳过修改 agent 配置
   --gateway-host  Gateway 监听地址写入配置；远程访问用 0.0.0.0（本机 agent 仍连 127.0.0.1）
   --gateway      Gateway 地址；多台电脑共享远程 Gateway 时指定（如 http://192.168.1.10:20188），

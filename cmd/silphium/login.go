@@ -17,9 +17,9 @@ func runLogin(args []string) error {
 	fs := newFlagSet("login")
 	gatewayFlag := fs.String("gateway", "", "Gateway 地址（如 http://192.168.1.10:20188）；默认使用配置里的 gateway.url")
 	deviceName := fs.String("name", "", "设备名称，显示在服务端 token 列表中（默认主机名）")
-	noAgents := fs.Bool("no-agents", false, "只保存 token，不修改 Claude Code / Codex / opencode / Qoder CN 配置")
+	noAgents := fs.Bool("no-agents", false, "只保存 token，不修改 Claude Code / Codex / opencode / Qoder CN / Hermes 配置")
 	var agents agentFlag
-	fs.Var(&agents, "agent", "只配置这些 agent：claude、codex、opencode、qodercn（可重复或逗号分隔）")
+	fs.Var(&agents, "agent", "只配置这些 agent：claude、codex、opencode、qodercn、hermes（可重复或逗号分隔）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

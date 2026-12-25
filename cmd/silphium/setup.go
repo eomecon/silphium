@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -18,7 +19,7 @@ import (
 
 // supportedAgents are the agents `silphium setup` can point at the gateway, in
 // the order they are configured by default.
-var supportedAgents = []string{"claude", "codex", "opencode", "qodercn"}
+var supportedAgents = []string{"claude", "codex", "opencode", "qodercn", "hermes"}
 
 // agentFlag collects --agent values. The flag is repeatable and each value may
 // also be a comma-separated list, e.g. `--agent claude,codex`.
@@ -43,6 +44,9 @@ func (a *agentFlag) Set(raw string) error {
 		}
 		if name == "qoder-cn" {
 			name = "qodercn"
+		}
+		if name == "hermes-agent" {
+			name = "hermes"
 		}
 		if !isSupportedAgent(name) {
 			return fmt.Errorf("未知 agent %q（可选：%s）", strings.TrimSpace(part), strings.Join(supportedAgents, "、"))
@@ -79,14 +83,14 @@ func hasString(list []string, want string) bool {
 //  3. start DB (if not already running)
 //  4. apply schema (embedded migrations)
 //  5. start Gateway (which also ensures DB)
-//  6. point Claude Code, Codex and opencode config files at the Gateway
+//  6. point Claude Code, Codex, opencode, Qoder CN and Hermes config files at the Gateway
 //
 // It is idempotent: every step checks the current state first.
 func runSetup(args []string) error {
 	fs := newFlagSet("setup")
-	skipAgents := fs.Bool("no-agents", false, "skip updating Claude Code / Codex / opencode / Qoder CN config files")
+	skipAgents := fs.Bool("no-agents", false, "skip updating Claude Code / Codex / opencode / Qoder CN / Hermes config files")
 	var agents agentFlag
-	fs.Var(&agents, "agent", "only configure these agents: claude, codex, opencode, qodercn (repeatable or comma-separated)")
+	fs.Var(&agents, "agent", "only configure these agents: claude, codex, opencode, qodercn, hermes (repeatable or comma-separated)")
 	gatewayHost := fs.String("gateway-host", "", "Gateway 监听地址写入配置，远程访问用 0.0.0.0")
 	gatewayFlag := fs.String("gateway", "", "Gateway 地址；多台电脑共享远程 Gateway 时指定（如 http://192.168.1.10:20188），本机地址则恢复本地 Gateway")
 	gatewayToken := fs.String("gateway-token", "", "Gateway 共享访问 token；服务端与客户端填同一个即可，显式传空字符串可清除")
@@ -466,7 +470,7 @@ func isLocalGatewayURL(raw string, cfg *service.Config) bool {
 // missing is reported as skipped, not created from scratch.
 // When token is non-empty the agent is also configured to present it to the
 // gateway (Claude ANTHROPIC_AUTH_TOKEN, Codex experimental_bearer_token,
-// opencode/Qoder apiKey).
+// opencode/Qoder apiKey, Hermes key_env/api_key with ~/.hermes/.env).
 func configureAgents(gwURL, token string, agents []string) (updated, skipped []string, err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -507,6 +511,16 @@ func configureAgents(gwURL, token string, agents []string) (updated, skipped []s
 			}
 		case "qodercn":
 			u, s, err := configureQodercn(home, gwURL, token)
+			if err != nil {
+				return nil, nil, err
+			}
+			if u != "" {
+				updated = append(updated, u)
+			} else {
+				skipped = append(skipped, s)
+			}
+		case "hermes":
+			u, s, err := configureHermes(home, gwURL, token)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -765,6 +779,392 @@ func configureQodercn(home, gwURL, token string) (updated, skipped string, err e
 		return "", "", err
 	}
 	return fmt.Sprintf("Qoder CN: created provider %s -> %s (model %s)", qodercnProviderID, newBaseURL, modelID), "", nil
+}
+
+const hermesTokenEnv = "XYLEM_GATEWAY_KEY"
+
+// configureHermes points Hermes Agent's active model provider at the gateway
+// in <hermes_home>/config.yaml ($HERMES_HOME, default ~/.hermes). When
+// model.provider names a custom provider entry under providers:, that entry is
+// updated; otherwise model's base_url is updated and auto/empty provider is
+// switched to custom. When token is non-empty it is written to the referenced
+// key_env/api_key env var in <hermes_home>/.env, or model.api_key/key_env is
+// added. Comments and unrelated sections are left untouched.
+func configureHermes(home, gwURL, token string) (updated, skipped string, err error) {
+	hermesDir := filepath.Join(home, ".hermes")
+	if h := strings.TrimSpace(os.Getenv("HERMES_HOME")); h != "" {
+		hermesDir = h
+	}
+	path := filepath.Join(hermesDir, "config.yaml")
+	data, readErr := os.ReadFile(path)
+	if readErr != nil {
+		return "", "Hermes: no " + path, nil
+	}
+	newBaseURL := strings.TrimRight(gwURL, "/") + "/v1"
+	e := &yamlEditor{lines: strings.Split(string(data), "\n")}
+	mStart, mEnd, mIndent, hasModel := e.section("model")
+	if !hasModel {
+		return "", "Hermes: no model section in " + path, nil
+	}
+	provider := strings.TrimSpace(e.fieldValue(mStart, mEnd, mIndent, "provider"))
+	envVars := map[string]bool{}
+
+	if provider != "" {
+		if pStart, pEnd, pIndent, hasProviders := e.section("providers"); hasProviders {
+			if cStart, cEnd, cIndent, named := e.child(pStart, pEnd, pIndent, provider); named {
+				if !e.replaceFields(cStart, cEnd, cIndent, []string{"api", "base_url", "url", "baseUrl", "baseURL"}, newBaseURL) {
+					e.insertField(cStart, cIndent, "api", newBaseURL)
+				}
+				if ms, me, mi, ok := e.section("model"); ok {
+					e.replaceFields(ms, me, mi, []string{"base_url", "baseUrl"}, newBaseURL)
+				}
+				if token != "" {
+					if ms, me, mi, ok := e.section("model"); ok {
+						updateHermesCredentials(e, ms, me, mi, token, envVars, "")
+					}
+					if ps, pe, pi, ok := e.section("providers"); ok {
+						if cs, ce, ci, ok := e.child(ps, pe, pi, provider); ok {
+							updateHermesCredentials(e, cs, ce, ci, token, envVars, "key_env")
+						}
+					}
+				}
+				if err := os.WriteFile(path, []byte(strings.Join(e.lines, "\n")), 0600); err != nil {
+					return "", "", err
+				}
+				if err := writeHermesEnv(hermesDir, envVars, token); err != nil {
+					return "", "", err
+				}
+				return fmt.Sprintf("Hermes: provider %s base_url -> %s", provider, newBaseURL), "", nil
+			}
+		}
+	}
+
+	switch strings.ToLower(provider) {
+	case "", "auto":
+		if !e.replaceFields(mStart, mEnd, mIndent, []string{"provider"}, "custom") {
+			e.insertField(mStart, mIndent, "provider", "custom")
+		}
+	case "custom", "ollama", "vllm", "llamacpp":
+		// Hermes treats these aliases as the custom OpenAI-compatible provider.
+	default:
+		return "", fmt.Sprintf("Hermes: model provider %q has no matching providers entry", provider), nil
+	}
+
+	mStart, mEnd, mIndent, hasModel = e.section("model")
+	if !hasModel {
+		return "", "Hermes: no model section in " + path, nil
+	}
+	if !e.replaceFields(mStart, mEnd, mIndent, []string{"base_url", "baseUrl", "api_base"}, newBaseURL) {
+		e.insertField(mStart, mIndent, "base_url", newBaseURL)
+	}
+	if token != "" {
+		mStart, mEnd, mIndent, _ = e.section("model")
+		updateHermesCredentials(e, mStart, mEnd, mIndent, token, envVars, "api_key")
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(e.lines, "\n")), 0600); err != nil {
+		return "", "", err
+	}
+	if err := writeHermesEnv(hermesDir, envVars, token); err != nil {
+		return "", "", err
+	}
+	return "Hermes: active model provider base_url -> " + newBaseURL, "", nil
+}
+
+func updateHermesCredentials(e *yamlEditor, start, end, fieldIndent int, token string, envVars map[string]bool, addField string) {
+	envFields := e.fields(start, end, fieldIndent, "key_env", "api_key_env", "keyEnv", "apiKeyEnv")
+	apiFields := e.fields(start, end, fieldIndent, "api_key", "apiKey")
+	found := false
+	for _, f := range envFields {
+		found = true
+		varName := f.value
+		if !isHermesEnvName(varName) {
+			varName = hermesTokenEnv
+			e.lines[f.index] = strings.Repeat(" ", f.indent) + f.key + ": " + varName
+		}
+		envVars[varName] = true
+	}
+	for _, f := range apiFields {
+		found = true
+		if ref, ok := hermesEnvRef(f.value); ok {
+			envVars[ref] = true
+			continue
+		}
+		e.lines[f.index] = strings.Repeat(" ", f.indent) + f.key + ": " + hermesYAMLQuote(token)
+	}
+	if found || addField == "" {
+		return
+	}
+	switch addField {
+	case "key_env":
+		e.insertField(start, fieldIndent, "key_env", hermesTokenEnv)
+	case "api_key":
+		e.insertField(start, fieldIndent, "api_key", "${"+hermesTokenEnv+"}")
+	}
+	envVars[hermesTokenEnv] = true
+}
+
+func writeHermesEnv(hermesDir string, envVars map[string]bool, token string) error {
+	if len(envVars) == 0 {
+		return nil
+	}
+	path := filepath.Join(hermesDir, ".env")
+	raw, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	var lines []string
+	if len(raw) > 0 {
+		lines = strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	}
+	names := make([]string, 0, len(envVars))
+	for name := range envVars {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	done := map[string]bool{}
+	out := make([]string, 0, len(lines)+len(names))
+	for _, line := range lines {
+		if key, ok := hermesEnvLineKey(line); ok {
+			if envVars[key] {
+				if !done[key] {
+					out = append(out, key+"="+token)
+					done[key] = true
+				}
+				continue
+			}
+		}
+		out = append(out, line)
+	}
+	for _, name := range names {
+		if !done[name] {
+			out = append(out, name+"="+token)
+			done[name] = true
+		}
+	}
+	return os.WriteFile(path, []byte(strings.Join(out, "\n")+"\n"), 0600)
+}
+
+func hermesEnvLineKey(line string) (string, bool) {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		return "", false
+	}
+	if strings.HasPrefix(trimmed, "export ") {
+		trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "export "))
+	}
+	eq := strings.IndexByte(trimmed, '=')
+	if eq <= 0 {
+		return "", false
+	}
+	name := strings.TrimSpace(trimmed[:eq])
+	if !isHermesEnvName(name) {
+		return "", false
+	}
+	return name, true
+}
+
+func isHermesEnvName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		letter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+		digit := c >= '0' && c <= '9'
+		if i == 0 {
+			if !letter {
+				return false
+			}
+		} else if !letter && !digit {
+			return false
+		}
+	}
+	return true
+}
+
+func hermesEnvRef(value string) (string, bool) {
+	if !strings.HasPrefix(value, "${") || !strings.HasSuffix(value, "}") {
+		return "", false
+	}
+	inner := strings.TrimSpace(value[2 : len(value)-1])
+	if strings.HasPrefix(inner, "env:") {
+		inner = strings.TrimSpace(strings.TrimPrefix(inner, "env:"))
+	}
+	if !isHermesEnvName(inner) {
+		return "", false
+	}
+	return inner, true
+}
+
+func hermesYAMLQuote(v string) string {
+	return "'" + strings.ReplaceAll(v, "'", "''") + "'"
+}
+
+type yamlField struct {
+	index  int
+	indent int
+	key    string
+	value  string
+}
+
+type yamlEditor struct {
+	lines []string
+}
+
+func (e *yamlEditor) section(name string) (start, end, fieldIndent int, ok bool) {
+	for i, line := range e.lines {
+		indent, key, _, okLine := yamlParseLine(line)
+		if !okLine || indent != 0 || key != name {
+			continue
+		}
+		end = len(e.lines)
+		for j := i + 1; j < len(e.lines); j++ {
+			ind, _, _, okNext := yamlParseLine(e.lines[j])
+			if okNext && ind == 0 {
+				end = j
+				break
+			}
+		}
+		return i, end, yamlBlockIndent(e.lines, i, end, 2), true
+	}
+	return 0, 0, 0, false
+}
+
+func (e *yamlEditor) child(parentStart, parentEnd, childIndent int, name string) (start, end, fieldIndent int, ok bool) {
+	for i := parentStart + 1; i < parentEnd; i++ {
+		indent, key, _, okLine := yamlParseLine(e.lines[i])
+		if !okLine || indent != childIndent || !strings.EqualFold(key, name) {
+			continue
+		}
+		end = parentEnd
+		for j := i + 1; j < parentEnd; j++ {
+			ind, _, _, okNext := yamlParseLine(e.lines[j])
+			if okNext && ind <= childIndent {
+				end = j
+				break
+			}
+		}
+		return i, end, yamlBlockIndent(e.lines, i, end, childIndent+2), true
+	}
+	return 0, 0, 0, false
+}
+
+func yamlBlockIndent(lines []string, start, end, fallback int) int {
+	for j := start + 1; j < end; j++ {
+		ind, _, _, ok := yamlParseLine(lines[j])
+		if ok {
+			return ind
+		}
+	}
+	return fallback
+}
+
+func (e *yamlEditor) fieldValue(start, end, fieldIndent int, names ...string) string {
+	fields := e.fields(start, end, fieldIndent, names...)
+	if len(fields) == 0 {
+		return ""
+	}
+	return fields[0].value
+}
+
+func (e *yamlEditor) fields(start, end, fieldIndent int, names ...string) []yamlField {
+	var out []yamlField
+	for i := start + 1; i < end; i++ {
+		ind, key, value, ok := yamlParseLine(e.lines[i])
+		if !ok || ind != fieldIndent || !yamlNameIn(key, names) {
+			continue
+		}
+		out = append(out, yamlField{index: i, indent: ind, key: key, value: value})
+	}
+	return out
+}
+
+func (e *yamlEditor) replaceFields(start, end, fieldIndent int, names []string, value string) bool {
+	changed := false
+	for i := start + 1; i < end; i++ {
+		ind, key, _, ok := yamlParseLine(e.lines[i])
+		if !ok || ind != fieldIndent || !yamlNameIn(key, names) {
+			continue
+		}
+		e.lines[i] = strings.Repeat(" ", ind) + key + ": " + value
+		changed = true
+	}
+	return changed
+}
+
+func (e *yamlEditor) insertField(start, fieldIndent int, key, value string) {
+	line := strings.Repeat(" ", fieldIndent) + key + ": " + value
+	i := start + 1
+	e.lines = append(e.lines[:i], append([]string{line}, e.lines[i:]...)...)
+}
+
+func yamlNameIn(key string, names []string) bool {
+	for _, name := range names {
+		if key == name {
+			return true
+		}
+	}
+	return false
+}
+
+func yamlParseLine(line string) (indent int, key, value string, ok bool) {
+	trimmed := strings.TrimLeft(line, " \t")
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "- ") || trimmed == "-" {
+		return 0, "", "", false
+	}
+	indent = len(line) - len(trimmed)
+	colon := strings.IndexByte(trimmed, ':')
+	if colon <= 0 {
+		return 0, "", "", false
+	}
+	key = strings.Trim(strings.TrimSpace(trimmed[:colon]), `"'`)
+	if key == "" {
+		return 0, "", "", false
+	}
+	value = yamlUnquote(strings.TrimSpace(yamlStripComment(trimmed[colon+1:])))
+	return indent, key, value, true
+}
+
+func yamlStripComment(s string) string {
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == quote {
+				if quote == '\'' && i+1 < len(s) && s[i+1] == '\'' {
+					i++
+					continue
+				}
+				quote = 0
+				continue
+			}
+			if quote == '"' && c == '\\' && i+1 < len(s) {
+				i++
+			}
+			continue
+		}
+		if c == '\'' || c == '"' {
+			quote = c
+			continue
+		}
+		if c == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t') {
+			return strings.TrimRight(s[:i], " \t")
+		}
+	}
+	return s
+}
+
+func yamlUnquote(v string) string {
+	if len(v) < 2 || v[0] != v[len(v)-1] || (v[0] != '\'' && v[0] != '"') {
+		return v
+	}
+	if v[0] == '\'' {
+		return strings.ReplaceAll(v[1:len(v)-1], "''", "'")
+	}
+	if unquoted, err := strconv.Unquote(v); err == nil {
+		return unquoted
+	}
+	return v[1 : len(v)-1]
 }
 
 // writeJSON writes JSON with a stable 2-space indent and preserves file mode.
