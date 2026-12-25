@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.7 - 2026-12-26
+## 0.5.8 - 2026-12-26
 
 这一版为 Gateway 增加自动协议转发，修复 Claude Code 请求 OpenAI 兼容厂商时的 `400 url error`，并统一文档与版本号来源。
 

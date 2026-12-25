@@ -1232,3 +1232,172 @@ func TestChatCompletionsBridgesToAnthropicProvider(t *testing.T) {
 		t.Fatalf("content = %+v", msg)
 	}
 }
+
+type noFlushResponseWriter struct {
+	header http.Header
+	buf    bytes.Buffer
+	status int
+}
+
+func (w *noFlushResponseWriter) Header() http.Header         { return w.header }
+func (w *noFlushResponseWriter) Write(p []byte) (int, error) { return w.buf.Write(p) }
+func (w *noFlushResponseWriter) WriteHeader(status int)      { w.status = status }
+
+func TestAnthropicMessagesStreamsJSONFallbackToSSE(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"chatcmpl-3","model":"deepseek","choices":[{"index":0,"message":{"role":"assistant","content":"fallback","tool_calls":[{"id":"call_1","type":"function","function":{"name":"ls","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}`)
+	}))
+	defer upstream.Close()
+
+	cfg := newTestConfig(upstream.URL)
+	cfg.Providers[0].APIKey = "provider-secret"
+	srv := NewServer(cfg)
+
+	payload, _ := json.Marshal(map[string]interface{}{
+		"model":      "deepseek",
+		"max_tokens": 64,
+		"stream":     true,
+		"messages":   []interface{}{map[string]interface{}{"role": "user", "content": "hi"}},
+	})
+	req := httptest.NewRequest("POST", "/v1/messages", bytes.NewReader(payload))
+	w := httptest.NewRecorder()
+	srv.handleAnthropicMessages(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body: %s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	for _, want := range []string{"event: message_start", `"text":"fallback"`, `"name":"ls"`, `"stop_reason":"tool_use"`, "event: message_stop"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q in:\n%s", want, body)
+		}
+	}
+}
+
+func TestBridgeStreamWritesErrorEventOnUpstreamStreamError(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: {\"error\":{\"message\":\"quota exceeded\",\"type\":\"insufficient_quota\"}}\n\n")
+	}))
+	defer upstream.Close()
+
+	cfg := newTestConfig(upstream.URL)
+	srv := NewServer(cfg)
+	payload, _ := json.Marshal(map[string]interface{}{
+		"model":      "deepseek",
+		"max_tokens": 64,
+		"stream":     true,
+		"messages":   []interface{}{map[string]interface{}{"role": "user", "content": "hi"}},
+	})
+	req := httptest.NewRequest("POST", "/v1/messages", bytes.NewReader(payload))
+	w := httptest.NewRecorder()
+	srv.handleAnthropicMessages(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body: %s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "event: error") || !strings.Contains(body, "upstream stream error") {
+		t.Fatalf("missing upstream error event:\n%s", body)
+	}
+}
+
+func TestBridgeNonStreamReturnsConvertedErrorForInvalidUpstreamJSON(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, "not json")
+	}))
+	defer upstream.Close()
+
+	cfg := newTestConfig(upstream.URL)
+	srv := NewServer(cfg)
+	payload, _ := json.Marshal(map[string]interface{}{
+		"model":      "deepseek",
+		"max_tokens": 64,
+		"messages":   []interface{}{map[string]interface{}{"role": "user", "content": "hi"}},
+	})
+	req := httptest.NewRequest("POST", "/v1/messages", bytes.NewReader(payload))
+	w := httptest.NewRecorder()
+	srv.handleAnthropicMessages(w, req)
+
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, body: %s", w.Code, w.Body.String())
+	}
+	var got map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode error: %v", err)
+	}
+	if got["type"] != "error" || got["error"].(map[string]interface{})["message"] == "" {
+		t.Fatalf("error response = %+v", got)
+	}
+}
+
+func TestBridgeStreamRequiresFlusher(t *testing.T) {
+	srv := NewServer(newTestConfig(""))
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader("data: {\"choices\":[]}\n\n")),
+	}
+	w := &noFlushResponseWriter{header: make(http.Header)}
+	req := httptest.NewRequest("POST", "/v1/messages", strings.NewReader("{}"))
+	outcome := srv.writeBridgedResponse(w, req, resp, "anthropic", "openai", true, true, "deepseek")
+	if outcome.status != http.StatusInternalServerError || !strings.Contains(outcome.errMsg, "streaming not supported") {
+		t.Fatalf("outcome = %+v", outcome)
+	}
+	if w.status != http.StatusInternalServerError {
+		t.Fatalf("writer status = %d", w.status)
+	}
+}
+
+func TestBridgeHandlesUpstreamBodyReadErrors(t *testing.T) {
+	srv := NewServer(newTestConfig(""))
+	reviewOutcome := func(name string, status int, clientStream, isSSE bool, upstreamStatus int, wantStatus int, wantBody string) {
+		t.Helper()
+		resp := &http.Response{
+			StatusCode: upstreamStatus,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(failingReader{}),
+		}
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", "/v1/messages", strings.NewReader("{}"))
+		outcome := srv.writeBridgedResponse(w, req, resp, "anthropic", "openai", clientStream, isSSE, "deepseek")
+		if outcome.status != wantStatus || w.Code != wantStatus {
+			t.Errorf("%s: outcome=%+v writerStatus=%d want=%d", name, outcome, w.Code, wantStatus)
+		}
+		if !strings.Contains(w.Body.String(), wantBody) {
+			t.Errorf("%s: body=%q want substring %q", name, w.Body.String(), wantBody)
+		}
+	}
+
+	reviewOutcome("non-stream", 0, false, false, http.StatusOK, http.StatusBadGateway, "upstream response read failed")
+	reviewOutcome("stream json", 0, true, false, http.StatusOK, http.StatusOK, "event: error")
+	reviewOutcome("upstream error", 0, false, false, http.StatusInternalServerError, http.StatusInternalServerError, "Internal Server Error")
+}
+
+func TestBridgeStreamJSONFallbackInvalidBody(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, "not json")
+	}))
+	defer upstream.Close()
+
+	cfg := newTestConfig(upstream.URL)
+	srv := NewServer(cfg)
+	payload, _ := json.Marshal(map[string]interface{}{
+		"model":      "deepseek",
+		"max_tokens": 64,
+		"stream":     true,
+		"messages":   []interface{}{map[string]interface{}{"role": "user", "content": "hi"}},
+	})
+	req := httptest.NewRequest("POST", "/v1/messages", bytes.NewReader(payload))
+	w := httptest.NewRecorder()
+	srv.handleAnthropicMessages(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "event: error") {
+		t.Fatalf("missing error event: %s", w.Body.String())
+	}
+}
