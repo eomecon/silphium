@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.6 - 2026-12-26
+
+这一版为百炼 Token Plan 增加配额用量展示与快捷配置，可在 Gateway 仪表盘直接查看用量并跳转百炼后台。
+
+- **Token Plan 快捷配置**：识别 `sk-sp-` Key 或 Token Plan 地址时，自动填入百炼 Token Plan 默认 Base URL；厂商配置区与编辑弹窗新增「打开百炼后台」入口，`silphium gateway providers` 也支持该默认地址补全。
+- **Token Plan 用量展示**：新增 `GET /api/providers/{name}/usage`，通过阿里云 OpenAPI `GenerateCLIAccessToken` 换取控制台临时 token 后查询配额；凭据依次读取环境变量、`~/.bailian/config.json` 与 `~/.aliyun/config.json`，控制台 token 失效时自动刷新重试。仪表盘厂商卡片展示用量、进度条与重置时间，失败时给出可操作的中文指引（如 `NotAuthorised`、`NoPermission`、`NotLogined`）。
+- **配额窗口解析**：按官方 `bl usage token-plan` 语义动态解析 `per<N><Hour|Day|Week|Month>` 配额窗口，展示接口返回的全部窗口（含月度配额），响应包含 `has_quota_data` 区分无数据与正常结果；无用量数据时提示该窗口可能不限量。
+
 ## 0.5.5 - 2026-12-26
 
 这一版重构 Gateway 厂商配置与模型路由，新增厂商管理 UI、虚拟模型 `silphium` 与 `/v1/models`，让所有 agent 统一使用虚拟模型，并扩展对 Hermes 与 DSH 的配置支持。

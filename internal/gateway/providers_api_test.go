@@ -96,6 +96,50 @@ func savedProvider(t *testing.T, name string) *service.ProviderConfig {
 	return nil
 }
 
+func TestProviderAPIExposesTokenPlanMetadata(t *testing.T) {
+	srv, ts := newProviderAPITestEnv(t,
+		service.ProviderConfig{
+			Name:    "token-bailian",
+			BaseURL: service.BailianTokenPlanBaseURL,
+			APIKey:  "sk-sp-secret",
+			APIType: "openai",
+			Models:  []string{"m1"},
+		},
+		service.ProviderConfig{
+			Name:    "other",
+			BaseURL: "https://api.example.com/v1",
+			APIKey:  "sk-normal",
+			APIType: "openai",
+			Models:  []string{"m2"},
+		},
+	)
+	_ = srv
+
+	resp := doProviderAPITestRequest(t, "GET", ts.URL+"/api/providers", "", "", "", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	var got providerAPIResponse
+	raw := decodeProviderAPIResponse(t, resp, &got)
+	if strings.Contains(string(raw), "sk-sp-secret") || strings.Contains(string(raw), "sk-normal") {
+		t.Fatal("list response leaked API key")
+	}
+	bailian := findProviderAPIView(got, "token-bailian")
+	if bailian == nil {
+		t.Fatalf("token-bailian missing: %+v", got.Providers)
+	}
+	if !bailian.TokenPlan || bailian.ConsoleURL != service.BailianTokenPlanConsoleURL {
+		t.Errorf("bailian view = %+v, want token_plan and console_url", *bailian)
+	}
+	other := findProviderAPIView(got, "other")
+	if other == nil {
+		t.Fatalf("other missing: %+v", got.Providers)
+	}
+	if other.TokenPlan || other.ConsoleURL != "" {
+		t.Errorf("other view = %+v, want non token plan", *other)
+	}
+}
+
 func TestProviderAPIListMasksKeyAndNormalizes(t *testing.T) {
 	const secret = "sk-super-secret-value"
 	srv, ts := newProviderAPITestEnv(t, service.ProviderConfig{

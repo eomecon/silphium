@@ -23,11 +23,13 @@ const (
 )
 
 type providerAPIView struct {
-	Name      string   `json:"name"`
-	BaseURL   string   `json:"base_url"`
-	APIType   string   `json:"api_type"`
-	Models    []string `json:"models"`
-	HasAPIKey bool     `json:"has_api_key"`
+	Name       string   `json:"name"`
+	BaseURL    string   `json:"base_url"`
+	APIType    string   `json:"api_type"`
+	Models     []string `json:"models"`
+	HasAPIKey  bool     `json:"has_api_key"`
+	TokenPlan  bool     `json:"token_plan"`
+	ConsoleURL string   `json:"console_url,omitempty"`
 }
 
 type providerAPIResponse struct {
@@ -62,13 +64,18 @@ func newProviderAPIResponse(gw service.GatewayConfig) providerAPIResponse {
 	views := make([]providerAPIView, 0, len(gw.Providers))
 	for _, raw := range gw.Providers {
 		p := raw.Normalized()
-		views = append(views, providerAPIView{
+		view := providerAPIView{
 			Name:      p.Name,
 			BaseURL:   p.BaseURL,
 			APIType:   p.APIType,
 			Models:    p.Models,
 			HasAPIKey: p.APIKey != "",
-		})
+		}
+		if service.IsBailianTokenPlanProvider(p) {
+			view.TokenPlan = true
+			view.ConsoleURL = service.BailianTokenPlanConsoleURL
+		}
+		views = append(views, view)
 	}
 	return providerAPIResponse{
 		DefaultModel: strings.TrimSpace(gw.DefaultModel),
@@ -241,6 +248,37 @@ func (s *Server) handleDefaultModel(w http.ResponseWriter, r *http.Request) {
 	}
 	s.applyDefaultModel(cfg.Gateway.DefaultModel)
 	writeAPIJSON(w, http.StatusOK, newProviderAPIResponse(cfg.Gateway))
+}
+
+func (s *Server) handleProviderUsage(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.PathValue("name"))
+	s.configMu.Lock()
+	cfg, err := service.LoadConfig(s.configPath)
+	s.configMu.Unlock()
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("load config: %v", err))
+		return
+	}
+	idx := findProviderIndex(cfg.Gateway.Providers, name)
+	if idx < 0 {
+		writeAPIError(w, http.StatusNotFound, fmt.Sprintf("provider %q not found", name))
+		return
+	}
+	provider := cfg.Gateway.Providers[idx].Normalized()
+	if !service.IsBailianTokenPlanProvider(provider) {
+		writeAPIError(w, http.StatusBadRequest, "用量查询仅支持百炼 Token Plan 厂商")
+		return
+	}
+	fetcher := s.bailianUsage
+	if fetcher == nil {
+		fetcher = newBailianUsageFetcher()
+	}
+	usage, err := fetcher.fetch(r.Context(), provider)
+	if err != nil {
+		writeAPIError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeAPIJSON(w, http.StatusOK, usage)
 }
 
 func (s *Server) handleFetchProviderModels(w http.ResponseWriter, r *http.Request) {

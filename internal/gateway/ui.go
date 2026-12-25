@@ -129,7 +129,32 @@ select.input{appearance:none;background-image:linear-gradient(45deg,transparent 
 .chip{padding:3px 8px;border-radius:7px;background:rgba(110,168,254,.09);border:1px solid rgba(110,168,254,.18);color:#c3dbff;overflow-wrap:anywhere}
 .small{font-size:12.5px}
 .muted{color:var(--muted)}
-.card-actions{display:flex;gap:8px;margin-top:auto;padding-top:2px}
+.card-actions{display:flex;gap:8px;margin-top:auto;padding-top:2px;flex-wrap:wrap}
+.card-actions a.btn{text-decoration:none}
+.usage-panel{border-top:1px solid rgba(36,45,62,.7);padding-top:12px;display:flex;flex-direction:column;gap:9px}
+.usage-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.usage-head .mini-label{margin:0}
+.usage-head-actions{display:flex;align-items:center;gap:7px}
+.usage-updated{color:var(--faint);font-size:11px}
+.usage-row{display:flex;flex-direction:column;gap:5px}
+.usage-row-head{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--muted)}
+.usage-row-head strong{color:var(--fg);font-weight:600;font-variant-numeric:tabular-nums}
+.usage-bar{height:6px;border-radius:999px;background:rgba(255,255,255,.07);overflow:hidden}
+.usage-bar-fill{height:100%;border-radius:inherit;background:linear-gradient(90deg,#4f8ff7,#7c5cf6)}
+.usage-bar-fill.warn{background:linear-gradient(90deg,#f59e0b,#fbbf24)}
+.usage-bar-fill.danger{background:linear-gradient(90deg,#ef4444,#f87171)}
+.usage-reset{font-size:11px;color:var(--faint)}
+.usage-error{font-size:12px;color:#fecaca;line-height:1.5;overflow-wrap:anywhere}
+.usage-error a{color:#b9d4ff}
+.usage-muted{font-size:12px;color:var(--muted)}
+.token-plan-bar{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  padding:9px 11px;border-radius:10px;border:1px solid rgba(110,168,254,.28);
+  background:rgba(110,168,254,.08);color:#c3dbff;font-size:12.5px;
+}
+.token-plan-bar[hidden]{display:none}
+.token-plan-bar-actions{display:flex;gap:6px;flex-wrap:wrap}
+.token-plan-bar-actions a.btn{text-decoration:none}
 .empty-state{
   border:1px dashed var(--border-strong);border-radius:var(--radius);padding:44px 20px;text-align:center;
   background:rgba(18,23,34,.55);
@@ -342,6 +367,13 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
           <input id="p-base-url" class="input mono" placeholder="https://api.deepseek.com/v1" autocomplete="off" required>
         </div>
       </div>
+      <div id="token-plan-bar" class="token-plan-bar" hidden>
+        <span>已识别为百炼 Token Plan</span>
+        <div class="token-plan-bar-actions">
+          <button id="token-plan-fill" class="btn small" type="button">填入默认地址</button>
+          <a id="token-plan-console-modal" class="btn small" href="https://bailian.console.aliyun.com/cn-beijing/subscription/token-plan/personal" target="_blank" rel="noopener noreferrer">打开百炼后台 ↗</a>
+        </div>
+      </div>
       <div class="field">
         <label for="p-api-key">API Key</label>
         <input id="p-api-key" class="input mono" type="password" autocomplete="new-password" placeholder="sk-...">
@@ -385,7 +417,9 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
 (function () {
   "use strict";
 
-  var state = { providers: [], default_model: "", editing: null };
+  var state = { providers: [], default_model: "", editing: null, usage: {} };
+  var BAILIAN_TOKEN_PLAN_URL = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
+  var BAILIAN_CONSOLE_URL = "https://bailian.console.aliyun.com/cn-beijing/subscription/token-plan/personal";
   function $(id) { return document.getElementById(id); }
   function esc(value) {
     return String(value == null ? "" : value).replace(/[&<>"']/g, function (c) {
@@ -405,6 +439,25 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
   function fmtTime(value) {
     var d = new Date(value);
     return isNaN(d.getTime()) ? String(value || "") : d.toLocaleTimeString("zh-CN", {hour12: false});
+  }
+  function fmtDateTime(value) {
+    var d = new Date(Number(value));
+    return isNaN(d.getTime()) ? "" : d.toLocaleString("zh-CN", {
+      month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false
+    });
+  }
+  function isBailianTokenPlanKey(raw) {
+    return String(raw || "").trim().indexOf("sk-sp-") === 0;
+  }
+  function isBailianTokenPlanURL(raw) {
+    try {
+      var u = new URL(String(raw || "").trim());
+      var h = u.hostname.toLowerCase();
+      return h === "token-plan.cn-beijing.maas.aliyuncs.com" ||
+        (h.indexOf("token-plan.") === 0 && /\.maas\.aliyuncs\.com$/.test(h));
+    } catch (_) {
+      return false;
+    }
   }
   function pct(inBytes, outBytes) {
     if (!inBytes || inBytes <= 0) return "0.0%";
@@ -443,8 +496,108 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
       state.default_model = data.default_model;
       $("default-model").value = data.default_model;
     }
+    var names = {};
+    state.providers.forEach(function (p) { names[p.name] = true; });
+    Object.keys(state.usage).forEach(function (name) {
+      if (!names[name]) delete state.usage[name];
+    });
     $("providersError").hidden = true;
     renderProviders();
+    ensureUsageLoaded();
+  }
+
+  function usageWindowLabel(w) {
+    var unitNames = {Hour: "小时", Day: "天", Week: "周", Month: "个月"};
+    var unit = unitNames[w.unit] || w.unit || "";
+    if (w.count === 1) {
+      if (w.unit === "Hour") return "每小时";
+      if (w.unit === "Day") return "每天";
+      if (w.unit === "Week") return "每周";
+      if (w.unit === "Month") return "每月";
+    }
+    if (w.unit === "Hour") return w.count + " 小时";
+    return w.count + " " + unit;
+  }
+
+  function usageWindowHtml(label, w) {
+    if (!w) return "";
+    var reset = w.reset_at
+      ? '<span class="usage-reset">重置 ' + esc(fmtDateTime(w.reset_at)) + '</span>'
+      : "";
+    if (w.used_percent === null || w.used_percent === undefined || isNaN(Number(w.used_percent))) {
+      return '<div class="usage-row">' +
+        '<div class="usage-row-head"><span>' + label + '</span>' +
+          '<span class="usage-muted">该窗口可能不限量，请到百炼后台确认</span></div>' +
+        reset +
+      '</div>';
+    }
+    var used = Math.max(0, Math.min(100, Number(w.used_percent) || 0));
+    var cls = used >= 90 ? " danger" : (used >= 70 ? " warn" : "");
+    return '<div class="usage-row">' +
+      '<div class="usage-row-head"><span>' + label + '</span><strong>已用 ' + used.toFixed(1) + '%</strong></div>' +
+      '<div class="usage-bar"><div class="usage-bar-fill' + cls + '" style="width:' + used.toFixed(1) + '%"></div></div>' +
+      reset +
+    '</div>';
+  }
+
+  function usageWindowsHtml(data) {
+    var windows = data && Array.isArray(data.windows) ? data.windows : [];
+    if (!windows.length) {
+      windows = [{key: "per1Month", count: 1, unit: "Month"}];
+    }
+    return windows.map(function (w) {
+      return usageWindowHtml(usageWindowLabel(w), w);
+    }).join("");
+  }
+
+  function renderUsagePanel(p, i) {
+    var entry = state.usage[p.name];
+    var loading = !!(entry && entry.loading);
+    var consoleURL = p.console_url || BAILIAN_CONSOLE_URL;
+    var updated = entry && entry.data && entry.data.checked_at
+      ? "更新于 " + esc(fmtTime(entry.data.checked_at))
+      : "";
+    var body;
+    if (!entry) {
+      body = '<div class="usage-muted">正在获取用量…</div>';
+    } else if (entry.data) {
+      body = usageWindowsHtml(entry.data);
+    } else if (entry.loading) {
+      body = '<div class="usage-muted">正在获取用量…</div>';
+    } else {
+      body = '<div class="usage-error">' + esc(entry.error || "获取用量失败") +
+        ' <a href="' + esc(consoleURL) + '" target="_blank" rel="noopener noreferrer">打开百炼后台 ↗</a></div>';
+    }
+    return '<div class="usage-panel">' +
+      '<div class="usage-head">' +
+        '<div class="mini-label">Token Plan 用量</div>' +
+        '<div class="usage-head-actions">' + updated +
+          '<button class="btn small ghost" type="button" data-action="usage" data-index="' + i + '"' +
+            (loading ? ' disabled' : '') + '>' + (loading ? '刷新中…' : '刷新') + '</button>' +
+        '</div>' +
+      '</div>' +
+      body +
+    '</div>';
+  }
+
+  async function loadUsage(name) {
+    var existing = state.usage[name];
+    if (existing && existing.loading) return;
+    state.usage[name] = {loading: true, data: existing ? existing.data : null, error: ""};
+    renderProviders();
+    try {
+      var data = await api("/api/providers/" + encodeURIComponent(name) + "/usage");
+      state.usage[name] = {loading: false, data: data, error: ""};
+    } catch (err) {
+      state.usage[name] = {loading: false, data: null, error: err.message};
+    }
+    renderProviders();
+  }
+
+  function ensureUsageLoaded() {
+    state.providers.forEach(function (p) {
+      if (p.token_plan && !state.usage[p.name]) loadUsage(p.name);
+    });
   }
 
   function renderProviders() {
@@ -473,17 +626,24 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
       var keyBadge = p.has_api_key
         ? '<span class="badge good">Key 已设置</span>'
         : '<span class="badge warn">未设置 Key</span>';
+      var tokenBadge = p.token_plan ? '<span class="badge good">百炼 Token Plan</span>' : '';
+      var consoleURL = p.console_url || BAILIAN_CONSOLE_URL;
+      var consoleLink = p.token_plan
+        ? '<a class="btn small" href="' + esc(consoleURL) + '" target="_blank" rel="noopener noreferrer">百炼后台 ↗</a>'
+        : '';
       return '<article class="provider-card">' +
         '<div class="provider-top">' +
           '<div class="provider-name mono">' + esc(p.name) + '</div>' +
-          '<div class="badges"><span class="badge">' + typeLabel + '</span>' + keyBadge + '</div>' +
+          '<div class="badges">' + tokenBadge + '<span class="badge">' + typeLabel + '</span>' + keyBadge + '</div>' +
         '</div>' +
         '<div class="provider-url mono" title="' + esc(p.base_url) + '">' + esc(p.base_url) + '</div>' +
         '<div class="provider-models"><div class="mini-label">模型</div>' + modelsHtml + '</div>' +
         '<div class="card-actions">' +
           '<button class="btn small" type="button" data-action="edit" data-index="' + i + '">编辑</button>' +
+          consoleLink +
           '<button class="btn small danger" type="button" data-action="delete" data-index="' + i + '">删除</button>' +
         '</div>' +
+        (p.token_plan ? renderUsagePanel(p, i) : '') +
       '</article>';
     }).join("");
   }
@@ -645,6 +805,25 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
     $("form-error").hidden = false;
   }
 
+  function syncTokenPlanUI(forceDetected) {
+    var bar = $("token-plan-bar");
+    var base = $("p-base-url").value.trim();
+    var detected = !!forceDetected ||
+      isBailianTokenPlanKey($("p-api-key").value) ||
+      isBailianTokenPlanURL(base);
+    bar.hidden = !detected;
+    if (!detected) return;
+    $("token-plan-fill").hidden = base === BAILIAN_TOKEN_PLAN_URL;
+    $("token-plan-console-modal").href = BAILIAN_CONSOLE_URL;
+  }
+
+  function applyTokenPlanBaseURL() {
+    $("p-base-url").value = BAILIAN_TOKEN_PLAN_URL;
+    $("p-api-type").value = "openai";
+    syncTokenPlanUI(true);
+    setModelsStatus("已填入百炼 Token Plan 兼容地址", false);
+  }
+
   function openModal(provider) {
     state.editing = provider ? provider.name : null;
     var editing = !!provider;
@@ -672,6 +851,7 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
     setPickerOpen(false);
     renderModelPicker();
     setModelsStatus("", false);
+    syncTokenPlanUI(editing && !!provider.token_plan);
     $("form-error").hidden = true;
     $("form-error").textContent = "";
     $("modal").hidden = false;
@@ -703,7 +883,9 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
     if (!btn) return;
     var provider = state.providers[Number(btn.getAttribute("data-index"))];
     if (!provider) return;
-    if (btn.getAttribute("data-action") === "edit") openModal(provider);
+    var action = btn.getAttribute("data-action");
+    if (action === "edit") openModal(provider);
+    else if (action === "usage") loadUsage(provider.name);
     else deleteProvider(provider);
   });
 
@@ -714,6 +896,25 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
     el.addEventListener("click", closeModal);
   });
   $("fetch-models").addEventListener("click", fetchModels);
+  $("token-plan-fill").addEventListener("click", applyTokenPlanBaseURL);
+  $("p-api-key").addEventListener("input", function () {
+    var key = $("p-api-key").value.trim();
+    var base = $("p-base-url").value.trim();
+    if (isBailianTokenPlanKey(key)) {
+      if (!base) {
+        $("p-base-url").value = BAILIAN_TOKEN_PLAN_URL;
+        $("p-api-type").value = "openai";
+        setModelsStatus("已识别百炼 Token Plan，填入默认兼容地址", false);
+      }
+      syncTokenPlanUI(true);
+    } else {
+      syncTokenPlanUI(false);
+    }
+  });
+  $("p-base-url").addEventListener("input", function () {
+    if (isBailianTokenPlanURL($("p-base-url").value)) $("p-api-type").value = "openai";
+    syncTokenPlanUI(false);
+  });
   $("model-picker-toggle").addEventListener("click", function () {
     setPickerOpen($("model-picker-menu").hidden);
   });
@@ -778,6 +979,8 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
           body: JSON.stringify(payload)
         }
       );
+      if (editing) delete state.usage[editing];
+      delete state.usage[name];
       applyData(data);
       closeModal();
       toast(editing ? "已更新厂商 " + name : "已添加厂商 " + name, "ok");

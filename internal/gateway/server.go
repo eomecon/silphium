@@ -47,6 +47,7 @@ type Server struct {
 	approvalFails map[string]*deviceFailWindow
 	configPath    string
 	configMu      sync.Mutex
+	bailianUsage  *bailianUsageFetcher
 }
 
 // runtimeConfig holds the settings that can change while the gateway runs.
@@ -326,6 +327,7 @@ func NewServer(cfg *service.GatewayConfig) *Server {
 		devices:       map[string]*deviceSession{},
 		approvalFails: map[string]*deviceFailWindow{},
 		configPath:    service.ConfigPath(),
+		bailianUsage:  newBailianUsageFetcher(),
 	}
 	s.rt.Store(newRuntimeConfig(cfg))
 	return s
@@ -346,6 +348,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/providers", s.handleListProviders)
 	mux.HandleFunc("POST /api/providers", s.handleCreateProvider)
 	mux.HandleFunc("POST /api/providers/models", s.handleFetchProviderModels)
+	mux.HandleFunc("GET /api/providers/{name}/usage", s.handleProviderUsage)
 	mux.HandleFunc("PUT /api/providers/{name}", s.handleUpdateProvider)
 	mux.HandleFunc("DELETE /api/providers/{name}", s.handleDeleteProvider)
 	mux.HandleFunc("PUT /api/default-model", s.handleDefaultModel)

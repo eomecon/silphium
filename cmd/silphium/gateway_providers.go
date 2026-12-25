@@ -119,6 +119,9 @@ func setGatewayProvider(args []string) error {
 	if modelsSet {
 		p.Models = splitProviderModels(*modelsRaw)
 	}
+	if p.BaseURL == "" && service.IsBailianTokenPlanKey(p.APIKey) {
+		p.BaseURL = service.BailianTokenPlanBaseURL
+	}
 	p = p.Normalized()
 
 	if idx >= 0 {

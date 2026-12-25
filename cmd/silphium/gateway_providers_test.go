@@ -92,6 +92,47 @@ func TestGatewayProvidersCLI(t *testing.T) {
 	}
 }
 
+func TestGatewayProvidersCLIBailianAutoFill(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	if err := runGatewayProviders([]string{
+		"set", "token-bailian",
+		"--api-key", "sk-sp-example",
+	}); err != nil {
+		t.Fatalf("set token-bailian: %v", err)
+	}
+	p := savedGatewayProvider(t, "token-bailian")
+	if p == nil || p.BaseURL != service.BailianTokenPlanBaseURL || p.APIKey != "sk-sp-example" {
+		t.Fatalf("provider = %+v, want auto-filled Bailian Token Plan URL", p)
+	}
+
+	if err := runGatewayProviders([]string{
+		"set", "custom-bailian",
+		"--base-url", "https://custom.example.com/v1",
+		"--api-key", "sk-sp-example",
+	}); err != nil {
+		t.Fatalf("set custom-bailian: %v", err)
+	}
+	p = savedGatewayProvider(t, "custom-bailian")
+	if p == nil || p.BaseURL != "https://custom.example.com/v1" {
+		t.Fatalf("provider = %+v, want explicit base URL preserved", p)
+	}
+}
+
+func savedGatewayProvider(t *testing.T, name string) *service.ProviderConfig {
+	t.Helper()
+	cfg, err := service.LoadConfig(service.ConfigPath())
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	for _, p := range cfg.Gateway.Providers {
+		if p.Name == name {
+			return &p
+		}
+	}
+	return nil
+}
+
 func TestSetupModelNameResolution(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("SILPHIUM_MODEL", "")
