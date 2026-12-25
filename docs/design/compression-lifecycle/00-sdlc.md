@@ -33,3 +33,22 @@
 - **变更管理**：PRD 定稿后若范围变化，先在开放问题/决策记录中写明并重新过交叉验证，再改技术设计与代码。
 - **风险与评审跟踪**：PRD 第八节风险与第九节开放问题在每阶段评审时逐条勾销；交叉评审的每条意见在 PRD 附 B / 附 C / 附 D「交叉评审处理记录」中有处理结果（已改/不改+理由）；技术设计评审意见记录在 `02-technical-design.md` 第十节「技术评审处理记录」。
 - **基线先行**：任何「变好」的声明以 `baseline.md` 的实测数据为准；M1 开工第一步先用 `legacy` 模式跑 40 轮回放记录基线，不预设数字。
+
+## 结构化输出原则（owner 2026-12-25 批准）
+
+按消费方选格式，不统一一种；目标是**可校验、可 diff、可确定性比较**：
+
+| 产出 | 形态 | 原因 |
+|---|---|---|
+| 程序消费的机器结果（清单/账目/状态/指标/路由决策/事件记录） | **JSON / JSONL**，字段固定、可校验 | 程序解析与断言；事件记录用 JSONL 便于回放与回归对比 |
+| 声明式配置 | **YAML / TOML** | 人读 + 程序读（`~/.silphium/config.toml` 已如此） |
+| 代码/文档改动 | **结构化 patch**（文件编辑工具或 unified diff）+ `git apply --check` / 编译 / 测试闸门，不靠模型口述或整篇重写 |
+| 给模型读的上下文（八节摘要 `conversation_summary.content`、记忆条目） | **固定小标题的 Markdown**（`## 当前任务` …），不转 JSON/YAML | 模型读自然文本更省 token 更准；标题本身即结构，程序可按 heading 解析分节 |
+
+具体落在本方向：
+
+- **已经是结构化的（保持）**：`stub_map` `[{seq,text}]`、`cache_key`/`input_hash`/`files_hash`、`compact.Result`、`compression_cache` 条目、`/stats` 指标。
+- **摘要正文保持八节 Markdown**；需要程序读的元数据放表字段（`from_seq/to_seq/version/locked/focus/stub_map/input_hash/prompt_version`），不在正文里。可选派生解析（按 heading 切 `Sections []Section{Name,Body}`）只作观测/校验，不改模型输出格式、不改 `prompt_version`。
+- **事件记录**：除 `conversation_summary` 字段外，事件级指标（`event_kind`、`before/after` token、`version`、`compact_version`、`stub_count`、`cache_hit`）用结构化字段/JSONL 落（`Result.Note` 只作人读备注），供回放与验收断言。
+- **LLM 只做分类/选择的决策点**（若后续引入）：要求严格 JSON + enum 输出并校验；**LLM 生成的自然语言内容**（摘要、报告）用固定小标题。
+- **代码改动**：worker 一律用文件编辑/结构化 diff，只允许改 spec 列出的文件；每步 build/test 绿才继续；大改不让模型手抄 unified diff 文本。
