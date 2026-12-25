@@ -38,24 +38,33 @@ type Server struct {
 	// maxBodyBytes bounds a proxied request body. A field rather than a
 	// constant so tests can exercise the limit without allocating 64 MiB.
 	maxBodyBytes int64
+	// tokens stores hashes of tokens issued by the device-code login flow.
+	tokens *tokenStore
+	// devices holds pending device-code authorization sessions. Purely
+	// in-memory: restarting the gateway drops in-flight logins.
+	deviceMu      sync.Mutex
+	devices       map[string]*deviceSession
+	approvalFails map[string]*deviceFailWindow
 }
 
 // runtimeConfig holds the settings that can change while the gateway runs.
 // It is swapped atomically by Reload, so an in-flight request keeps using the
 // snapshot it started with.
 type runtimeConfig struct {
-	upstream   string
-	compress   bool
-	compressor *compress.Compressor
-	token      string
+	upstream     string
+	compress     bool
+	compressor   *compress.Compressor
+	token        string
+	authRequired bool
 }
 
 func newRuntimeConfig(cfg *service.GatewayConfig) *runtimeConfig {
 	return &runtimeConfig{
-		upstream:   cfg.Upstream,
-		compress:   cfg.Compress,
-		compressor: compress.NewCompressor(cfg.CompressMin, cfg.CompressKeep),
-		token:      cfg.Token,
+		upstream:     cfg.Upstream,
+		compress:     cfg.Compress,
+		compressor:   compress.NewCompressor(cfg.CompressMin, cfg.CompressKeep),
+		token:        cfg.Token,
+		authRequired: cfg.AuthRequired(),
 	}
 }
 
@@ -65,39 +74,43 @@ func newRuntimeConfig(cfg *service.GatewayConfig) *runtimeConfig {
 const gatewayTokenHeader = "X-Silphium-Token"
 
 // guard enforces the gateway's access policy:
-//   - /stats, /ui and / are local-only and never require a token, so the
-//     dashboard keeps working locally while metrics stay on the machine even
-//     when the API is shared.
-//   - when a token is configured, every remote route except /health requires it.
+//   - /health and the /auth/* login endpoints never require a token.
+//   - local (loopback) requests never require a token: this is a single-user
+//     machine, so processes on the gateway host are already trusted.
+//   - when auth is enabled (gateway.token set, or gateway.auth = "device"),
+//     remote requests to every other route — including /stats and /ui —
+//     require either the static token or a token issued by device_code login.
+//   - when auth is disabled (trusted LAN), remote requests are allowed.
 //
-// On success the matched credential header is removed from the request so a
-// proxy call does not forward the gateway secret to the upstream.
+// Whenever a request carries a matching gateway credential, that header is
+// removed before proxying so the secret is never forwarded upstream.
 func (s *Server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isAdminPath(r.URL.Path) {
-			if !isLoopbackRequest(r) {
-				http.Error(w, "forbidden: local access only", http.StatusForbidden)
-				return
-			}
+		if isAuthEndpoint(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		token := s.rt.Load().token
-		if token == "" || r.URL.Path == "/health" {
+		rt := s.rt.Load()
+		authenticated := s.consumeGatewayCredential(r, rt.token)
+		if !rt.authRequired || r.URL.Path == "/health" || isLoopbackRequest(r) || authenticated {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if !authenticateRequest(r, token) {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		next.ServeHTTP(w, r)
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 	})
 }
 
-func isAdminPath(path string) bool {
-	return path == "/" || path == "/ui" || path == "/stats"
+// isAuthEndpoint reports whether path is one of the device-code login
+// endpoints. Those must be reachable before a client has a token. Matching is
+// exact (not a prefix) so a crafted path cannot bypass auth.
+func isAuthEndpoint(path string) bool {
+	switch path {
+	case "/auth/status", "/auth/device/code", "/auth/device/token", "/auth/device", "/auth/device/approve":
+		return true
+	default:
+		return false
+	}
 }
 
 // isLoopbackRequest reports whether the connection came from this machine.
@@ -111,28 +124,46 @@ func isLoopbackRequest(r *http.Request) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// authenticateRequest validates the gateway token against X-Silphium-Token,
-// Authorization: Bearer and x-api-key. On success it deletes the header that
-// carried the gateway token, keeping any other upstream credentials intact.
-func authenticateRequest(r *http.Request, token string) bool {
+// consumeGatewayCredential checks X-Silphium-Token, Authorization: Bearer and
+// x-api-key against the static gateway token and device-issued tokens. Every
+// header that carries a valid gateway credential is deleted (so it is not
+// forwarded upstream) and true is returned. A present-but-invalid
+// X-Silphium-Token fails outright, since it is a dedicated gateway header.
+func (s *Server) consumeGatewayCredential(r *http.Request, staticToken string) bool {
+	matched := false
 	if v := strings.TrimSpace(r.Header.Get(gatewayTokenHeader)); v != "" {
-		if secretEqual(v, token) {
-			r.Header.Del(gatewayTokenHeader)
-			return true
+		if !s.credentialValid(v, staticToken) {
+			return false
 		}
-		return false
+		r.Header.Del(gatewayTokenHeader)
+		matched = true
 	}
 	if v := strings.TrimSpace(r.Header.Get("Authorization")); v != "" {
 		if scheme, credential, ok := strings.Cut(v, " "); ok && strings.EqualFold(scheme, "Bearer") {
-			if secretEqual(strings.TrimSpace(credential), token) {
+			if s.credentialValid(strings.TrimSpace(credential), staticToken) {
 				r.Header.Del("Authorization")
-				return true
+				matched = true
 			}
 		}
 	}
-	if v := strings.TrimSpace(r.Header.Get("x-api-key")); v != "" && secretEqual(v, token) {
-		r.Header.Del("x-api-key")
+	if v := strings.TrimSpace(r.Header.Get("x-api-key")); v != "" {
+		if s.credentialValid(v, staticToken) {
+			r.Header.Del("x-api-key")
+			matched = true
+		}
+	}
+	return matched
+}
+
+func (s *Server) credentialValid(candidate, staticToken string) bool {
+	if candidate == "" {
+		return false
+	}
+	if staticToken != "" && secretEqual(candidate, staticToken) {
 		return true
+	}
+	if strings.HasPrefix(candidate, issuedTokenPrefix) && s.tokens != nil {
+		return s.tokens.Valid(candidate)
 	}
 	return false
 }
@@ -186,12 +217,19 @@ func NewServer(cfg *service.GatewayConfig) *Server {
 		MaxIdleConnsPerHost:   20,
 		IdleConnTimeout:       90 * time.Second,
 	}
+	tokenFile := strings.TrimSpace(cfg.TokenFile)
+	if tokenFile == "" {
+		tokenFile = service.GatewayTokensPath()
+	}
 	s := &Server{
-		config:       cfg,
-		client:       &http.Client{Transport: transport},
-		startTime:    time.Now(),
-		metrics:      NewMetrics(100),
-		maxBodyBytes: maxRequestBodyBytes,
+		config:        cfg,
+		client:        &http.Client{Transport: transport},
+		startTime:     time.Now(),
+		metrics:       NewMetrics(100),
+		maxBodyBytes:  maxRequestBodyBytes,
+		tokens:        newTokenStore(tokenFile),
+		devices:       map[string]*deviceSession{},
+		approvalFails: map[string]*deviceFailWindow{},
 	}
 	s.rt.Store(newRuntimeConfig(cfg))
 	return s
@@ -210,6 +248,13 @@ func (s *Server) routes() *http.ServeMux {
 	// Bare root serves the dashboard; other unmatched paths 404 instead of
 	// silently returning HTML 200 to an API client with a wrong endpoint.
 	mux.HandleFunc("/", s.handleRoot)
+
+	// Device Authorization Grant (RFC 8628) login endpoints.
+	mux.HandleFunc("/auth/status", s.authStatus)
+	mux.HandleFunc("/auth/device/code", s.handleDeviceCode)
+	mux.HandleFunc("/auth/device/token", s.handleDeviceToken)
+	mux.HandleFunc("/auth/device", s.handleDevicePage)
+	mux.HandleFunc("/auth/device/approve", s.handleDeviceApprove)
 
 	// Proxy endpoints: OpenAI Chat, Anthropic Messages, OpenAI Responses.
 	mux.HandleFunc("/v1/chat/completions", s.handleChatCompletions)
@@ -234,14 +279,19 @@ func (s *Server) Start(ctx context.Context) error {
 	fmt.Printf("Upstream: %s\n", s.config.Upstream)
 	fmt.Printf("Compression: %v (min: %d, keep: %d)\n",
 		s.config.Compress, s.config.CompressMin, s.config.CompressKeep)
-	if s.config.Token != "" {
-		fmt.Printf("Auth: token required\n")
+	if s.config.AuthRequired() {
+		if strings.EqualFold(strings.TrimSpace(s.config.Auth), "device") && strings.TrimSpace(s.config.Token) == "" {
+			fmt.Printf("Auth: token required (device_code login enabled)\n")
+		} else {
+			fmt.Printf("Auth: token required (device_code login available)\n")
+		}
 	} else {
-		fmt.Printf("Auth: disabled\n")
+		fmt.Printf("Auth: disabled (device_code login available)\n")
 	}
-	if !service.IsLoopbackHost(s.config.Host) && s.config.Token == "" {
-		fmt.Printf("WARNING: gateway is reachable beyond this machine without a token; " +
-			"anyone who can connect can use the API (set gateway.token or run `silphium setup --gateway-token <token>`)\n")
+	if !service.IsLoopbackHost(s.config.Host) && !s.config.AuthRequired() {
+		fmt.Printf("WARNING: gateway is reachable beyond this machine without auth; " +
+			"anyone who can connect can use the API (set gateway.token, --gateway-token <token>, " +
+			"or --gateway-auth device for device_code login)\n")
 	}
 
 	// Serve in the background so both a listen failure and a shutdown request

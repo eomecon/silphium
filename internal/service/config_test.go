@@ -66,6 +66,33 @@ func TestConnectHost(t *testing.T) {
 	}
 }
 
+func TestGatewayAuthRequired(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  GatewayConfig
+		want bool
+	}{
+		{"default", GatewayConfig{}, false},
+		{"auth none", GatewayConfig{Auth: "none"}, false},
+		{"auth device", GatewayConfig{Auth: "device"}, true},
+		{"auth device case", GatewayConfig{Auth: " Device "}, true},
+		{"static token", GatewayConfig{Token: "s3cret-token"}, true},
+		{"token wins over none", GatewayConfig{Token: "s3cret-token", Auth: "none"}, true},
+	}
+	for _, tc := range cases {
+		if got := tc.cfg.AuthRequired(); got != tc.want {
+			t.Errorf("%s: AuthRequired() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestGatewayTokensPath(t *testing.T) {
+	path := GatewayTokensPath()
+	if filepath.Base(path) != "tokens.json" || filepath.Base(filepath.Dir(path)) != "gateway" {
+		t.Errorf("GatewayTokensPath() = %q, want .../gateway/tokens.json", path)
+	}
+}
+
 func TestGatewayConfigURLs(t *testing.T) {
 	local := GatewayConfig{Host: "127.0.0.1", Port: 20188}
 	if got, want := local.ListenAddr(), "127.0.0.1:20188"; got != want {

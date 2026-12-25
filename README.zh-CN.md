@@ -62,10 +62,19 @@ silphium setup
 多台电脑共享一台机器的 Gateway 时：
 
 ```sh
-# 服务端：Gateway 监听所有网卡（本机 agent 仍连 127.0.0.1），已运行时自动重启生效
-silphium setup --gateway-host 0.0.0.0 --gateway-token <token>
+# 方式 A（推荐）：device_code 登录，自动下发 token
+# 服务端：Gateway 监听所有网卡并要求远程鉴权（本机回环仍免 token）
+silphium setup --gateway-host 0.0.0.0 --gateway-auth device
 
-# 客户端：agent 与 chat 都指向远程 Gateway，不启动本地 Gateway
+# 客户端：配置指向远程 Gateway；需要鉴权且本地没有有效 token 时会自动发起
+# device_code 登录，在浏览器打开提示的地址批准验证码后自动保存 token
+silphium setup --gateway http://192.168.1.10:20188
+
+# 单独重新登录（token 被吊销、换设备或重新授权）
+silphium login --gateway http://192.168.1.10:20188
+
+# 方式 B：静态共享 token
+silphium setup --gateway-host 0.0.0.0 --gateway-token <token>
 silphium setup --gateway http://192.168.1.10:20188 --gateway-token <token>
 
 # 客户端恢复使用本机 Gateway
@@ -74,7 +83,9 @@ silphium setup --gateway http://127.0.0.1:20188
 
 `--gateway` 指定的地址会写入 `~/.silphium/config.toml` 的 `gateway.url`；`silphium chat` 未设置 `SILPHIUM_BASE_URL` 时会自动探测该地址。
 
-`--gateway-token` 会写入 `gateway.token`（服务端与客户端填同一个值，至少 8 个字符，显式传空字符串可清除）。配置 token 后，除 `/health` 外的 API 请求都需要在 `X-Silphium-Token`、`Authorization: Bearer` 或 `x-api-key` 中携带该 token；Gateway 校验后会将该凭据头从转发给上游的请求中移除。`silphium setup` 会把 token 一并写进 Claude Code（`ANTHROPIC_AUTH_TOKEN`）、Codex（`experimental_bearer_token`）、opencode/Qoder CN（`apiKey`）配置和 `silphium chat`。`/stats`、`/ui` 始终只允许本机回环访问。未配置 token 时 Gateway 保持无鉴权（兼容旧用法），监听非回环地址启动时会打印警告，建议共享时务必设置 token。`~/.silphium/config.toml` 以 `0600` 权限写入。
+`--gateway-auth device` 会写入 `gateway.auth`：远程请求必须携带有效 token，客户端通过 RFC 8628 设备授权流程（`POST /auth/device/code`、`POST /auth/device/token` 与浏览器验证页 `/auth/device`）登录。验证码 5 分钟有效、一次性使用，验证页对错误尝试有限流；批准后网关签发 `sph_...` 形式的 token，服务端只把 SHA-256 哈希保存在 `~/.silphium/gateway/tokens.json`（`0600`），客户端把明文 token 写入本机 `gateway.token` 并同步到各 agent 配置。`silphium gateway tokens list` 查看已签发 token，`silphium gateway tokens revoke <id>` 吊销（运行中的 Gateway 会立即生效）。`silphium setup --gateway <远程地址>` 会自动探测远程 `/auth/status`：需要鉴权且本地没有有效 token 时自动走 device_code 登录，已有有效 token 则跳过；`silphium login --gateway <远程地址>` 可随时重新登录。
+
+`--gateway-token` 会写入 `gateway.token`（服务端与客户端填同一个静态值，至少 8 个字符，显式传空字符串可清除）。配置 `gateway.token` 或 `gateway.auth = "device"` 后，远程请求除 `/health` 与 `/auth/*` 登录端点外（含 `/stats`、`/ui`）都需要在 `X-Silphium-Token`、`Authorization: Bearer` 或 `x-api-key` 中携带有效 token（静态 token 或 device 签发 token）；本机回环请求始终免 token（单用户机器）；Gateway 校验后会将该凭据头从转发给上游的请求中移除。`silphium setup` 会把 token 一并写进 Claude Code（`ANTHROPIC_AUTH_TOKEN`）、Codex（`experimental_bearer_token`）、opencode/Qoder CN（`apiKey`）配置和 `silphium chat`。未配置 token 且未启用 `gateway.auth = "device"` 时 Gateway 不鉴权（兼容旧用法，内网可信场景可直接共享），监听非回环地址启动时会打印警告，建议共享时启用 device 登录或设置 token。`~/.silphium/config.toml` 以 `0600` 权限写入。
 
 ## 依赖
 
@@ -179,7 +190,8 @@ silphium gateway restart --host 0.0.0.0 --port 20188
   upstream = "http://127.0.0.1:10178/v1"
   host = "127.0.0.1"        # 远程访问改为 "0.0.0.0"
   url = ""                  # 可选：共享的远程 Gateway 地址，如 "http://192.168.1.10:20188"
-  token = ""                # 可选：共享访问 token（远程共享建议设置）
+  token = ""                # 可选：静态共享访问 token（客户端会自动写入 device_code 下发的 token）
+  auth = ""                 # 可选："device" 启用 device_code 登录鉴权（远程共享推荐）
   compress = true
   compress_min = 1500
   compress_keep = 4

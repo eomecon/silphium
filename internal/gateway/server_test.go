@@ -809,99 +809,116 @@ func TestGuardTokenAuth(t *testing.T) {
 	cfg := newTestConfig(upstream.URL)
 	cfg.Token = "s3cret-token"
 	srv := NewServer(cfg)
-	ts := httptest.NewServer(srv.guard(srv.routes()))
-	defer ts.Close()
+	h := srv.guard(srv.routes())
 
-	post := func(setup func(*http.Request)) (int, http.Header) {
+	remotePost := func(setup func(*http.Request)) (int, http.Header) {
 		t.Helper()
-		req, err := http.NewRequest("POST", ts.URL+"/v1/chat/completions",
+		req := httptest.NewRequest("POST", "/v1/chat/completions",
 			strings.NewReader(`{"model":"t","messages":[]}`))
-		if err != nil {
-			t.Fatal(err)
-		}
+		req.RemoteAddr = "10.0.0.5:4321"
 		req.Header.Set("Content-Type", "application/json")
 		if setup != nil {
 			setup(req)
 		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		_, _ = io.Copy(io.Discard, resp.Body)
-		return resp.StatusCode, resp.Header
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w.Code, w.Header()
 	}
 
-	if code, _ := post(nil); code != http.StatusUnauthorized {
-		t.Errorf("no token: status = %d, want 401", code)
+	if code, _ := remotePost(nil); code != http.StatusUnauthorized {
+		t.Errorf("remote without token: status = %d, want 401", code)
 	}
-	if code, hdr := post(nil); code == http.StatusUnauthorized && hdr.Get("WWW-Authenticate") != "Bearer" {
+	if code, hdr := remotePost(nil); code == http.StatusUnauthorized && hdr.Get("WWW-Authenticate") != "Bearer" {
 		t.Errorf("WWW-Authenticate = %q, want Bearer", hdr.Get("WWW-Authenticate"))
 	}
-	if code, _ := post(func(r *http.Request) {
+	if code, _ := remotePost(func(r *http.Request) {
 		r.Header.Set("Authorization", "Bearer wrong-token")
 	}); code != http.StatusUnauthorized {
-		t.Errorf("wrong token: status = %d, want 401", code)
+		t.Errorf("remote wrong token: status = %d, want 401", code)
 	}
 	if len(headers) != 0 {
 		t.Fatalf("unauthenticated request reached upstream (%d hits)", len(headers))
 	}
 
 	// Authorization: Bearer with the gateway token is accepted and stripped.
-	if code, _ := post(func(r *http.Request) {
+	if code, _ := remotePost(func(r *http.Request) {
 		r.Header.Set("Authorization", "Bearer s3cret-token")
 	}); code != http.StatusOK {
 		t.Fatalf("Bearer token: status = %d, want 200", code)
 	}
-	if h := <-headers; h.Get("Authorization") != "" {
-		t.Errorf("gateway token leaked upstream in Authorization: %q", h.Get("Authorization"))
+	if hdr := <-headers; hdr.Get("Authorization") != "" {
+		t.Errorf("gateway token leaked upstream in Authorization: %q", hdr.Get("Authorization"))
 	}
 
 	// X-Silphium-Token is accepted without touching an upstream provider key.
-	if code, _ := post(func(r *http.Request) {
+	if code, _ := remotePost(func(r *http.Request) {
 		r.Header.Set("X-Silphium-Token", "s3cret-token")
 		r.Header.Set("Authorization", "Bearer upstream-key")
 	}); code != http.StatusOK {
 		t.Fatalf("X-Silphium-Token: status = %d, want 200", code)
 	}
-	if h := <-headers; h.Get("X-Silphium-Token") != "" || h.Get("Authorization") != "Bearer upstream-key" {
-		t.Errorf("X-Silphium-Token/auth headers not handled correctly: %v", h)
+	if hdr := <-headers; hdr.Get("X-Silphium-Token") != "" || hdr.Get("Authorization") != "Bearer upstream-key" {
+		t.Errorf("X-Silphium-Token/auth headers not handled correctly: %v", hdr)
 	}
 
 	// x-api-key is accepted (Anthropic-style clients) and stripped.
-	if code, _ := post(func(r *http.Request) {
+	if code, _ := remotePost(func(r *http.Request) {
 		r.Header.Set("x-api-key", "s3cret-token")
 	}); code != http.StatusOK {
 		t.Fatalf("x-api-key token: status = %d, want 200", code)
 	}
-	if h := <-headers; h.Get("x-api-key") != "" {
-		t.Errorf("gateway token leaked upstream in x-api-key: %q", h.Get("x-api-key"))
+	if hdr := <-headers; hdr.Get("x-api-key") != "" {
+		t.Errorf("gateway token leaked upstream in x-api-key: %q", hdr.Get("x-api-key"))
 	}
 
-	// /health stays open for liveness probes.
-	resp, err := http.Get(ts.URL + "/health")
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("/health status = %d, want 200", resp.StatusCode)
+	// A present-but-invalid X-Silphium-Token fails even if another header
+	// carries the valid token.
+	if code, _ := remotePost(func(r *http.Request) {
+		r.Header.Set("X-Silphium-Token", "wrong")
+		r.Header.Set("Authorization", "Bearer s3cret-token")
+	}); code != http.StatusUnauthorized {
+		t.Errorf("invalid X-Silphium-Token: status = %d, want 401", code)
 	}
 
-	// Local admin endpoints remain available on loopback.
+	// /health stays open for liveness probes, locally and remotely.
+	for _, remote := range []string{"", "10.0.0.5:4321"} {
+		req := httptest.NewRequest("GET", "/health", nil)
+		if remote != "" {
+			req.RemoteAddr = remote
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Errorf("/health (remote=%q) status = %d, want 200", remote, w.Code)
+		}
+	}
+
+	// Local loopback requests are trusted (single-user machine): admin
+	// endpoints and API calls work without a token, and a presented gateway
+	// token is still stripped before forwarding.
 	for _, path := range []string{"/", "/ui", "/stats"} {
-		resp, err := http.Get(ts.URL + path)
-		if err != nil {
-			t.Fatal(err)
+		req := httptest.NewRequest("GET", path, nil)
+		req.RemoteAddr = "127.0.0.1:12345"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Errorf("%s loopback status = %d, want 200", path, w.Code)
 		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Errorf("%s loopback status = %d, want 200", path, resp.StatusCode)
-		}
+	}
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"t","messages":[]}`))
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header.Set("Authorization", "Bearer s3cret-token")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("loopback API status = %d, want 200", w.Code)
+	}
+	if hdr := <-headers; hdr.Get("Authorization") != "" {
+		t.Errorf("loopback gateway token leaked upstream: %q", hdr.Get("Authorization"))
 	}
 }
 
-func TestGuardAdminEndpointsLocalOnly(t *testing.T) {
+func TestGuardAdminEndpointsTokenGated(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"ok":true}`))
@@ -915,13 +932,23 @@ func TestGuardAdminEndpointsLocalOnly(t *testing.T) {
 
 	for _, path := range []string{"/", "/ui", "/stats"} {
 		for _, remote := range []string{"192.0.2.1:1234", "10.0.0.5:4321"} {
+			// Remote admin without a token is rejected.
 			req := httptest.NewRequest("GET", path, nil)
 			req.RemoteAddr = remote
-			req.Header.Set("X-Silphium-Token", "s3cret-token")
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, req)
-			if w.Code != http.StatusForbidden {
-				t.Errorf("%s from %s (even with token): status = %d, want 403", path, remote, w.Code)
+			if w.Code != http.StatusUnauthorized {
+				t.Errorf("%s from %s without token: status = %d, want 401", path, remote, w.Code)
+			}
+
+			// Remote admin with a valid token is allowed (trusted LAN).
+			req = httptest.NewRequest("GET", path, nil)
+			req.RemoteAddr = remote
+			req.Header.Set("X-Silphium-Token", "s3cret-token")
+			w = httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if w.Code != http.StatusOK {
+				t.Errorf("%s from %s with token: status = %d, want 200", path, remote, w.Code)
 			}
 		}
 	}
@@ -955,13 +982,16 @@ func TestGuardNoTokenBackwardCompatible(t *testing.T) {
 		t.Errorf("unauthenticated API with no token configured: status = %d, want 200", w.Code)
 	}
 
-	// Dashboard/metrics are still local-only even without a token.
-	req = httptest.NewRequest("GET", "/stats", nil)
-	req.RemoteAddr = "10.0.0.5:4321"
-	w = httptest.NewRecorder()
-	h.ServeHTTP(w, req)
-	if w.Code != http.StatusForbidden {
-		t.Errorf("/stats from remote without token: status = %d, want 403", w.Code)
+	// With no token configured (trusted LAN), dashboard/metrics are reachable
+	// from other machines too.
+	for _, path := range []string{"/", "/ui", "/stats"} {
+		req = httptest.NewRequest("GET", path, nil)
+		req.RemoteAddr = "10.0.0.5:4321"
+		w = httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Errorf("%s from remote without token: status = %d, want 200", path, w.Code)
+		}
 	}
 }
 

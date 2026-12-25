@@ -56,11 +56,21 @@ It writes `~/.silphium/config.toml` with defaults, installs SurrealDB if missing
 To share one machine's Gateway across several computers:
 
 ```sh
-# Server: Gateway listens on all interfaces (local agents still use 127.0.0.1);
-# restarts an already-running Gateway so the new listener takes effect
-silphium setup --gateway-host 0.0.0.0 --gateway-token <token>
+# Option A (recommended): device_code login, token issued automatically
+# Server: Gateway listens on all interfaces and requires auth for remote clients
+# (local loopback requests stay exempt)
+silphium setup --gateway-host 0.0.0.0 --gateway-auth device
 
-# Client: agents and chat use the remote Gateway; no local Gateway is started
+# Client: point at the remote Gateway; if auth is required and no valid token is
+# saved, setup starts device_code login automatically. Open the URL, approve the
+# code in a browser, and the issued token is saved into the client config
+silphium setup --gateway http://192.168.1.10:20188
+
+# Re-login on its own (token revoked, new device, or re-authorization)
+silphium login --gateway http://192.168.1.10:20188
+
+# Option B: static shared token
+silphium setup --gateway-host 0.0.0.0 --gateway-token <token>
 silphium setup --gateway http://192.168.1.10:20188 --gateway-token <token>
 
 # Client: go back to the local Gateway
@@ -69,7 +79,9 @@ silphium setup --gateway http://127.0.0.1:20188
 
 `--gateway` persists `gateway.url` in `~/.silphium/config.toml`; `silphium chat` probes that address when `SILPHIUM_BASE_URL` is unset.
 
-`--gateway-token` persists `gateway.token` (use the same value on server and clients; at least 8 characters; pass an explicit empty string to clear). When a token is configured, every API request except `/health` must send it via `X-Silphium-Token`, `Authorization: Bearer`, or `x-api-key`; the Gateway strips that credential before forwarding upstream. `silphium setup` also writes the token into Claude Code (`ANTHROPIC_AUTH_TOKEN`), Codex (`experimental_bearer_token`), opencode/Qoder CN (`apiKey`), and `silphium chat`. `/stats` and `/ui` remain local-loopback only. Without a token the Gateway stays unauthenticated for backward compatibility, and prints a warning when bound to a non-loopback address — set a token when sharing. `~/.silphium/config.toml` is written with mode `0600`.
+`--gateway-auth device` persists `gateway.auth`: remote requests must carry a valid token, and clients log in through the RFC 8628 Device Authorization Grant (`POST /auth/device/code`, `POST /auth/device/token`, and the `/auth/device` browser verification page). The user code expires after 5 minutes, is single-use, and approval attempts are rate-limited. On approval the Gateway issues an `sph_...` token, storing only its SHA-256 hash in `~/.silphium/gateway/tokens.json` (`0600`); the client saves the plaintext token as `gateway.token` and writes it into the agent configs. Use `silphium gateway tokens list` to inspect issued tokens and `silphium gateway tokens revoke <id>` to revoke one (effective immediately in a running Gateway). `silphium setup --gateway <remote-url>` probes the remote `/auth/status`: when auth is required and no valid token is saved it runs device_code login automatically, and skips it when the saved token is still valid. `silphium login --gateway <remote-url>` re-runs the login at any time.
+
+`--gateway-token` persists `gateway.token` (a static secret shared by server and clients; at least 8 characters; pass an explicit empty string to clear). When `gateway.token` is set or `gateway.auth = "device"`, remote requests to every route except `/health` and the `/auth/*` login endpoints (including `/stats` and `/ui`) must send a valid token — static or device-issued — via `X-Silphium-Token`, `Authorization: Bearer`, or `x-api-key`; local loopback requests stay exempt (single-user machine); the Gateway strips that credential before forwarding upstream. `silphium setup` also writes the token into Claude Code (`ANTHROPIC_AUTH_TOKEN`), Codex (`experimental_bearer_token`), opencode/Qoder CN (`apiKey`), and `silphium chat`. Without a token and without `gateway.auth = "device"` the Gateway stays unauthenticated for backward compatibility (trusted LAN sharing), and prints a warning when bound to a non-loopback address — enable device auth or set a token when sharing. `~/.silphium/config.toml` is written with mode `0600`.
 
 ## Dependencies
 
@@ -168,7 +180,8 @@ Configuration file: `~/.silphium/config.toml` (created with defaults on first ru
   upstream = "http://127.0.0.1:10178/v1"
   host = "127.0.0.1"        # set to "0.0.0.0" for remote access
   url = ""                  # optional shared Gateway URL, e.g. "http://192.168.1.10:20188"
-  token = ""                # optional shared access token (recommended for remote sharing)
+  token = ""                # optional static access token (clients also store the device_code-issued token here)
+  auth = ""                 # optional: "device" enables device_code login auth (recommended for remote sharing)
   compress = true
   compress_min = 1500
   compress_keep = 4

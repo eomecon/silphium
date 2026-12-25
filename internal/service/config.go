@@ -39,14 +39,32 @@ type GatewayConfig struct {
 	// that share another machine's gateway instead of running their own. When
 	// empty, clients use the local listen address (Host:Port).
 	URL string `toml:"url"`
-	// Token is an optional shared secret. When non-empty, API clients must send
-	// it (Authorization: Bearer, X-Silphium-Token or x-api-key); when empty the
-	// gateway accepts unauthenticated requests for backward compatibility.
-	Token        string `toml:"token"`
+	// Token is an optional shared secret. When non-empty, remote API clients
+	// must send it (Authorization: Bearer, X-Silphium-Token or x-api-key);
+	// when empty the gateway accepts unauthenticated requests for backward
+	// compatibility.
+	Token string `toml:"token"`
+	// Auth selects the authentication mode. Empty or "none" keeps the legacy
+	// behavior (a token is required only when gateway.token is set). "device"
+	// requires a token for remote requests and lets clients obtain one with
+	// the OAuth 2.0 Device Authorization Grant (RFC 8628) endpoints.
+	Auth string `toml:"auth"`
+	// TokenFile overrides where issued device tokens are stored. Empty uses
+	// GatewayTokensPath(); not serialized to config.toml.
+	TokenFile    string `toml:"-"`
 	Compress     bool   `toml:"compress"`
 	CompressMin  int    `toml:"compress_min"`
 	CompressKeep int    `toml:"compress_keep"`
 	LogFile      string `toml:"log_file"`
+}
+
+// AuthRequired reports whether remote requests must present a valid gateway
+// token. Static token auth and device-code auth both enable it.
+func (g GatewayConfig) AuthRequired() bool {
+	if strings.TrimSpace(g.Token) != "" {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(g.Auth), "device")
 }
 
 // IsWildcardHost reports whether host listens on every interface rather than
@@ -190,4 +208,10 @@ func HomeDir() string {
 // ConfigPath returns the default config file path.
 func ConfigPath() string {
 	return filepath.Join(HomeDir(), ".silphium", "config.toml")
+}
+
+// GatewayTokensPath returns the default file where device-login tokens issued
+// by this gateway are stored (hashed, never in plaintext).
+func GatewayTokensPath() string {
+	return filepath.Join(HomeDir(), ".silphium", "gateway", "tokens.json")
 }

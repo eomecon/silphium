@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.5.4 - 2026-12-25
+
+这一版为 Gateway 增加 `device_code` 登录与自动下发 token，远程共享不再需要手工分发静态 token。
+
+- **Device Authorization Grant 登录（RFC 8628）**：
+  - 新增 `POST /auth/device/code`、`GET /auth/device`（浏览器验证页）、`POST /auth/device/approve`、`POST /auth/device/token` 与 `GET /auth/status` 端点。
+  - 验证码 `XXXX-XXXX`、5 分钟有效、一次性使用；验证页支持批准/拒绝、错误次数限流与待处理会话上限。
+  - 批准后签发 `sph_...` token；服务端仅保存 SHA-256 哈希到 `~/.silphium/gateway/tokens.json`（`0600`），客户端将明文 token 保存到本机配置。
+  - 新增 `silphium gateway tokens list` 与 `silphium gateway tokens revoke <id>`；运行中的 Gateway 会感知文件变化并立即吊销。
+- **Gateway 鉴权配置**：
+  - 新增 `gateway.auth` 与 `silphium setup --gateway-auth device|none`；`device` 模式要求远程请求携带有效 token，静态 `gateway.token` 与 device 签发 token 可并存。
+  - 鉴权策略：`/health` 与 `/auth/*` 登录端点开放；本机回环请求免 token；远程请求在启用鉴权时需携带 token，命中后在转发上游前剥离凭据头。
+  - 修复 `gateway run` 子进程未继承 `gateway.token` / `gateway.auth` 配置的问题。
+- **客户端自动登录**：
+  - 新增 `silphium login --gateway <远程地址>`：发起 device_code 登录，提示浏览器验证地址与验证码，轮询至批准后自动保存 `gateway.token` 并写入各 agent 配置。
+  - `silphium setup --gateway <远程地址>` 自动探测远程 `/auth/status`：需要鉴权且本地无有效 token 时自动走 device_code 登录，已有有效 token 则跳过（幂等）。
+  - 新增 `--name` 设备名称、`--agent` / `--no-agents` 选项。
+- **文档与测试**：
+  - README 中英文说明同步更新（device_code 推荐流程、静态 token 备用方式、配置项与 `login` 用法）。
+  - 补充设备授权流程、拒绝/过期/限流、token 存储与吊销、客户端登录与 setup 自动登录、配置校验等用例。
+
 ## 0.5.3 - 2026-12-25
 
 这一版为 Gateway 增加远程共享能力与可选 token 鉴权，并升级 Go 工具链。

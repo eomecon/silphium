@@ -15,12 +15,14 @@ import (
 
 func runGateway(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: silphium gateway <start|stop|status|restart|reload|run>")
+		return fmt.Errorf("usage: silphium gateway <start|stop|status|restart|reload|run|tokens>")
 	}
 
 	switch args[0] {
 	case "run":
 		return runGatewayServer(args[1:])
+	case "tokens":
+		return runGatewayTokens(args[1:])
 	case "start", "stop", "status", "restart", "reload":
 		// service-managed commands
 	default:
@@ -121,6 +123,9 @@ func runGatewayServer(args []string) error {
 		CompressMin:  *compressMin,
 		CompressKeep: *compressKeep,
 		LogFile:      cfg.Gateway.LogFile,
+		Token:        cfg.Gateway.Token,
+		Auth:         cfg.Gateway.Auth,
+		URL:          cfg.Gateway.URL,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -162,6 +167,45 @@ func applyGatewayStartFlags(cmd string, cfg *service.Config, args []string) erro
 	cfg.Gateway.Host = strings.TrimSpace(*host)
 	cfg.Gateway.Port = *port
 	return nil
+}
+
+// runGatewayTokens lists or revokes tokens issued by device_code logins.
+func runGatewayTokens(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: silphium gateway tokens <list|revoke <id>>")
+	}
+	path := service.GatewayTokensPath()
+	switch args[0] {
+	case "list", "ls":
+		records, err := gateway.ListTokens(path)
+		if err != nil {
+			return fmt.Errorf("读取 token 列表失败: %w", err)
+		}
+		if len(records) == 0 {
+			fmt.Println("没有已签发的 device token")
+			return nil
+		}
+		fmt.Printf("%-10s %-24s %s\n", "ID", "CREATED", "NAME")
+		for _, rec := range records {
+			fmt.Printf("%-10s %-24s %s\n", rec.ID, rec.CreatedAt.Local().Format("2006-01-02 15:04:05"), rec.Name)
+		}
+		return nil
+	case "revoke", "rm":
+		if len(args) < 2 {
+			return fmt.Errorf("usage: silphium gateway tokens revoke <id>")
+		}
+		removed, err := gateway.RevokeToken(path, args[1])
+		if err != nil {
+			return fmt.Errorf("吊销 token 失败: %w", err)
+		}
+		if !removed {
+			return fmt.Errorf("未找到 token: %s", args[1])
+		}
+		fmt.Printf("✓ 已吊销 token %s\n", args[1])
+		return nil
+	default:
+		return fmt.Errorf("unknown tokens command: %s (usage: silphium gateway tokens <list|revoke <id>>)", args[0])
+	}
 }
 
 // reloadGatewayFromFile re-reads the config file and applies the hot-reloadable

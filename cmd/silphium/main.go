@@ -69,6 +69,8 @@ func run(args []string) error {
 		return runGateway(args[1:])
 	case "setup":
 		return runSetup(args[1:])
+	case "login":
+		return runLogin(args[1:])
 	case "version", "-v", "--version":
 		fmt.Println(version)
 		return nil
@@ -90,8 +92,9 @@ func usage() {
   silphium prune    释放长期没用过的会话（默认 dry-run）
   silphium update   换二进制并迁移 schema（一条命令完成升级）
   silphium db       管理 SurrealDB（start/stop/status/restart/reload/schema）
-  silphium gateway  管理 API 网关（start/stop/status/restart/reload，start/restart 可带 --host/--port）
+  silphium gateway  管理 API 网关（start/stop/status/restart/reload/tokens，start/restart 可带 --host/--port）
   silphium setup    新机器一键初始化（配置 + surreal + DB + schema + 网关 + agent 配置）
+  silphium login    通过 device_code 登录远程 Gateway 并自动保存下发的 token
   silphium version  打印版本
 
 sessions 参数:
@@ -110,10 +113,22 @@ setup 参数:
                  本机地址则清空远程配置、恢复本地 Gateway
   --gateway-token  Gateway 共享访问 token（服务端与客户端填同一个值，至少 8 个字符；
                  显式传空字符串可清除）
+  --gateway-auth   Gateway 认证模式：device 启用 device_code 登录并要求远程请求带 token；
+                 none 关闭（默认）。显式传空字符串等价于 none
+
+login 参数:
+  --gateway     Gateway 地址（如 http://192.168.1.10:20188）；默认使用配置里的 gateway.url
+  --name        设备名称，显示在服务端 token 列表里（默认主机名）
+  --agent       只配置指定 agent（同 setup）
+  --no-agents   只保存 token，不修改 agent 配置
 
 gateway 参数:
   start/restart 支持 --host、--port 临时覆盖配置（持久生效请改 config.toml 或 setup --gateway-host）
-  远程共享：一台机器 silphium setup --gateway-host 0.0.0.0 --gateway-token <token>，其他机器
+  tokens list | tokens revoke <id>  查看/吊销 device_code 登录签发的 token
+  远程共享（device_code 登录）：服务端 silphium setup --gateway-host 0.0.0.0 --gateway-auth device，
+  其他机器 silphium setup --gateway http://<主机IP>:20188（自动拉起浏览器验证码流程并下发 token），
+  或 silphium login --gateway http://<主机IP>:20188 单独登录
+  远程共享（静态 token）：服务端 silphium setup --gateway-host 0.0.0.0 --gateway-token <token>，其他机器
   silphium setup --gateway http://<主机IP>:20188 --gateway-token <token>
 
 update 参数:

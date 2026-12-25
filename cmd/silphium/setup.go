@@ -90,16 +90,20 @@ func runSetup(args []string) error {
 	gatewayHost := fs.String("gateway-host", "", "Gateway 监听地址写入配置，远程访问用 0.0.0.0")
 	gatewayFlag := fs.String("gateway", "", "Gateway 地址；多台电脑共享远程 Gateway 时指定（如 http://192.168.1.10:20188），本机地址则恢复本地 Gateway")
 	gatewayToken := fs.String("gateway-token", "", "Gateway 共享访问 token；服务端与客户端填同一个即可，显式传空字符串可清除")
+	gatewayAuth := fs.String("gateway-auth", "", "Gateway 认证模式：device 启用 device_code 登录并要求远程请求带 token；none 关闭")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *skipAgents && len(agents.names) > 0 {
 		return fmt.Errorf("--no-agents 与 --agent 不能同时使用")
 	}
-	tokenSet := false
+	tokenSet, authSet := false, false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "gateway-token" {
+		switch f.Name {
+		case "gateway-token":
 			tokenSet = true
+		case "gateway-auth":
+			authSet = true
 		}
 	})
 	// Validate the gateway flags before any side effect so a typo does not leave
@@ -118,6 +122,14 @@ func runSetup(args []string) error {
 			return err
 		}
 	}
+	newGatewayAuth := ""
+	if authSet {
+		auth, err := normalizeGatewayAuth(*gatewayAuth)
+		if err != nil {
+			return err
+		}
+		newGatewayAuth = auth
+	}
 	newGatewayHost := strings.TrimSpace(*gatewayHost)
 	if *gatewayHost != "" {
 		if err := validateGatewayHost(newGatewayHost); err != nil {
@@ -134,8 +146,8 @@ func runSetup(args []string) error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
-	gatewayChange := applySetupGatewayFlags(cfg, newGatewayHost, newGatewayURL, newGatewayToken, tokenSet)
-	if gatewayChange.hostChanged || gatewayChange.urlChanged || gatewayChange.tokenChanged {
+	gatewayChange := applySetupGatewayFlags(cfg, newGatewayHost, newGatewayURL, newGatewayToken, newGatewayAuth, tokenSet, authSet)
+	if gatewayChange.hostChanged || gatewayChange.urlChanged || gatewayChange.tokenChanged || gatewayChange.authChanged {
 		if err := service.SaveConfig(service.ConfigPath(), cfg); err != nil {
 			return fmt.Errorf("save config: %w", err)
 		}
@@ -154,6 +166,13 @@ func runSetup(args []string) error {
 				fmt.Printf("✓ config: gateway.token set\n")
 			} else {
 				fmt.Printf("✓ config: gateway.token cleared\n")
+			}
+		}
+		if gatewayChange.authChanged {
+			if cfg.Gateway.Auth == "" {
+				fmt.Printf("✓ config: gateway.auth -> none\n")
+			} else {
+				fmt.Printf("✓ config: gateway.auth -> %s\n", cfg.Gateway.Auth)
 			}
 		}
 	}
@@ -209,8 +228,19 @@ func runSetup(args []string) error {
 		} else {
 			fmt.Printf("- gateway: using shared %s (local gateway not started)\n", cfg.Gateway.URL)
 		}
+		tokenChanged, err := resolveRemoteGatewayToken(ctx, cfg, cfg.Gateway.URL, "", os.Stdout)
+		if err != nil {
+			return err
+		}
+		if tokenChanged {
+			if err := service.SaveConfig(service.ConfigPath(), cfg); err != nil {
+				return fmt.Errorf("save config: %w", err)
+			}
+			gatewayChange.tokenChanged = true
+			fmt.Printf("✓ config: gateway.token <- device_code 登录签发（已保存）\n")
+		}
 	case gwSvc.IsRunning():
-		if gatewayChange.hostChanged || gatewayChange.tokenChanged {
+		if gatewayChange.hostChanged || gatewayChange.tokenChanged || gatewayChange.authChanged {
 			if err := gwSvc.Restart(ctx); err != nil {
 				return fmt.Errorf("restart gateway: %w", err)
 			}
@@ -244,13 +274,20 @@ func runSetup(args []string) error {
 	fmt.Println("Ready. Try: silphium chat")
 	fmt.Printf("Dashboard: %s/ui\n", strings.TrimRight(gwURL, "/"))
 	if !remoteGateway && service.IsWildcardHost(cfg.Gateway.Host) {
-		if cfg.Gateway.Token != "" {
-			fmt.Printf("Remote access: gateway listening on %s with token auth; other machines can run "+
-				"`silphium setup --gateway http://<this-machine-ip>:%d --gateway-token <token>`\n",
+		switch {
+		case cfg.Gateway.AuthRequired() && cfg.Gateway.Token == "":
+			fmt.Printf("Remote access: gateway listening on %s with auth required; other machines run "+
+				"`silphium setup --gateway http://<this-machine-ip>:%d` and approve the device_code login in a browser "+
+				"(token is issued automatically)\n",
 				cfg.Gateway.ListenAddr(), cfg.Gateway.Port)
-		} else {
-			fmt.Printf("Remote access: gateway listening on %s WITHOUT a token; other machines can run "+
-				"`silphium setup --gateway http://<this-machine-ip>:%d` (set --gateway-token to require auth)\n",
+		case cfg.Gateway.Token != "":
+			fmt.Printf("Remote access: gateway listening on %s with token auth; other machines can run "+
+				"`silphium setup --gateway http://<this-machine-ip>:%d` (device_code login) or pass --gateway-token <token>\n",
+				cfg.Gateway.ListenAddr(), cfg.Gateway.Port)
+		default:
+			fmt.Printf("Remote access: gateway listening on %s WITHOUT auth; other machines can run "+
+				"`silphium setup --gateway http://<this-machine-ip>:%d` (set --gateway-auth device to require device_code login, "+
+				"or --gateway-token to require a shared token)\n",
 				cfg.Gateway.ListenAddr(), cfg.Gateway.Port)
 		}
 	}
@@ -262,15 +299,16 @@ type setupGatewayChange struct {
 	hostChanged   bool
 	urlChanged    bool
 	tokenChanged  bool
+	authChanged   bool
 	remoteGateway bool
 }
 
 // applySetupGatewayFlags applies --gateway-host / --gateway / --gateway-token
-// to cfg. A local --gateway URL clears the shared gateway setting, so the
-// machine falls back to its own gateway. A shared gateway skips local gateway
-// startup unless --gateway-host was given explicitly (the machine is serving
-// that gateway).
-func applySetupGatewayFlags(cfg *service.Config, newGatewayHost, newGatewayURL, newGatewayToken string, tokenSet bool) setupGatewayChange {
+// / --gateway-auth to cfg. A local --gateway URL clears the shared gateway
+// setting, so the machine falls back to its own gateway. A shared gateway
+// skips local gateway startup unless --gateway-host was given explicitly (the
+// machine is serving that gateway).
+func applySetupGatewayFlags(cfg *service.Config, newGatewayHost, newGatewayURL, newGatewayToken, newGatewayAuth string, tokenSet, authSet bool) setupGatewayChange {
 	change := setupGatewayChange{}
 	if newGatewayHost != "" && cfg.Gateway.Host != newGatewayHost {
 		cfg.Gateway.Host = newGatewayHost
@@ -291,8 +329,25 @@ func applySetupGatewayFlags(cfg *service.Config, newGatewayHost, newGatewayURL, 
 		cfg.Gateway.Token = newGatewayToken
 		change.tokenChanged = true
 	}
+	if authSet && cfg.Gateway.Auth != newGatewayAuth {
+		cfg.Gateway.Auth = newGatewayAuth
+		change.authChanged = true
+	}
 	change.remoteGateway = cfg.Gateway.URL != "" && newGatewayHost == ""
 	return change
+}
+
+// normalizeGatewayAuth maps --gateway-auth values to the stored form:
+// "device" enables device_code login auth, "none" (or empty) disables it.
+func normalizeGatewayAuth(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "none", "off":
+		return "", nil
+	case "device", "device_code", "device-code":
+		return "device", nil
+	default:
+		return "", fmt.Errorf("--gateway-auth 只支持 device 或 none，收到 %q", raw)
+	}
 }
 
 // validateGatewayToken checks that token is a usable shared secret: long

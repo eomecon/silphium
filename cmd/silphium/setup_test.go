@@ -532,6 +532,9 @@ func TestSetupFlagValidationFailsBeforeSideEffects(t *testing.T) {
 	if err := runSetup([]string{"--gateway-host", "0.0.0.0:20188"}); err == nil {
 		t.Error("--gateway-host with port should be rejected")
 	}
+	if err := runSetup([]string{"--gateway-auth", "bogus"}); err == nil {
+		t.Error("unknown --gateway-auth value should be rejected")
+	}
 }
 
 func TestValidateGatewayHost(t *testing.T) {
@@ -585,7 +588,7 @@ func TestNormalizeGatewayURL(t *testing.T) {
 func TestApplySetupGatewayFlags(t *testing.T) {
 	// --gateway-host persists the listen address and keeps a local gateway.
 	cfg := service.DefaultConfig()
-	change := applySetupGatewayFlags(cfg, "0.0.0.0", "", "", false)
+	change := applySetupGatewayFlags(cfg, "0.0.0.0", "", "", "", false, false)
 	if !change.hostChanged || change.urlChanged || change.remoteGateway {
 		t.Fatalf("host change = %+v, want hostChanged only", change)
 	}
@@ -594,7 +597,7 @@ func TestApplySetupGatewayFlags(t *testing.T) {
 	}
 
 	// A shared gateway URL is persisted and switches to remote mode.
-	shared := applySetupGatewayFlags(cfg, "", "http://192.168.1.10:20188", "", false)
+	shared := applySetupGatewayFlags(cfg, "", "http://192.168.1.10:20188", "", "", false, false)
 	if shared.hostChanged || !shared.urlChanged || !shared.remoteGateway {
 		t.Fatalf("shared change = %+v, want urlChanged + remoteGateway", shared)
 	}
@@ -602,13 +605,13 @@ func TestApplySetupGatewayFlags(t *testing.T) {
 		t.Errorf("cfg = url %q base %q, want shared URL", cfg.Gateway.URL, cfg.Gateway.BaseURL())
 	}
 	// Repeating the same shared URL is a no-op.
-	again := applySetupGatewayFlags(cfg, "", "http://192.168.1.10:20188", "", false)
+	again := applySetupGatewayFlags(cfg, "", "http://192.168.1.10:20188", "", "", false, false)
 	if again.urlChanged || !again.remoteGateway {
 		t.Errorf("repeat change = %+v, want no change but still remote", again)
 	}
 
 	// A local gateway URL clears the shared setting and returns to local mode.
-	back := applySetupGatewayFlags(cfg, "", "http://127.0.0.1:20188", "", false)
+	back := applySetupGatewayFlags(cfg, "", "http://127.0.0.1:20188", "", "", false, false)
 	if !back.urlChanged || back.remoteGateway {
 		t.Fatalf("back change = %+v, want urlChanged and local mode", back)
 	}
@@ -618,12 +621,58 @@ func TestApplySetupGatewayFlags(t *testing.T) {
 
 	// Explicit --gateway-host forces local gateway mode even with a shared URL.
 	cfg2 := service.DefaultConfig()
-	both := applySetupGatewayFlags(cfg2, "0.0.0.0", "http://192.168.1.10:20188", "", false)
+	both := applySetupGatewayFlags(cfg2, "0.0.0.0", "http://192.168.1.10:20188", "", "", false, false)
 	if !both.hostChanged || !both.urlChanged || both.remoteGateway {
 		t.Errorf("both change = %+v, want host+url change and local mode", both)
 	}
 	if cfg2.Gateway.BaseURL() != "http://192.168.1.10:20188" {
 		t.Errorf("BaseURL = %q, want shared URL for clients", cfg2.Gateway.BaseURL())
+	}
+}
+
+func TestApplySetupGatewayFlagsAuth(t *testing.T) {
+	cfg := service.DefaultConfig()
+	set := applySetupGatewayFlags(cfg, "", "", "", "device", false, true)
+	if !set.authChanged || cfg.Gateway.Auth != "device" || !cfg.Gateway.AuthRequired() {
+		t.Fatalf("auth set = %+v auth=%q, want device", set, cfg.Gateway.Auth)
+	}
+	// Same value is a no-op.
+	same := applySetupGatewayFlags(cfg, "", "", "", "device", false, true)
+	if same.authChanged {
+		t.Errorf("same auth change = %+v, want no change", same)
+	}
+	// Not passing the flag keeps the stored value.
+	unset := applySetupGatewayFlags(cfg, "", "", "", "", false, false)
+	if unset.authChanged || cfg.Gateway.Auth != "device" {
+		t.Errorf("unset auth change = %+v auth=%q, want untouched", unset, cfg.Gateway.Auth)
+	}
+	// Explicit none clears it.
+	cleared := applySetupGatewayFlags(cfg, "", "", "", "", false, true)
+	if !cleared.authChanged || cfg.Gateway.Auth != "" || cfg.Gateway.AuthRequired() {
+		t.Errorf("cleared auth change = %+v auth=%q, want disabled", cleared, cfg.Gateway.Auth)
+	}
+}
+
+func TestNormalizeGatewayAuth(t *testing.T) {
+	good := map[string]string{
+		"":              "",
+		"none":          "",
+		"off":           "",
+		"device":        "device",
+		"Device":        "device",
+		"device_code":   "device",
+		" device-code ": "device",
+	}
+	for raw, want := range good {
+		got, err := normalizeGatewayAuth(raw)
+		if err != nil || got != want {
+			t.Errorf("normalizeGatewayAuth(%q) = %q, %v; want %q", raw, got, err, want)
+		}
+	}
+	for _, raw := range []string{"token", "oauth", "true"} {
+		if _, err := normalizeGatewayAuth(raw); err == nil {
+			t.Errorf("normalizeGatewayAuth(%q) should error", raw)
+		}
 	}
 }
 
@@ -642,22 +691,22 @@ func TestValidateGatewayToken(t *testing.T) {
 
 func TestApplySetupGatewayFlagsToken(t *testing.T) {
 	cfg := service.DefaultConfig()
-	set := applySetupGatewayFlags(cfg, "", "", "s3cret-token", true)
+	set := applySetupGatewayFlags(cfg, "", "", "s3cret-token", "", true, false)
 	if !set.tokenChanged || cfg.Gateway.Token != "s3cret-token" {
 		t.Fatalf("set change = %+v token=%q, want tokenChanged", set, cfg.Gateway.Token)
 	}
 	// Passing the same token is a no-op.
-	same := applySetupGatewayFlags(cfg, "", "", "s3cret-token", true)
+	same := applySetupGatewayFlags(cfg, "", "", "s3cret-token", "", true, false)
 	if same.tokenChanged {
 		t.Errorf("same token change = %+v, want no change", same)
 	}
 	// Not passing the flag keeps the stored token.
-	unset := applySetupGatewayFlags(cfg, "", "", "", false)
+	unset := applySetupGatewayFlags(cfg, "", "", "", "", false, false)
 	if unset.tokenChanged || cfg.Gateway.Token != "s3cret-token" {
 		t.Errorf("unset change = %+v token=%q, want untouched", unset, cfg.Gateway.Token)
 	}
 	// Explicit empty string clears the token.
-	cleared := applySetupGatewayFlags(cfg, "", "", "", true)
+	cleared := applySetupGatewayFlags(cfg, "", "", "", "", true, false)
 	if !cleared.tokenChanged || cfg.Gateway.Token != "" {
 		t.Errorf("clear change = %+v token=%q, want cleared", cleared, cfg.Gateway.Token)
 	}
