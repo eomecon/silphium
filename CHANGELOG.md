@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0 - 2026-12-25
+
+这一版把上下文压缩从「渐进式」改为「事件式锁定」，并增加压缩缓存表与回收联动的接口。
+
+- **事件式锁定**：超出预算时一次性压缩到安全水位（默认 60%，`SILPHIUM_COMPACT_WATERMARK` 可调），压缩结果写入 `conversation_summary` 并锁定（`locked=true`，`version` 行序号）；两次事件之间发送给模型的历史前缀字节级稳定，前缀缓存可命中。
+- **锁定版本与两套版本号**：`conversation_summary.version`（行序号）与 `session.compact_version`（上下文版本，回收后仍单调不回退）；`LockVersion`/`AdoptLegacyTail` 用 SurrealDB 事务语句组 + CAS 冲突处理（多终端并发、回收并发）。
+- **legacy 兼容**：`SILPHIUM_COMPACT_MODE=legacy` 保持旧行为；迁移 `0012_context_lock.surql` 回填旧摘要（幂等，重放零行）。
+- **压缩缓存（M2 预留）**：`0013_compression_cache.surql` 与 `internal/compact/cache.go` 缓存 key 纯函数（内容寻址，暂不在 M1 读取）。
+- **M1 代码评审**：Codex 评审 7/10，F2（冲突结果被事件后处理覆盖）已修。
+
+设计文档与评审记录在 `docs/design/compression-lifecycle/`（PRD v5、技术设计 v2、三轮 PRD 交叉评审 + 技术设计评审 + M1 代码评审、baseline）。
+
 ## 0.4.0 - 2026-12-24
 
 这一版加了服务管理（DB + Gateway）、工具输出压缩代理、指标观测与一键初始化。
