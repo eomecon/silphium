@@ -56,7 +56,7 @@ func (a *App) command(ctx context.Context, line string) {
 	case "/drop":
 		a.confirmCandidate(ctx, fields, false)
 	case "/compact":
-		a.forceCompact(ctx, focusFromLine(line))
+		a.forceCompact(ctx, line)
 	case "/history":
 		a.showHistory(ctx, fields)
 	case "/sessions":
@@ -575,12 +575,24 @@ func (a *App) showHistory(ctx context.Context, fields []string) {
 		return
 	}
 
-	// Get the latest summary to mark covered ranges.
+	// Get the locked version (event) or latest summary (legacy) to mark
+	// covered ranges.
 	var summaryToSeq int
+	var lockedKinds string
+	var lockedVersion int
 	if a.Compactor != nil {
-		summary, found, err := a.Compactor.Latest(ctx, a.sessionID)
-		if err == nil && found {
-			summaryToSeq = summary.ToSeq
+		if !a.Compactor.IsLegacy() {
+			summary, found, err := a.Compactor.Locked(ctx, a.sessionID)
+			if err == nil && found {
+				summaryToSeq = summary.ToSeq
+				lockedKinds = summary.Kind
+				lockedVersion = summary.Version
+			}
+		} else {
+			summary, found, err := a.Compactor.Latest(ctx, a.sessionID)
+			if err == nil && found {
+				summaryToSeq = summary.ToSeq
+			}
 		}
 	}
 
@@ -593,6 +605,14 @@ func (a *App) showHistory(ctx context.Context, fields []string) {
 			marker = " [已摘要]"
 		}
 		fmt.Fprintf(a.Out, "  %d  %s  %s%s\n", turn.Seq, role, content, marker)
+	}
+	if summaryToSeq > 0 && a.Compactor != nil && !a.Compactor.IsLegacy() {
+		if lockedKinds == "stub" {
+			fmt.Fprintf(a.Out, "\nseq ≤ %d 的轮次已锁定（工具占位），原文仍可用 search_turns 检索。\n", summaryToSeq)
+		} else {
+			fmt.Fprintf(a.Out, "\nseq ≤ %d 的轮次已被锁定版本 v%d 覆盖，原文仍可用 search_turns 检索。\n", summaryToSeq, lockedVersion)
+		}
+		return
 	}
 	if summaryToSeq > 0 {
 		fmt.Fprintf(a.Out, "\nseq ≤ %d 的轮次已被压缩进摘要，原文仍可用 search_turns 检索。\n", summaryToSeq)

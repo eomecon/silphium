@@ -137,6 +137,8 @@ scrollback，Enter 发送，Ctrl+J 换行，Ctrl+C 中断当前一轮、连按�
   SILPHIUM_TIMEOUT   请求超时，默认 120s
   SILPHIUM_EXTRACT_MODEL  抽取记忆与写摘要用的小模型，默认 deepseek-v4.1-flash
   SILPHIUM_CONTEXT_BUDGET 历史 token 预算，默认 8000；超了就压缩
+  SILPHIUM_COMPACT_WATERMARK 压缩事件后的安全水位百分比，10–95，默认 60
+  SILPHIUM_COMPACT_MODE 压缩模式：event（默认，事件式锁定）或 legacy（回退到渐进式）
   SILPHIUM_EXEC_ROOT  exec_task 可操作的目录范围，默认当前目录
 
 chat 内的斜杠命令:
@@ -654,15 +656,25 @@ func wireModel(app *cli.App, s *store.Store, memories *memory.Memory, approve fu
 	if err != nil {
 		return cfg, err
 	}
+	watermark, err := watermarkFromEnv()
+	if err != nil {
+		return cfg, err
+	}
+	mode, err := compactModeFromEnv()
+	if err != nil {
+		return cfg, err
+	}
 	compactor := &compact.Compactor{
-		Store:         cli.SummaryStore(s),
-		Summarizer:    compact.NewWriter(client, envOr(extractEnvModel, extract.DefaultModel)),
-		Model:         envOr(extractEnvModel, extract.DefaultModel),
-		MainModel:     cfg.Model,
-		Budget:        budget,
-		FallbackTurns: maxTurns,
-		Extractor:     extractor,
-		OnPreCompress: preCompressSink(memories),
+		Store:            cli.SummaryStore(s),
+		Summarizer:       compact.NewWriter(client, envOr(extractEnvModel, extract.DefaultModel)),
+		Model:            envOr(extractEnvModel, extract.DefaultModel),
+		MainModel:        cfg.Model,
+		Budget:           budget,
+		FallbackTurns:    maxTurns,
+		WatermarkPercent: watermark,
+		Mode:             mode,
+		Extractor:        extractor,
+		OnPreCompress:    preCompressSink(memories),
 	}
 	if os.Getenv("SILPHIUM_COMPACT_DEBUG") != "" {
 		compactor.Logf = func(format string, args ...any) {
@@ -751,6 +763,27 @@ func maxTurnsFromEnv() (int, error) {
 		return 0, fmt.Errorf("SILPHIUM_MAX_TURNS=%q 必须是正整数", raw)
 	}
 	return n, nil
+}
+
+// watermarkFromEnv reads SILPHIUM_COMPACT_WATERMARK: 10..95, default 60.
+func watermarkFromEnv() (int, error) {
+	raw := envOr("SILPHIUM_COMPACT_WATERMARK", strconv.Itoa(compact.DefaultWatermarkPercent))
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < compact.MinWatermarkPercent || n > compact.MaxWatermarkPercent {
+		return 0, fmt.Errorf("SILPHIUM_COMPACT_WATERMARK=%q 只能是 %d–%d 的整数", raw, compact.MinWatermarkPercent, compact.MaxWatermarkPercent)
+	}
+	return n, nil
+}
+
+// compactModeFromEnv reads SILPHIUM_COMPACT_MODE: event (default) or legacy,
+// the rollback switch.
+func compactModeFromEnv() (string, error) {
+	raw := envOr("SILPHIUM_COMPACT_MODE", compact.ModeEvent)
+	switch raw {
+	case compact.ModeEvent, compact.ModeLegacy:
+		return raw, nil
+	}
+	return "", fmt.Errorf("SILPHIUM_COMPACT_MODE=%q 只能是 event 或 legacy", raw)
 }
 
 // contextBudgetFromEnv reads the history token budget for compaction. Same rule

@@ -197,3 +197,87 @@ func (stubSummarizer) ArchiveSummary(context.Context, []store.Turn) (string, []c
 func (stubSummarizer) Propose(context.Context, core.Candidate) (string, error) {
 	return "memory:stub", nil
 }
+
+// TestWatermarkFromEnv pins SILPHIUM_COMPACT_WATERMARK: default 60, the
+// inclusive 10..95 range, and a loud failure on anything else.
+func TestWatermarkFromEnv(t *testing.T) {
+	cases := []struct {
+		name    string
+		value   string
+		set     bool
+		want    int
+		wantErr bool
+	}{
+		{name: "unset is 60", want: 60},
+		{name: "lower bound", value: "10", set: true, want: 10},
+		{name: "upper bound", value: "95", set: true, want: 95},
+		{name: "middle", value: "50", set: true, want: 50},
+		{name: "below range", value: "9", set: true, wantErr: true},
+		{name: "above range", value: "96", set: true, wantErr: true},
+		{name: "zero", value: "0", set: true, wantErr: true},
+		{name: "garbage", value: "abc", set: true, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.set {
+				t.Setenv("SILPHIUM_COMPACT_WATERMARK", tc.value)
+			} else {
+				t.Setenv("SILPHIUM_COMPACT_WATERMARK", "")
+			}
+			got, err := watermarkFromEnv()
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("watermarkFromEnv() = %d, want error", got)
+				}
+				if !strings.Contains(err.Error(), "SILPHIUM_COMPACT_WATERMARK") {
+					t.Fatalf("error %q does not name the variable", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("watermarkFromEnv() error = %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("watermarkFromEnv() = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestCompactModeFromEnv pins SILPHIUM_COMPACT_MODE: event by default, legacy
+// as the rollback switch, anything else rejected with the variable named.
+func TestCompactModeFromEnv(t *testing.T) {
+	cases := []struct {
+		name    string
+		value   string
+		want    string
+		wantErr bool
+	}{
+		{name: "unset is event", want: "event"},
+		{name: "event", value: "event", want: "event"},
+		{name: "legacy", value: "legacy", want: "legacy"},
+		{name: "typo", value: "evnt", wantErr: true},
+		{name: "empty is default", value: "", want: "event"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SILPHIUM_COMPACT_MODE", tc.value)
+			got, err := compactModeFromEnv()
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("compactModeFromEnv() = %q, want error", got)
+				}
+				if !strings.Contains(err.Error(), "SILPHIUM_COMPACT_MODE") {
+					t.Fatalf("error %q does not name the variable", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("compactModeFromEnv() error = %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("compactModeFromEnv() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

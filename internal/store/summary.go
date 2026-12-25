@@ -24,6 +24,52 @@ type Summary struct {
 	Model      string
 	Supersedes string
 	CreatedAt  time.Time
+
+	// Version is the row sequence number inside the session (摘要行序号),
+	// distinct from session.compact_version (上下文版本). Zero for rows written
+	// before 0012 or in legacy mode.
+	Version int
+	// Locked marks the one row that is the locked version of the session.
+	// Never decoded as NONE: only the read path uses it.
+	Locked bool
+	// LockedAt is when the row was locked; nil for backfilled rows and legacy
+	// tails.
+	LockedAt *time.Time
+	// LockedSlot is the unique-index carrier: "<table>:<id>" of the session
+	// while locked, empty otherwise.
+	LockedSlot string
+	// Kind is summary | stub | legacy | "" (NONE before 0012 / legacy rows).
+	Kind string
+	// StubMap is the frozen tool stub map, seq ascending and unique.
+	StubMap []Stub
+	// InputHash is sha256 of the folded turns + files for summary rows; empty
+	// for stub and legacy rows (written as NONE).
+	InputHash string
+	// CacheKey is the compression cache key (M2); empty in M1.
+	CacheKey string
+	// PromptVersion is the PromptVersion constant that wrote the row.
+	PromptVersion string
+	// WatermarkPct is the safe watermark percent in force for the event.
+	WatermarkPct int
+	// FilesHash is reserved for M2; empty in M1.
+	FilesHash string
+	// LegacyTailPending is a read-only marker set by LockedSummary when the
+	// row returned is a legacy tail (locked=false, version NONE) that is newer
+	// than the locked row and must be adopted before the next event. Never
+	// stored.
+	LegacyTailPending bool
+	// LockedBaseVersion is a read-only marker set by LockedSummary: the
+	// version of the locked row (0 when there is none). For a legacy tail it
+	// is the old locked row's version, which AdoptLegacyTail needs as its CAS
+	// expectation and the report shows as the effective locked row version.
+	// Never stored.
+	LockedBaseVersion int
+}
+
+// Stub is one frozen tool-output placeholder in a locked version's stub map.
+type Stub struct {
+	Seq  int    `json:"seq"`
+	Text string `json:"text"`
 }
 
 // summaryRow mirrors the conversation_summary table as it is selected.
@@ -38,6 +84,18 @@ type summaryRow struct {
 	Model      string           `json:"model"`
 	Supersedes *models.RecordID `json:"supersedes"`
 	CreatedAt  time.Time        `json:"created_at"`
+
+	Version       *int       `json:"version"`
+	Locked        *bool      `json:"locked"`
+	LockedAt      *time.Time `json:"locked_at"`
+	LockedSlot    *string    `json:"locked_slot"`
+	Kind          *string    `json:"kind"`
+	StubMap       []Stub     `json:"stub_map"`
+	InputHash     *string    `json:"input_hash"`
+	CacheKey      *string    `json:"cache_key"`
+	PromptVersion *string    `json:"prompt_version"`
+	WatermarkPct  *int       `json:"watermark_pct"`
+	FilesHash     *string    `json:"files_hash"`
 }
 
 func (r summaryRow) summary() Summary {
@@ -57,14 +115,49 @@ func (r summaryRow) summary() Summary {
 	if r.Supersedes != nil {
 		out.Supersedes = recordID(r.Supersedes)
 	}
+	if r.Version != nil {
+		out.Version = *r.Version
+	}
+	if r.Locked != nil {
+		out.Locked = *r.Locked
+	}
+	out.LockedAt = r.LockedAt
+	if r.LockedSlot != nil {
+		out.LockedSlot = *r.LockedSlot
+	}
+	if r.Kind != nil {
+		out.Kind = *r.Kind
+	}
+	out.StubMap = r.StubMap
+	if r.InputHash != nil {
+		out.InputHash = *r.InputHash
+	}
+	if r.CacheKey != nil {
+		out.CacheKey = *r.CacheKey
+	}
+	if r.PromptVersion != nil {
+		out.PromptVersion = *r.PromptVersion
+	}
+	if r.WatermarkPct != nil {
+		out.WatermarkPct = *r.WatermarkPct
+	}
+	if r.FilesHash != nil {
+		out.FilesHash = *r.FilesHash
+	}
 	return out
 }
+
+// summaryColumns is the projection read by every a summary path that needs
+// the locked-version fields (LatestSummary keeps the old column list so its
+// behaviour under legacy mode is unchanged).
+const summaryColumns = `id, session, from_seq, to_seq, content, turns, focus, model, supersedes, created_at,
+		version, locked, locked_at, locked_slot, kind, stub_map, input_hash, cache_key, prompt_version, watermark_pct, files_hash`
 
 // LatestSummary returns the newest summary of a session. found is false when
 // the session has never been compacted, which is not an error.
 func (s *Store) LatestSummary(ctx context.Context, sessionID string) (Summary, bool, error) {
 	rows, err := list[summaryRow](ctx, s.db, `
-		SELECT id, session, from_seq, to_seq, content, turns, focus, model, supersedes, created_at
+		SELECT `+summaryColumns+`
 		FROM conversation_summary
 		WHERE session = type::record($sid)
 		ORDER BY to_seq DESC, created_at DESC LIMIT 1;`,
@@ -106,6 +199,22 @@ func (s *Store) AppendSummary(ctx context.Context, sessionID string, sum Summary
 	if sum.Supersedes != "" {
 		sets = append(sets, `supersedes = type::record($supersedes)`)
 		vars["supersedes"] = sum.Supersedes
+	}
+	// legacy mode writes rows the locked-version read path must recognise as a
+	// legacy tail (locked=false and version NONE), so locked is explicit.
+	sets = append(sets, `locked = $locked`)
+	vars["locked"] = false
+	if sum.Kind != "" {
+		sets = append(sets, `kind = $kind`)
+		vars["kind"] = sum.Kind
+	}
+	if sum.PromptVersion != "" {
+		sets = append(sets, `prompt_version = $promptVersion`)
+		vars["promptVersion"] = sum.PromptVersion
+	}
+	if sum.WatermarkPct > 0 {
+		sets = append(sets, `watermark_pct = $watermarkPct`)
+		vars["watermarkPct"] = sum.WatermarkPct
 	}
 
 	rows, err := list[summaryRow](ctx, s.db,

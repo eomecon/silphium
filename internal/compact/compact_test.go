@@ -20,6 +20,19 @@ type fakeStore struct {
 	next      int
 	appendErr error
 	appends   []Summary
+
+	// event-mode state (design 7.1): sessionVersion is session.compact_version.
+	sessionVersion int
+	// Failure injection for the event path.
+	lockErr      error // LockVersion fails with this (unless conflictOnce fires)
+	adoptErr     error // AdoptLegacyTail fails with this
+	unlockErr    error // LockVersion fails before writing (unlock step)
+	lockReadErr  error // LockedSummary read fails
+	conflictOnce bool  // next LockVersion behaves as a CAS conflict (other terminal won)
+	onConflict   func(*fakeStore)
+	// counters for inspecting calls
+	lockCalls  int
+	adoptCalls int
 }
 
 func (s *fakeStore) LatestSummary(context.Context, string) (Summary, bool, error) {
@@ -35,9 +48,179 @@ func (s *fakeStore) AppendSummary(_ context.Context, _ string, sum Summary) (Sum
 	}
 	s.next++
 	sum.ID = fmt.Sprintf("conversation_summary:%d", s.next)
+	sum.Locked = false
 	s.rows = append(s.rows, sum)
 	s.appends = append(s.appends, sum)
 	return sum, nil
+}
+
+// lockedRow returns the index of the single locked row, or -1.
+func (s *fakeStore) lockedRow() int {
+	for i := len(s.rows) - 1; i >= 0; i-- {
+		if s.rows[i].Locked {
+			return i
+		}
+	}
+	return -1
+}
+
+// legacyTail returns the index of the newest legacy tail (locked=false,
+// Version==0, Kind=="legacy"), or -1.
+func (s *fakeStore) legacyTail() int {
+	best := -1
+	for i := len(s.rows) - 1; i >= 0; i-- {
+		r := s.rows[i]
+		if r.Locked || r.Version != 0 || r.Kind != "legacy" {
+			continue
+		}
+		if best == -1 || r.ToSeq > s.rows[best].ToSeq {
+			best = i
+		}
+	}
+	return best
+}
+
+// lockedRowCount counts rows currently marked locked.
+func (s *fakeStore) lockedRowCount() int {
+	n := 0
+	for _, r := range s.rows {
+		if r.Locked {
+			n++
+		}
+	}
+	return n
+}
+
+// LockedSummary implements the B2 rule: the locked row and the legacy tail
+// compete on to_seq; the tail wins when it is newer (or there is no locked
+// row), with LegacyTailPending set and LockedBaseVersion carrying the locked
+// row's version.
+func (s *fakeStore) LockedSummary(_ context.Context, _ string) (Summary, bool, error) {
+	if s.lockReadErr != nil {
+		return Summary{}, false, s.lockReadErr
+	}
+	li := s.lockedRow()
+	ti := s.legacyTail()
+	if ti >= 0 && (li < 0 || s.rows[ti].ToSeq > s.rows[li].ToSeq) {
+		out := s.rows[ti]
+		out.LegacyTailPending = true
+		if li >= 0 {
+			out.LockedBaseVersion = s.rows[li].Version
+		}
+		return out, true, nil
+	}
+	if li >= 0 {
+		out := s.rows[li]
+		out.LockedBaseVersion = out.Version
+		return out, true, nil
+	}
+	return Summary{}, false, nil
+}
+
+func (s *fakeStore) LegacyTail(_ context.Context, _ string) (Summary, bool, error) {
+	ti := s.legacyTail()
+	if ti < 0 {
+		return Summary{}, false, nil
+	}
+	return s.rows[ti], true, nil
+}
+
+func (s *fakeStore) AdoptLegacyTail(_ context.Context, _ string, expectLockedVersion, expectSessionVersion int) (LockResult, bool, error) {
+	s.adoptCalls++
+	if s.adoptErr != nil {
+		return LockResult{}, false, s.adoptErr
+	}
+	if s.sessionVersion != expectSessionVersion {
+		return LockResult{}, false, ErrRecycleConflict
+	}
+	li := s.lockedRow()
+	ti := s.legacyTail()
+	if ti < 0 || (li >= 0 && s.rows[ti].ToSeq <= s.rows[li].ToSeq) {
+		return LockResult{}, false, nil
+	}
+	if li >= 0 && s.rows[li].Version != expectLockedVersion {
+		return LockResult{}, false, ErrLockConflict
+	}
+	if li < 0 && expectLockedVersion != 0 {
+		return LockResult{}, false, ErrLockConflict
+	}
+	mx := 0
+	for _, r := range s.rows {
+		if r.Version > mx {
+			mx = r.Version
+		}
+	}
+	if li >= 0 {
+		s.rows[li].Locked = false
+		s.rows[li].LockedSlot = ""
+	}
+	s.rows[ti].Locked = true
+	s.rows[ti].Version = mx + 1
+	s.rows[ti].LockedSlot = "session:t"
+	s.rows[ti].LockedAt = time.Now()
+	s.sessionVersion++
+	return LockResult{Row: s.rows[ti], CompactVersion: s.sessionVersion}, true, nil
+}
+
+func (s *fakeStore) LockVersion(_ context.Context, _ string, req LockRequest) (LockResult, error) {
+	s.lockCalls++
+	if s.unlockErr != nil {
+		return LockResult{}, s.unlockErr
+	}
+	if s.lockErr != nil {
+		return LockResult{}, s.lockErr
+	}
+	if s.conflictOnce {
+		s.conflictOnce = false
+		if s.onConflict != nil {
+			s.onConflict(s)
+		}
+		return LockResult{}, ErrLockConflict
+	}
+	if s.sessionVersion != req.ExpectSessionVersion {
+		return LockResult{}, ErrRecycleConflict
+	}
+	li := s.lockedRow()
+	if li >= 0 && s.rows[li].Version != req.ExpectedVersion {
+		return LockResult{}, ErrLockConflict
+	}
+	if li < 0 && (req.ExpectedVersion != 0 || req.ExpectUnlock != 0) {
+		return LockResult{}, ErrLockConflict
+	}
+	if li >= 0 && req.ExpectUnlock != 1 {
+		return LockResult{}, ErrLockConflict
+	}
+	mx := 0
+	for _, r := range s.rows {
+		if r.Version > mx {
+			mx = r.Version
+		}
+	}
+	if li >= 0 {
+		s.rows[li].Locked = false
+		s.rows[li].LockedSlot = ""
+	}
+	row := req.New
+	s.next++
+	row.ID = fmt.Sprintf("conversation_summary:%d", s.next)
+	row.Version = mx + 1
+	row.Locked = true
+	row.LockedSlot = "session:t"
+	row.LockedAt = time.Now()
+	if row.Kind == "stub" {
+		row.InputHash = ""
+		row.CacheKey = ""
+	}
+	if row.StubMap == nil {
+		row.StubMap = []Stub{}
+	}
+	s.rows = append(s.rows, row)
+	s.sessionVersion++
+	return LockResult{Row: row, CompactVersion: s.sessionVersion}, nil
+}
+
+func (s *fakeStore) SessionVersion(context.Context, string) (SessionVersion, error) {
+	return SessionVersion{CompactVersion: s.sessionVersion}, nil
 }
 
 type scripted struct {
@@ -83,7 +266,21 @@ func chat(n, runes int) []Turn {
 	return out
 }
 
+// newCompactor builds a legacy-mode compactor: the existing tests all cover
+// the progressive path, which is what ModeLegacy reproduces.
 func newCompactor(store Store, sum Summarizer, budget int) *Compactor {
+	return &Compactor{
+		Store:      store,
+		Summarizer: sum,
+		MainModel:  "main-model",
+		Model:      "small-model",
+		Budget:     budget,
+		Mode:       ModeLegacy,
+	}
+}
+
+// newEventCompactor builds an event-mode compactor for the event tests.
+func newEventCompactor(store Store, sum Summarizer, budget int) *Compactor {
 	return &Compactor{
 		Store:      store,
 		Summarizer: sum,
@@ -594,13 +791,26 @@ func TestFortyTurnConversationStaysInsideTheBudget(t *testing.T) {
 type lazySummarizer struct {
 	reply    func(Request) string
 	fallback *fakeSummarizer
+	calls    []Request
 }
 
 func (l *lazySummarizer) Summarize(ctx context.Context, req Request) (string, error) {
+	l.calls = append(l.calls, req)
 	if req.Shrink > 0 {
 		return truncateRunes(req.Previous, req.Shrink), nil
 	}
 	return l.reply(req), nil
+}
+
+// fnSummarizer adapts a function that can fail to the Summarizer interface.
+type fnSummarizer struct {
+	fn    func(Request) (string, error)
+	calls []Request
+}
+
+func (f *fnSummarizer) Summarize(_ context.Context, req Request) (string, error) {
+	f.calls = append(f.calls, req)
+	return f.fn(req)
 }
 
 // ---- on_pre_compress ------------------------------------------------------
