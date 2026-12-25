@@ -785,22 +785,27 @@ type responsesToolState struct {
 }
 
 type responsesStream struct {
-	sw              *sseWriter
-	rawID           string
-	model           string
-	fallbackModel   string
-	id              string
-	createdAt       int64
-	sequence        int
-	started         bool
-	stopped         bool
-	textOpen        bool
-	textItemID      string
-	textOutputIndex int
-	textBuf         strings.Builder
-	nextOutputIndex int
-	tools           map[int]*responsesToolState
-	toolOrder       []int
+	sw                   *sseWriter
+	rawID                string
+	model                string
+	fallbackModel        string
+	id                   string
+	createdAt            int64
+	sequence             int
+	started              bool
+	stopped              bool
+	textOpen             bool
+	textItemID           string
+	textOutputIndex      int
+	textBuf              strings.Builder
+	reasoningOpen        bool
+	reasoningItemID      string
+	reasoningOutputIndex int
+	reasoningBuf         strings.Builder
+	reasoningItem        map[string]any
+	nextOutputIndex      int
+	tools                map[int]*responsesToolState
+	toolOrder            []int
 }
 
 func newResponsesStream(sw *sseWriter, model string) *responsesStream {
@@ -854,8 +859,55 @@ func (s *responsesStream) Write(c Chunk) error {
 	if c.Model != "" {
 		s.model = c.Model
 	}
+	if c.Reasoning != "" {
+		if err := s.ensureStart(); err != nil {
+			return err
+		}
+		if !s.reasoningOpen {
+			s.reasoningOpen = true
+			s.reasoningItemID = "rs_" + randomHex(24)
+			s.reasoningOutputIndex = s.nextOutputIndex
+			s.nextOutputIndex++
+			item := map[string]any{
+				"id":      s.reasoningItemID,
+				"type":    "reasoning",
+				"status":  "in_progress",
+				"content": []any{},
+				"summary": []any{},
+			}
+			if err := s.send("response.output_item.added", map[string]any{
+				"output_index": s.reasoningOutputIndex,
+				"item":         item,
+			}); err != nil {
+				return err
+			}
+			if err := s.send("response.content_part.added", map[string]any{
+				"item_id":       s.reasoningItemID,
+				"output_index":  s.reasoningOutputIndex,
+				"content_index": 0,
+				"part": map[string]any{
+					"type": "reasoning_text",
+					"text": "",
+				},
+			}); err != nil {
+				return err
+			}
+		}
+		s.reasoningBuf.WriteString(c.Reasoning)
+		if err := s.send("response.reasoning_text.delta", map[string]any{
+			"item_id":       s.reasoningItemID,
+			"output_index":  s.reasoningOutputIndex,
+			"content_index": 0,
+			"delta":         c.Reasoning,
+		}); err != nil {
+			return err
+		}
+	}
 	if c.Content != "" {
 		if err := s.ensureStart(); err != nil {
+			return err
+		}
+		if err := s.finishReasoning(); err != nil {
 			return err
 		}
 		if !s.textOpen {
@@ -903,6 +955,9 @@ func (s *responsesStream) Write(c Chunk) error {
 		if err := s.ensureStart(); err != nil {
 			return err
 		}
+		if err := s.finishReasoning(); err != nil {
+			return err
+		}
 		state, ok := s.tools[tc.Index]
 		if !ok {
 			state = &responsesToolState{
@@ -947,6 +1002,43 @@ func (s *responsesStream) Write(c Chunk) error {
 	return nil
 }
 
+func (s *responsesStream) finishReasoning() error {
+	if !s.reasoningOpen {
+		return nil
+	}
+	reasoning := s.reasoningBuf.String()
+	if err := s.send("response.reasoning_text.done", map[string]any{
+		"item_id":       s.reasoningItemID,
+		"output_index":  s.reasoningOutputIndex,
+		"content_index": 0,
+		"text":          reasoning,
+	}); err != nil {
+		return err
+	}
+	if err := s.send("response.content_part.done", map[string]any{
+		"item_id":       s.reasoningItemID,
+		"output_index":  s.reasoningOutputIndex,
+		"content_index": 0,
+		"part": map[string]any{
+			"type": "reasoning_text",
+			"text": reasoning,
+		},
+	}); err != nil {
+		return err
+	}
+	item := responsesReasoningItem(s.reasoningItemID, reasoning, "completed")
+	if err := s.send("response.output_item.done", map[string]any{
+		"output_index": s.reasoningOutputIndex,
+		"item":         item,
+	}); err != nil {
+		return err
+	}
+	s.reasoningItem = item
+	s.reasoningOpen = false
+	s.reasoningBuf.Reset()
+	return nil
+}
+
 func (s *responsesStream) Finish(_ string, usage *Usage) error {
 	if s.stopped {
 		return nil
@@ -958,7 +1050,13 @@ func (s *responsesStream) Finish(_ string, usage *Usage) error {
 		index int
 		item  any
 	}
-	entries := make([]outputEntry, 0, 1+len(s.toolOrder))
+	entries := make([]outputEntry, 0, 2+len(s.toolOrder))
+	if err := s.finishReasoning(); err != nil {
+		return err
+	}
+	if s.reasoningItem != nil {
+		entries = append(entries, outputEntry{index: s.reasoningOutputIndex, item: s.reasoningItem})
+	}
 	if s.textOpen {
 		text := s.textBuf.String()
 		if err := s.send("response.output_text.done", map[string]any{

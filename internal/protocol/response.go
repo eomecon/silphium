@@ -9,10 +9,12 @@ import (
 )
 
 type openAIUsageJSON struct {
-	PromptTokens        int `json:"prompt_tokens"`
-	CompletionTokens    int `json:"completion_tokens"`
-	TotalTokens         int `json:"total_tokens"`
-	PromptTokensDetails *struct {
+	PromptTokens          int `json:"prompt_tokens"`
+	CompletionTokens      int `json:"completion_tokens"`
+	TotalTokens           int `json:"total_tokens"`
+	PromptCacheHitTokens  int `json:"prompt_cache_hit_tokens"`
+	PromptCacheMissTokens int `json:"prompt_cache_miss_tokens"`
+	PromptTokensDetails   *struct {
 		CachedTokens int `json:"cached_tokens"`
 	} `json:"prompt_tokens_details"`
 }
@@ -24,6 +26,9 @@ func (u *openAIUsageJSON) canonical() Usage {
 	cached := 0
 	if u.PromptTokensDetails != nil {
 		cached = u.PromptTokensDetails.CachedTokens
+	}
+	if cached == 0 {
+		cached = u.PromptCacheHitTokens
 	}
 	return usageFromOpenAI(u.PromptTokens, u.CompletionTokens, u.TotalTokens, cached)
 }
@@ -262,7 +267,10 @@ func encodeAnthropicResponse(resp *Response, model string) map[string]any {
 
 func encodeResponsesResponse(resp *Response, model string) map[string]any {
 	id := responsesID(resp.ID)
-	output := make([]any, 0, 1+len(resp.ToolCalls))
+	output := make([]any, 0, 2+len(resp.ToolCalls))
+	if resp.Reasoning != "" {
+		output = append(output, responsesReasoningItem("rs_"+randomHex(24), resp.Reasoning, "completed"))
+	}
 	if resp.Content != "" {
 		output = append(output, responsesMessageItem("msg_"+randomHex(24), resp.Content, "completed"))
 	}
@@ -333,6 +341,18 @@ func responsesFunctionItem(id, callID, name, arguments, status string) map[strin
 		"call_id":   callID,
 		"name":      name,
 		"arguments": arguments,
+	}
+}
+
+func responsesReasoningItem(id, text, status string) map[string]any {
+	return map[string]any{
+		"id":     id,
+		"type":   "reasoning",
+		"status": status,
+		"content": []any{
+			map[string]any{"type": "reasoning_text", "text": text},
+		},
+		"summary": []any{},
 	}
 }
 

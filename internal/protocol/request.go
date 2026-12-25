@@ -500,12 +500,15 @@ func encodeAnthropicRequest(req *Request) map[string]any {
 			}
 		case "assistant":
 			var blocks []any
-			if m.Reasoning != "" && m.ReasoningSignature != "" {
-				blocks = append(blocks, map[string]any{
-					"type":      "thinking",
-					"thinking":  m.Reasoning,
-					"signature": m.ReasoningSignature,
-				})
+			if m.Reasoning != "" {
+				block := map[string]any{
+					"type":     "thinking",
+					"thinking": m.Reasoning,
+				}
+				if m.ReasoningSignature != "" {
+					block["signature"] = m.ReasoningSignature
+				}
+				blocks = append(blocks, block)
 			}
 			if m.Content != "" {
 				block := map[string]any{"type": "text", "text": m.Content}
@@ -653,6 +656,19 @@ func decodeResponsesRequest(raw map[string]any) (*Request, error) {
 			req.Messages = append(req.Messages, Message{Role: "user", Content: input})
 		}
 	case []any:
+		pendingReasoning := ""
+		newAssistant := false
+		attachReasoning := func(msg *Message) {
+			if pendingReasoning == "" {
+				return
+			}
+			if msg.Reasoning == "" {
+				msg.Reasoning = pendingReasoning
+			} else {
+				msg.Reasoning = pendingReasoning + msg.Reasoning
+			}
+			pendingReasoning = ""
+		}
 		for _, item := range input {
 			m, ok := item.(map[string]any)
 			if !ok {
@@ -673,18 +689,32 @@ func decodeResponsesRequest(raw map[string]any) (*Request, error) {
 					Name:      strVal(m, "name"),
 					Arguments: valueToString(m["arguments"]),
 				}
-				if n := len(req.Messages); n > 0 && req.Messages[n-1].Role == "assistant" {
+				if n := len(req.Messages); n > 0 && req.Messages[n-1].Role == "assistant" && !newAssistant {
+					attachReasoning(&req.Messages[n-1])
 					req.Messages[n-1].ToolCalls = append(req.Messages[n-1].ToolCalls, call)
 				} else {
-					req.Messages = append(req.Messages, Message{Role: "assistant", ToolCalls: []ToolCall{call}})
+					msg := Message{Role: "assistant", ToolCalls: []ToolCall{call}}
+					attachReasoning(&msg)
+					req.Messages = append(req.Messages, msg)
 				}
+				newAssistant = false
 			case "function_call_output":
 				req.Messages = append(req.Messages, Message{
 					Role:       "tool",
 					ToolCallID: strVal(m, "call_id"),
 					Content:    valueToText(m["output"]),
 				})
-			case "reasoning", "item_reference":
+				newAssistant = false
+			case "reasoning":
+				text := textFromContent(m["content"])
+				if text == "" {
+					text = textFromContent(m["summary"])
+				}
+				pendingReasoning += text
+				if text != "" && len(req.Messages) > 0 && req.Messages[len(req.Messages)-1].Role == "assistant" {
+					newAssistant = true
+				}
+			case "item_reference":
 			default:
 				role := strVal(m, "role")
 				if role == "developer" {
@@ -698,10 +728,30 @@ func decodeResponsesRequest(raw map[string]any) (*Request, error) {
 					}
 				}
 				text := textFromContent(m["content"])
+				reasoning := strVal(m, "reasoning_content")
+				if reasoning == "" {
+					reasoning = strVal(m, "reasoning")
+				}
 				if text != "" || role == "assistant" {
-					req.Messages = append(req.Messages, Message{Role: role, Content: text})
+					msg := Message{Role: role, Content: text, Reasoning: reasoning}
+					if role == "assistant" {
+						attachReasoning(&msg)
+					} else if pendingReasoning != "" {
+						if n := len(req.Messages); n > 0 && req.Messages[n-1].Role == "assistant" {
+							attachReasoning(&req.Messages[n-1])
+						} else {
+							pendingReasoning = ""
+						}
+					}
+					req.Messages = append(req.Messages, msg)
+					newAssistant = false
+				} else {
+					pendingReasoning = ""
 				}
 			}
+		}
+		if pendingReasoning != "" && len(req.Messages) > 0 && req.Messages[len(req.Messages)-1].Role == "assistant" {
+			attachReasoning(&req.Messages[len(req.Messages)-1])
 		}
 	}
 	for _, item := range sliceVal(raw, "tools") {

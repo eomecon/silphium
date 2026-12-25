@@ -341,14 +341,22 @@ func TestConvertResponseBuiltResponsesObject(t *testing.T) {
 		t.Fatalf("responses mismatch: %+v", got)
 	}
 	output := got["output"].([]any)
-	if len(output) != 2 {
+	if len(output) != 3 {
 		t.Fatalf("output: %+v", output)
 	}
-	msg := output[0].(map[string]any)
+	reasoning := output[0].(map[string]any)
+	if reasoning["type"] != "reasoning" || reasoning["status"] != "completed" {
+		t.Fatalf("reasoning item: %+v", reasoning)
+	}
+	content := reasoning["content"].([]any)
+	if len(content) != 1 || content[0].(map[string]any)["type"] != "reasoning_text" || content[0].(map[string]any)["text"] != "hmm" {
+		t.Fatalf("reasoning content: %+v", reasoning["content"])
+	}
+	msg := output[1].(map[string]any)
 	if msg["type"] != "message" {
 		t.Fatalf("message item: %+v", msg)
 	}
-	fc := output[1].(map[string]any)
+	fc := output[2].(map[string]any)
 	if fc["type"] != "function_call" || fc["call_id"] != "call_1" || fc["name"] != "ls" {
 		t.Fatalf("function_call item: %+v", fc)
 	}
@@ -574,6 +582,170 @@ func TestOpenAIStreamEmbeddedError(t *testing.T) {
 	_, err = ParseStream(OpenAI, strings.NewReader(upstreamSSE), writer.Write)
 	if err == nil || !strings.Contains(err.Error(), "quota exceeded") {
 		t.Fatalf("want embedded error, got %v", err)
+	}
+}
+
+func TestConvertRequestOpenAIToAnthropicUnsignedThinking(t *testing.T) {
+	raw := map[string]any{
+		"model": "deepseek-v4-pro",
+		"messages": []any{
+			map[string]any{
+				"role":              "assistant",
+				"content":           "",
+				"reasoning_content": "plan",
+				"tool_calls": []any{
+					map[string]any{"id": "call_1", "type": "function", "function": map[string]any{"name": "ls", "arguments": "{}"}},
+				},
+			},
+			map[string]any{"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+		},
+	}
+	got, err := ConvertRequest(OpenAI, Anthropic, raw)
+	if err != nil {
+		t.Fatalf("convert: %v", err)
+	}
+	msgs := got["messages"].([]any)
+	assistant := msgs[0].(map[string]any)
+	blocks := assistant["content"].([]any)
+	if len(blocks) != 2 {
+		t.Fatalf("blocks: %+v", blocks)
+	}
+	thinking := blocks[0].(map[string]any)
+	if thinking["type"] != "thinking" || thinking["thinking"] != "plan" {
+		t.Fatalf("thinking block: %+v", thinking)
+	}
+	if _, ok := thinking["signature"]; ok {
+		t.Fatalf("unsigned thinking should omit signature: %+v", thinking)
+	}
+	if blocks[1].(map[string]any)["type"] != "tool_use" {
+		t.Fatalf("tool_use block: %+v", blocks[1])
+	}
+}
+
+func TestConvertRequestResponsesReasoningInput(t *testing.T) {
+	raw := map[string]any{
+		"model": "deepseek-v4-pro",
+		"input": []any{
+			map[string]any{"type": "message", "role": "user", "content": "hi"},
+			map[string]any{"type": "reasoning", "content": []any{
+				map[string]any{"type": "reasoning_text", "text": "think"},
+			}},
+			map[string]any{"type": "message", "role": "assistant", "content": "calling"},
+			map[string]any{"type": "reasoning", "summary": []any{
+				map[string]any{"type": "summary_text", "text": "more"},
+			}},
+			map[string]any{"type": "function_call", "call_id": "call_1", "name": "ls", "arguments": "{}"},
+		},
+	}
+	got, err := ConvertRequest(Responses, OpenAI, raw)
+	if err != nil {
+		t.Fatalf("convert: %v", err)
+	}
+	msgs := got["messages"].([]any)
+	if len(msgs) != 3 {
+		t.Fatalf("want 3 messages, got %d: %+v", len(msgs), msgs)
+	}
+	assistant := msgs[1].(map[string]any)
+	if assistant["reasoning_content"] != "think" {
+		t.Fatalf("assistant reasoning: %+v", assistant)
+	}
+	callMsg := msgs[2].(map[string]any)
+	if callMsg["reasoning_content"] != "more" {
+		t.Fatalf("function_call reasoning: %+v", callMsg)
+	}
+}
+
+func TestDeepSeekUsageCacheFields(t *testing.T) {
+	body := []byte(`{
+		"id":"chatcmpl-1",
+		"model":"deepseek-v4-pro",
+		"choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],
+		"usage":{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110,"prompt_cache_hit_tokens":60,"prompt_cache_miss_tokens":40}
+	}`)
+	anthOut, err := ConvertResponse(Anthropic, OpenAI, body)
+	if err != nil {
+		t.Fatalf("convert anthropic: %v", err)
+	}
+	anth := decodeBody(t, anthOut)
+	usage := anth["usage"].(map[string]any)
+	if usage["input_tokens"] != float64(40) || usage["cache_read_input_tokens"] != float64(60) {
+		t.Fatalf("anthropic usage: %+v", usage)
+	}
+	respOut, err := ConvertResponse(Responses, OpenAI, body)
+	if err != nil {
+		t.Fatalf("convert responses: %v", err)
+	}
+	resp := decodeBody(t, respOut)
+	rusage := resp["usage"].(map[string]any)
+	details, _ := rusage["input_tokens_details"].(map[string]any)
+	if rusage["input_tokens"] != float64(100) || details == nil || details["cached_tokens"] != float64(60) {
+		t.Fatalf("responses usage: %+v", rusage)
+	}
+}
+
+func TestResponsesStreamWriterReasoning(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writer, err := NewStreamWriter(Responses, rec, "deepseek-v4-pro")
+	if err != nil {
+		t.Fatalf("writer: %v", err)
+	}
+	if err := writer.Write(Chunk{ID: "chatcmpl-1", Model: "deepseek-v4-pro", Reasoning: "step "}); err != nil {
+		t.Fatalf("write reasoning 1: %v", err)
+	}
+	if err := writer.Write(Chunk{Reasoning: "two"}); err != nil {
+		t.Fatalf("write reasoning 2: %v", err)
+	}
+	if err := writer.Write(Chunk{Content: "answer"}); err != nil {
+		t.Fatalf("write content: %v", err)
+	}
+	if err := writer.Finish("stop", &Usage{PromptTokens: 10, CompletionTokens: 4, TotalTokens: 14}); err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	events := parseSSEDataWithEvents(t, rec.Body.String())
+	var types []string
+	for _, ev := range events {
+		types = append(types, ev.event)
+		if strings.Contains(rec.Body.String(), "[DONE]") {
+			t.Fatal("responses stream must not emit [DONE]")
+		}
+	}
+	expected := []string{
+		"response.created", "response.in_progress",
+		"response.output_item.added", "response.content_part.added", "response.reasoning_text.delta",
+		"response.reasoning_text.delta", "response.reasoning_text.done", "response.content_part.done",
+		"response.output_item.done", "response.output_item.added", "response.content_part.added",
+		"response.output_text.delta", "response.output_text.done", "response.content_part.done",
+		"response.output_item.done", "response.completed",
+	}
+	if len(types) != len(expected) {
+		t.Fatalf("event types = %v, want %v", types, expected)
+	}
+	for i := range expected {
+		if types[i] != expected[i] {
+			t.Fatalf("event[%d] = %q, want %q (all=%v)", i, types[i], expected[i], types)
+		}
+	}
+	var completed map[string]any
+	for _, ev := range events {
+		if ev.event == "response.completed" {
+			completed = ev.data
+		}
+	}
+	resp := completed["response"].(map[string]any)
+	output := resp["output"].([]any)
+	if len(output) != 2 {
+		t.Fatalf("output: %+v", output)
+	}
+	reasoning := output[0].(map[string]any)
+	if reasoning["type"] != "reasoning" {
+		t.Fatalf("output[0]: %+v", reasoning)
+	}
+	content := reasoning["content"].([]any)
+	if len(content) != 1 || content[0].(map[string]any)["text"] != "step two" {
+		t.Fatalf("reasoning content: %+v", reasoning["content"])
+	}
+	if output[1].(map[string]any)["type"] != "message" {
+		t.Fatalf("output[1]: %+v", output[1])
 	}
 }
 

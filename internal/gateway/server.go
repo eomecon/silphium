@@ -17,6 +17,7 @@ import (
 
 	"github.com/eomecon/silphium/internal/bailian"
 	"github.com/eomecon/silphium/internal/compress"
+	"github.com/eomecon/silphium/internal/deepseek"
 	"github.com/eomecon/silphium/internal/protocol"
 	"github.com/eomecon/silphium/internal/service"
 	"github.com/eomecon/silphium/internal/vendor"
@@ -163,6 +164,9 @@ func (t proxyTarget) effectiveVendor() string {
 	}
 	if bailian.IsEndpoint(t.upstream) {
 		return vendor.Bailian
+	}
+	if deepseek.IsEndpoint(t.upstream) {
+		return vendor.DeepSeek
 	}
 	return vendor.Generic
 }
@@ -618,12 +622,12 @@ func (s *Server) proxy(
 	}
 	effectiveVendor := target.effectiveVendor()
 
-	// Compress if enabled. Bailian uses prefix caching for both implicit and
-	// explicit modes, so use a quantized boundary that keeps cached history
-	// byte-identical across turns instead of rewriting one old result each turn.
+	// Compress if enabled. Bailian and DeepSeek rely on prefix caching, so use
+	// a quantized boundary that keeps cached history byte-identical across turns
+	// instead of rewriting one old result each turn.
 	if rt.compress {
 		compressor := rt.compressor
-		if effectiveVendor == vendor.Bailian {
+		if effectiveVendor == vendor.Bailian || effectiveVendor == vendor.DeepSeek {
 			compressor = compressor.Stable()
 		}
 		if compressedReq, ok := compressFn(compressor, req); ok {
@@ -651,8 +655,11 @@ func (s *Server) proxy(
 		req = converted
 		forwardPath = protocol.UpstreamPath(upstreamProto)
 	}
-	if effectiveVendor == vendor.Bailian {
+	switch effectiveVendor {
+	case vendor.Bailian:
 		bailian.AdaptRequest(upstreamProto, forwardedModel, req)
+	case vendor.DeepSeek:
+		deepseek.AdaptRequest(upstreamProto, forwardedModel, req)
 	}
 
 	// Forward to the selected provider; strip trailing /v1 to avoid double /v1/v1 path.
