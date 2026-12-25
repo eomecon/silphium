@@ -9,8 +9,9 @@ import (
 
 // Compressor handles tool output compression.
 type Compressor struct {
-	minChars   int
-	keepRecent int
+	minChars       int
+	keepRecent     int
+	stableBoundary bool
 }
 
 // NewCompressor creates a new compressor. Negative thresholds are clamped to
@@ -26,6 +27,36 @@ func NewCompressor(minChars, keepRecent int) *Compressor {
 		minChars:   minChars,
 		keepRecent: keepRecent,
 	}
+}
+
+// Stable returns a copy that advances the compression boundary in fixed
+// buckets instead of sliding on every new tool call. The recent window then
+// holds between keepRecent and 2*keepRecent results, and previously compressed
+// history stays byte-identical across turns so provider prefix caches survive.
+func (c *Compressor) Stable() *Compressor {
+	cp := *c
+	cp.stableBoundary = true
+	return &cp
+}
+
+// compressesTool reports whether the tool result at 1-based ordinal toolIndex
+// is old enough to compress. The newest keepRecent results are always kept.
+func (c *Compressor) compressesTool(toolIndex, toolCount int) bool {
+	if toolIndex <= 0 || toolIndex > toolCount {
+		return false
+	}
+	stale := toolCount - c.keepRecent
+	if stale <= 0 {
+		return false
+	}
+	if !c.stableBoundary || c.keepRecent <= 0 {
+		return toolIndex <= stale
+	}
+	bucket := c.keepRecent
+	if bucket < 4 {
+		bucket = 4
+	}
+	return toolIndex <= (stale/bucket)*bucket
 }
 
 // CompressRequest compresses tool outputs in a chat request.
@@ -61,11 +92,13 @@ func (c *Compressor) CompressRequest(req map[string]interface{}) (map[string]int
 		}
 
 		toolIndex++
-		// Skip recent tool messages
-		if toolIndex > toolCount-c.keepRecent {
+		if !c.compressesTool(toolIndex, toolCount) {
 			continue
 		}
 
+		if containsCacheControl(msg) {
+			continue
+		}
 		content, ok := msg["content"].(string)
 		if !ok {
 			continue
@@ -135,7 +168,10 @@ func (c *Compressor) CompressAnthropicRequest(req map[string]interface{}) (map[s
 				continue
 			}
 			toolIndex++
-			if toolIndex > toolCount-c.keepRecent {
+			if !c.compressesTool(toolIndex, toolCount) {
+				continue
+			}
+			if containsCacheControl(block) {
 				continue
 			}
 			switch content := block["content"].(type) {
@@ -203,7 +239,10 @@ func (c *Compressor) CompressResponsesRequest(req map[string]interface{}) (map[s
 			continue
 		}
 		toolIndex++
-		if toolIndex > toolCount-c.keepRecent {
+		if !c.compressesTool(toolIndex, toolCount) {
+			continue
+		}
+		if containsCacheControl(item) {
 			continue
 		}
 		output, ok := item["output"].(string)
@@ -413,4 +452,28 @@ func CompressProse(content string, terms []string) string {
 	result = append(result, sentences[len(sentences)-5:]...)
 
 	return strings.Join(result, ". ")
+}
+
+// containsCacheControl reports whether v carries a cache_control marker. The
+// compressor must leave marked content byte-identical: rewriting it would
+// invalidate the provider's prefix cache from that point onward.
+func containsCacheControl(v interface{}) bool {
+	switch x := v.(type) {
+	case map[string]interface{}:
+		if _, ok := x["cache_control"]; ok {
+			return true
+		}
+		for _, child := range x {
+			if containsCacheControl(child) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, child := range x {
+			if containsCacheControl(child) {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -281,3 +281,216 @@ func stringOrFloat(v any) string {
 	}
 	return ""
 }
+
+func boolPtrVal(v any) *bool {
+	b, ok := v.(bool)
+	if !ok {
+		return nil
+	}
+	return &b
+}
+
+func intPtrVal(v any) *int {
+	switch n := v.(type) {
+	case float64:
+		i := int(n)
+		return &i
+	case int:
+		i := n
+		return &i
+	case int64:
+		i := int(n)
+		return &i
+	case json.Number:
+		i, err := n.Int64()
+		if err == nil {
+			v := int(i)
+			return &v
+		}
+	}
+	return nil
+}
+
+func cacheControlOf(v any) map[string]any {
+	m, ok := v.(map[string]any)
+	if !ok || len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
+func contentCacheControl(v any) map[string]any {
+	items, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	var marker map[string]any
+	for _, item := range items {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if cc := cacheControlOf(m["cache_control"]); cc != nil {
+			marker = cc
+		}
+	}
+	return marker
+}
+
+func firstMarker(a, b map[string]any) map[string]any {
+	if a != nil {
+		return a
+	}
+	return b
+}
+
+func openAIContent(content string, cc map[string]any) any {
+	if cc == nil {
+		return content
+	}
+	return []any{map[string]any{"type": "text", "text": content, "cache_control": cc}}
+}
+
+func decodeOpenAIReasoning(raw map[string]any) ReasoningConfig {
+	var r ReasoningConfig
+	if v, ok := raw["enable_thinking"]; ok {
+		r.Enabled = boolPtrVal(v)
+	}
+	if r.Enabled == nil {
+		if kwargs := mapVal(raw, "chat_template_kwargs"); kwargs != nil {
+			if v, ok := kwargs["enable_thinking"]; ok {
+				r.Enabled = boolPtrVal(v)
+			}
+		}
+	}
+	r.Effort = strings.TrimSpace(strVal(raw, "reasoning_effort"))
+	if b := intPtrVal(raw["thinking_budget"]); b != nil {
+		r.Budget = b
+	}
+	if v, ok := raw["preserve_thinking"]; ok {
+		r.PreserveThinking = boolPtrVal(v)
+	}
+	if thinking := mapVal(raw, "thinking"); thinking != nil {
+		applyThinkingObject(&r, thinking)
+	}
+	return r
+}
+
+func decodeAnthropicReasoning(raw map[string]any) ReasoningConfig {
+	var r ReasoningConfig
+	if thinking := mapVal(raw, "thinking"); thinking != nil {
+		applyThinkingObject(&r, thinking)
+	}
+	if effort := strings.TrimSpace(strVal(raw, "reasoning_effort")); effort != "" {
+		r.Effort = effort
+	}
+	if oc := mapVal(raw, "output_config"); oc != nil {
+		if effort := strings.TrimSpace(strVal(oc, "effort")); effort != "" {
+			r.Effort = effort
+		}
+	}
+	if v, ok := raw["preserve_thinking"]; ok {
+		r.PreserveThinking = boolPtrVal(v)
+	}
+	return r
+}
+
+func decodeResponsesReasoning(raw map[string]any) ReasoningConfig {
+	r := decodeOpenAIReasoning(raw)
+	if reasoning := mapVal(raw, "reasoning"); reasoning != nil {
+		if effort := strings.TrimSpace(strVal(reasoning, "effort")); effort != "" {
+			r.Effort = effort
+		}
+	}
+	return r
+}
+
+func applyThinkingObject(r *ReasoningConfig, thinking map[string]any) {
+	typ := strings.ToLower(strings.TrimSpace(strVal(thinking, "type")))
+	switch typ {
+	case "enabled":
+		v := true
+		r.Enabled = &v
+	case "disabled":
+		v := false
+		r.Enabled = &v
+	case "":
+		if _, ok := thinking["budget_tokens"]; !ok {
+			return
+		}
+	case "adaptive":
+		v := true
+		r.Enabled = &v
+		r.Type = typ
+	default:
+		r.Type = typ
+	}
+	if b := intPtrVal(thinking["budget_tokens"]); b != nil {
+		r.Budget = b
+	}
+	if display := strings.TrimSpace(strVal(thinking, "display")); display != "" {
+		r.Display = display
+	}
+}
+
+func applyOpenAIReasoning(payload map[string]any, r ReasoningConfig) {
+	disabled := false
+	if r.Enabled != nil {
+		payload["enable_thinking"] = *r.Enabled
+		disabled = !*r.Enabled
+	} else if r.Type == "disabled" {
+		payload["enable_thinking"] = false
+		disabled = true
+	} else if r.Type == "enabled" || r.Type == "adaptive" {
+		payload["enable_thinking"] = true
+	}
+	if !disabled {
+		if r.Effort != "" {
+			payload["reasoning_effort"] = r.Effort
+		}
+		if r.Budget != nil {
+			payload["thinking_budget"] = *r.Budget
+		}
+	}
+	if r.PreserveThinking != nil {
+		payload["preserve_thinking"] = *r.PreserveThinking
+	}
+}
+
+func applyAnthropicReasoning(payload map[string]any, r ReasoningConfig) {
+	thinking := map[string]any{}
+	if r.Type != "" {
+		thinking["type"] = r.Type
+	} else if r.Enabled != nil {
+		if *r.Enabled {
+			thinking["type"] = "enabled"
+		} else {
+			thinking["type"] = "disabled"
+		}
+	} else if r.Budget != nil {
+		thinking["type"] = "enabled"
+	}
+	disabled := r.Enabled != nil && !*r.Enabled
+	if disabled {
+		thinking["type"] = "disabled"
+	}
+	if typ, _ := thinking["type"].(string); (typ == "enabled" || typ == "adaptive") && !disabled {
+		if r.Budget != nil {
+			thinking["budget_tokens"] = *r.Budget
+		}
+		if r.Display != "" {
+			thinking["display"] = r.Display
+		}
+	}
+	if len(thinking) > 0 {
+		payload["thinking"] = thinking
+	}
+	if r.Effort != "" && !disabled {
+		oc := map[string]any{}
+		for k, v := range mapVal(payload, "output_config") {
+			oc[k] = v
+		}
+		oc["effort"] = r.Effort
+		payload["output_config"] = oc
+	}
+}

@@ -459,18 +459,18 @@ func (c *Chat) recall(ctx context.Context, in Input) []Item {
 	return items
 }
 
-// wireMessages is the conversation sent to the model: the always-on conventions,
-// then the recalled background, then the compacted digest of anything older,
-// then the replayed history, then the user line of this run.
+// wireMessages is the conversation sent to the model: the stable prefix first
+// (always-on conventions, then the compacted digest), then the replayed
+// history, then this run's dynamic background and user line last.
 //
-// The order is the point: the summary must sit where the turns it replaces sat,
-// or the model reads the recent text first and the digest as an afterthought.
+// Keeping recalled memories out of the stable prefix matters for prompt
+// caching: recall changes every turn, so placing it early would invalidate the
+// cached history that follows. Merging it into the final user message also
+// avoids an out-of-place system message for providers that only accept system
+// content at the start.
 func wireMessages(in Input, bg background) []llm.Message {
-	out := make([]llm.Message, 0, len(in.History)+4)
+	out := make([]llm.Message, 0, len(in.History)+3)
 	if message, ok := pinnedMessage(bg.pinned); ok {
-		out = append(out, llm.Message{Role: message.Role, Content: message.Content})
-	}
-	if message, ok := memoryMessage(bg.recall); ok {
 		out = append(out, llm.Message{Role: message.Role, Content: message.Content})
 	}
 	if message, ok := summaryMessage(in.Summary); ok {
@@ -479,8 +479,16 @@ func wireMessages(in Input, bg background) []llm.Message {
 	for _, message := range in.History {
 		out = append(out, llm.Message{Role: message.Role, Content: message.Content})
 	}
-	if in.Text != "" {
-		out = append(out, llm.Message{Role: "user", Content: in.Text})
+	userText := in.Text
+	if message, ok := memoryMessage(bg.recall); ok {
+		if userText != "" {
+			userText = message.Content + "\n\n" + userText
+		} else {
+			userText = message.Content
+		}
+	}
+	if userText != "" {
+		out = append(out, llm.Message{Role: "user", Content: userText})
 	}
 	return out
 }

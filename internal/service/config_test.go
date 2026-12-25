@@ -129,6 +129,9 @@ func TestGatewayConfigValidateProviders(t *testing.T) {
 		},
 		{DefaultModel: GatewayVirtualModel},
 		{Providers: []ProviderConfig{{Name: "a", BaseURL: "https://a.example", Models: []string{GatewayVirtualModel}}}},
+		{Providers: []ProviderConfig{{Name: "a", BaseURL: "https://a.example", Vendor: "bogus"}}},
+		{Providers: []ProviderConfig{{Name: "a", BaseURL: "https://a.example", Models: []string{"m"}, ModelVendors: map[string]string{"m": "bogus"}}}},
+		{Providers: []ProviderConfig{{Name: "a", BaseURL: "https://a.example", Models: []string{"m"}, ModelVendors: map[string]string{"other": "bailian"}}}},
 	}
 	for i, cfg := range bad {
 		if err := cfg.Validate(); err == nil {
@@ -143,14 +146,76 @@ func TestProviderConfigNormalized(t *testing.T) {
 		BaseURL: "https://api.example.com/v1/",
 		APIKey:  " key ",
 		APIType: " ",
-		Models:  []string{" m1 ", "m1", ""},
+		Vendor:  " Bailian ",
+		ModelVendors: map[string]string{
+			"m1":    "BAILIAN",
+			" m2 ":  " DeepSeek ",
+			"":      "moonshot",
+			"m3":    "",
+			"extra": "zhipu",
+		},
+		Models: []string{" m1 ", "m2", "m1", ""},
 	}.Normalized()
 	if got.Name != "alpha" ||
 		got.BaseURL != "https://api.example.com/v1" ||
 		got.APIKey != "key" ||
 		got.APIType != "openai" ||
-		!reflect.DeepEqual(got.Models, []string{"m1"}) {
+		got.Vendor != "bailian" ||
+		!reflect.DeepEqual(got.Models, []string{"m1", "m2"}) {
 		t.Errorf("Normalized() = %+v", got)
+	}
+	wantVendors := map[string]string{"m2": "deepseek", "m3": "auto", "extra": "zhipu"}
+	if !reflect.DeepEqual(got.ModelVendors, wantVendors) {
+		t.Errorf("ModelVendors = %+v, want %+v", got.ModelVendors, wantVendors)
+	}
+
+	defaulted := ProviderConfig{Name: "a", BaseURL: "https://a.example", Vendor: "  "}.Normalized()
+	if defaulted.Vendor != "auto" || defaulted.ModelVendors != nil {
+		t.Errorf("defaulted = %+v", defaulted)
+	}
+	redundant := ProviderConfig{
+		Name:         "a",
+		BaseURL:      "https://a.example",
+		Vendor:       "bailian",
+		ModelVendors: map[string]string{"m1": "bailian"},
+		Models:       []string{"m1"},
+	}.Normalized()
+	if redundant.ModelVendors != nil {
+		t.Errorf("redundant overrides kept: %+v", redundant.ModelVendors)
+	}
+}
+
+func TestProviderConfigVendorRoundTrip(t *testing.T) {
+	const name = "transparent-proxy"
+	cfg := &Config{
+		Gateway: GatewayConfig{
+			Providers: []ProviderConfig{{
+				Name:         name,
+				BaseURL:      "https://llm-proxy.corp.example/v1",
+				APIType:      "openai",
+				Vendor:       "bailian",
+				ModelVendors: map[string]string{"deepseek-v4.1-flash": "deepseek"},
+				Models:       []string{"qwen3.7-plus", "deepseek-v4.1-flash"},
+			}},
+		},
+	}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := SaveConfig(path, cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	loaded, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if len(loaded.Gateway.Providers) != 1 {
+		t.Fatalf("providers = %+v", loaded.Gateway.Providers)
+	}
+	got := loaded.Gateway.Providers[0].Normalized()
+	if got.Name != name || got.Vendor != "bailian" || got.ModelVendors["deepseek-v4.1-flash"] != "deepseek" {
+		t.Fatalf("round-tripped provider = %+v", got)
+	}
+	if err := loaded.Gateway.Validate(); err != nil {
+		t.Fatalf("Validate round-tripped config: %v", err)
 	}
 }
 

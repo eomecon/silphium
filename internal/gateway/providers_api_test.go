@@ -196,7 +196,7 @@ func TestProviderAPICRUDHotAppliesRoutes(t *testing.T) {
 	})
 	baseB := upB.URL + "/v1"
 
-	createBody := `{"name":" beta ","base_url":"` + baseB + `/","api_key":"  beta-key  ","api_type":"ANTHROPIC","models":[" beta-chat ","beta-chat"]}`
+	createBody := `{"name":" beta ","base_url":"` + baseB + `/","api_key":"  beta-key  ","api_type":"ANTHROPIC","vendor":"BAILIAN","model_vendors":{"beta-chat":"deepseek"},"models":[" beta-chat ","beta-chat"]}`
 	resp := doProviderAPITestRequest(t, "POST", ts.URL+"/api/providers", createBody, "application/json", ts.URL, "")
 	if resp.StatusCode != http.StatusCreated {
 		raw := readProviderAPIResponse(t, resp)
@@ -214,12 +214,15 @@ func TestProviderAPICRUDHotAppliesRoutes(t *testing.T) {
 	if beta.Name != "beta" || beta.BaseURL != baseB || beta.APIType != "anthropic" || !beta.HasAPIKey {
 		t.Errorf("unexpected created provider: %+v", *beta)
 	}
+	if beta.Vendor != "bailian" || beta.ModelVendors["beta-chat"] != "deepseek" {
+		t.Errorf("vendor metadata = %q %+v", beta.Vendor, beta.ModelVendors)
+	}
 	if len(beta.Models) != 1 || beta.Models[0] != "beta-chat" {
 		t.Errorf("models = %v, want [beta-chat]", beta.Models)
 	}
 	diskBeta := savedProvider(t, "beta")
-	if diskBeta == nil || diskBeta.APIKey != "beta-key" {
-		t.Fatalf("saved beta provider = %+v, want key persisted", diskBeta)
+	if diskBeta == nil || diskBeta.APIKey != "beta-key" || diskBeta.Vendor != "bailian" || diskBeta.ModelVendors["beta-chat"] != "deepseek" {
+		t.Fatalf("saved beta provider = %+v, want key and vendor metadata persisted", diskBeta)
 	}
 	if runtime.GOOS != "windows" {
 		info, err := os.Stat(service.ConfigPath())
@@ -235,8 +238,11 @@ func TestProviderAPICRUDHotAppliesRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveTarget after create: %v", err)
 	}
-	if target.upstream != baseB || target.apiKey != "beta-key" || target.apiType != "anthropic" || forwarded != "beta-chat" {
+	if target.upstream != baseB || target.apiKey != "beta-key" || target.apiType != "anthropic" || target.vendor != "deepseek" || forwarded != "beta-chat" {
 		t.Errorf("runtime target after create = %+v, %q", target, forwarded)
+	}
+	if got := target.effectiveVendor(); got != "deepseek" {
+		t.Errorf("effective vendor = %q, want deepseek", got)
 	}
 	if w := postChat(srv, "beta-chat"); w.Code != http.StatusOK {
 		t.Fatalf("proxy after create: status=%d body=%s", w.Code, w.Body.String())
@@ -257,7 +263,7 @@ func TestProviderAPICRUDHotAppliesRoutes(t *testing.T) {
 	}
 
 	// Omitting api_key preserves the existing key.
-	updateBody := `{"name":"beta","base_url":"` + baseB + `","api_type":"openai","models":["beta-2"]}`
+	updateBody := `{"name":"beta","base_url":"` + baseB + `","api_type":"openai","vendor":"generic","models":["beta-2"]}`
 	resp = doProviderAPITestRequest(t, "PUT", ts.URL+"/api/providers/beta", updateBody, "application/json", ts.URL, "")
 	if resp.StatusCode != http.StatusOK {
 		raw := readProviderAPIResponse(t, resp)
@@ -269,14 +275,14 @@ func TestProviderAPICRUDHotAppliesRoutes(t *testing.T) {
 		t.Fatal("update response leaked API key")
 	}
 	beta = findProviderAPIView(updated, "beta")
-	if beta == nil || !beta.HasAPIKey || beta.APIType != "openai" {
-		t.Fatalf("updated beta = %+v, want key preserved and openai", beta)
+	if beta == nil || !beta.HasAPIKey || beta.APIType != "openai" || beta.Vendor != "generic" || len(beta.ModelVendors) != 0 {
+		t.Fatalf("updated beta = %+v, want key preserved, openai and generic vendor", beta)
 	}
 	if diskBeta = savedProvider(t, "beta"); diskBeta == nil || diskBeta.APIKey != "beta-key" {
 		t.Fatalf("saved beta key after omitted update = %+v", diskBeta)
 	}
 	target, forwarded, err = srv.rt.Load().resolveTarget("beta-2")
-	if err != nil || target.apiKey != "beta-key" || target.apiType != "openai" || forwarded != "beta-2" {
+	if err != nil || target.apiKey != "beta-key" || target.apiType != "openai" || target.vendor != "generic" || forwarded != "beta-2" {
 		t.Errorf("runtime target after update = %+v, %q, err=%v", target, forwarded, err)
 	}
 

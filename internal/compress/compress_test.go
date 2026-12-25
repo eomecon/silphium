@@ -682,3 +682,111 @@ func BenchmarkIsLog(b *testing.B) {
 		isLog(log)
 	}
 }
+
+func TestCompressAnthropicSkipsCacheMarkedToolResult(t *testing.T) {
+	c := NewCompressor(50, 0)
+	markedBody := strings.Repeat(`{"key":"value","n":123}`, 40)
+	plainBody := strings.Repeat(`{"key":"value","n":123}`, 40)
+	req := map[string]interface{}{
+		"messages": []interface{}{
+			map[string]interface{}{
+				"role": "user",
+				"content": []interface{}{
+					map[string]interface{}{
+						"type":          "tool_result",
+						"tool_use_id":   "call_1",
+						"content":       markedBody,
+						"cache_control": map[string]interface{}{"type": "ephemeral"},
+					},
+					map[string]interface{}{
+						"type":        "tool_result",
+						"tool_use_id": "call_2",
+						"content":     plainBody,
+					},
+				},
+			},
+		},
+	}
+	out, changed := c.CompressAnthropicRequest(req)
+	if !changed {
+		t.Fatal("expected the unmarked tool result to be compressed")
+	}
+	blocks := out["messages"].([]interface{})[0].(map[string]interface{})["content"].([]interface{})
+	if blocks[0].(map[string]interface{})["content"] != markedBody {
+		t.Fatal("cache-marked tool result was modified")
+	}
+	if blocks[1].(map[string]interface{})["content"] == plainBody {
+		t.Fatal("unmarked tool result was not compressed")
+	}
+	if !containsCacheControl(blocks[0]) || containsCacheControl(blocks[1]) {
+		t.Fatal("containsCacheControl detection mismatch")
+	}
+}
+
+func TestCompressResponsesSkipsCacheMarkedOutput(t *testing.T) {
+	c := NewCompressor(50, 0)
+	body := strings.Repeat(`{"key":"value","n":123}`, 40)
+	req := map[string]interface{}{
+		"input": []interface{}{
+			map[string]interface{}{
+				"type":          "function_call_output",
+				"call_id":       "call_1",
+				"output":        body,
+				"cache_control": map[string]interface{}{"type": "ephemeral"},
+			},
+		},
+	}
+	out, changed := c.CompressResponsesRequest(req)
+	if changed {
+		t.Fatal("cache-marked output should not be compressed")
+	}
+	item := out["input"].([]interface{})[0].(map[string]interface{})
+	if item["output"] != body {
+		t.Fatal("cache-marked output was modified")
+	}
+}
+
+func TestStableCompressionBoundary(t *testing.T) {
+	body := strings.Repeat(`{"key":"value","n":123}`, 20)
+	build := func(n int) map[string]interface{} {
+		messages := make([]interface{}, 0, n)
+		for i := 0; i < n; i++ {
+			messages = append(messages, map[string]interface{}{
+				"role":    "tool",
+				"content": body,
+			})
+		}
+		return map[string]interface{}{"messages": messages}
+	}
+	stable := NewCompressor(50, 4).Stable()
+	req := build(9)
+	out, changed := stable.CompressRequest(req)
+	if !changed {
+		t.Fatal("expected old tool results to be compressed")
+	}
+	messages := out["messages"].([]interface{})
+	for i := 0; i < 4; i++ {
+		if messages[i].(map[string]interface{})["content"] == body {
+			t.Fatalf("message %d should be compressed", i)
+		}
+	}
+	for i := 4; i < 9; i++ {
+		if messages[i].(map[string]interface{})["content"] != body {
+			t.Fatalf("message %d should stay inside the stable recent window", i)
+		}
+	}
+	// Within the same boundary bucket, 8 and 9 tools compress the same prefix.
+	req8 := build(8)
+	_, _ = stable.CompressRequest(req8)
+	first8 := req8["messages"].([]interface{})[0].(map[string]interface{})["content"]
+	if first8 != messages[0].(map[string]interface{})["content"] {
+		t.Fatal("compressed history changed when only a new result was appended")
+	}
+	// The default sliding policy is allowed to compress one more result.
+	sliding := NewCompressor(50, 4)
+	reqSliding := build(9)
+	_, _ = sliding.CompressRequest(reqSliding)
+	if reqSliding["messages"].([]interface{})[4].(map[string]interface{})["content"] == body {
+		t.Fatal("sliding policy should have compressed the 5th result at 9 tools")
+	}
+}

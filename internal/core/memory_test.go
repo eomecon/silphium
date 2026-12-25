@@ -37,8 +37,8 @@ func (m *fakeMemory) Propose(context.Context, Candidate) (string, error) { retur
 func (m *fakeMemory) Adopt(context.Context, string) error                { return nil }
 
 // TestChatInjectsAdoptedMemoriesAsBackground is the injection contract: recalled
-// memories arrive as one system message ahead of the history, labelled as
-// background, with their id and provenance; candidates never appear.
+// memories arrive at the end of the final user message, labelled as background,
+// with their id and provenance; candidates never appear.
 func TestChatInjectsAdoptedMemoriesAsBackground(t *testing.T) {
 	client := &fakeClient{run: func(ctx context.Context, out chan<- llm.Chunk) {
 		sendChunk(ctx, out, llm.Chunk{Text: "ok"})
@@ -71,28 +71,25 @@ func TestChatInjectsAdoptedMemoriesAsBackground(t *testing.T) {
 	}
 
 	msgs := client.req.Messages
-	if len(msgs) != 2 {
-		t.Fatalf("messages = %+v, want system + user", msgs)
+	if len(msgs) != 1 || msgs[0].Role != "user" {
+		t.Fatalf("messages = %+v, want one user message", msgs)
 	}
-	system := msgs[0]
-	if system.Role != "system" {
-		t.Fatalf("first message role = %q, want system", system.Role)
-	}
+	last := msgs[0]
 	for _, want := range []string{
 		"过往记录", "不是当前指令", "memory:keep1", "所有中文文档用中文标点",
 		"session:abc", "第 3 轮", "turn:abc",
 	} {
-		if !strings.Contains(system.Content, want) {
-			t.Fatalf("system message missing %q:\n%s", want, system.Content)
+		if !strings.Contains(last.Content, want) {
+			t.Fatalf("user message missing %q:\n%s", want, last.Content)
 		}
 	}
-	if strings.Contains(system.Content, "这条还没确认") || strings.Contains(system.Content, "memory:draft2") {
-		t.Fatalf("a candidate leaked into the prompt:\n%s", system.Content)
+	if !strings.HasSuffix(last.Content, "文档用什么标点？") {
+		t.Fatalf("user question is not last:\n%s", last.Content)
 	}
-	t.Logf("注入的 system 消息:\n%s", system.Content)
-	if msgs[1].Role != "user" || msgs[1].Content != "文档用什么标点？" {
-		t.Fatalf("last message = %+v", msgs[1])
+	if strings.Contains(last.Content, "这条还没确认") || strings.Contains(last.Content, "memory:draft2") {
+		t.Fatalf("a candidate leaked into the prompt:\n%s", last.Content)
 	}
+	t.Logf("注入的 user 消息:\n%s", last.Content)
 }
 
 // TestChatOrdersMemoryHistoryThenInput pins the documented order.
@@ -112,10 +109,10 @@ func TestChatOrdersMemoryHistoryThenInput(t *testing.T) {
 	})
 
 	msgs := client.req.Messages
-	if len(msgs) != 4 {
-		t.Fatalf("messages = %+v, want system + 2 history + user", msgs)
+	if len(msgs) != 3 {
+		t.Fatalf("messages = %+v, want 2 history + user", msgs)
 	}
-	if msgs[0].Role != "system" || msgs[1].Content != "早" || msgs[2].Content != "早" || msgs[3].Content != "我的项目叫什么？" {
+	if msgs[0].Content != "早" || msgs[1].Content != "早" || msgs[2].Role != "user" || !strings.HasSuffix(msgs[2].Content, "我的项目叫什么？") {
 		t.Fatalf("order = %+v", msgs)
 	}
 }
@@ -220,7 +217,7 @@ func TestChatUsesProvidedMemories(t *testing.T) {
 	if mem.query.Text != "" {
 		t.Fatalf("recall was called although memories were provided: %+v", mem.query)
 	}
-	if msgs := client.req.Messages; len(msgs) != 2 || !strings.Contains(msgs[0].Content, "预召回的内容") {
+	if msgs := client.req.Messages; len(msgs) != 1 || !strings.Contains(msgs[0].Content, "预召回的内容") {
 		t.Fatalf("messages = %+v", msgs)
 	}
 }
@@ -293,9 +290,6 @@ func TestChatPinnedAndRecallNeverDuplicateARow(t *testing.T) {
 
 	var pinnedBlock, recallBlock string
 	for _, m := range client.req.Messages {
-		if m.Role != "system" {
-			continue
-		}
 		switch {
 		case strings.Contains(m.Content, pinnedHeader):
 			pinnedBlock = m.Content
@@ -322,7 +316,7 @@ func TestChatReportsPinnedThatDidNotFit(t *testing.T) {
 		sendChunk(ctx, out, llm.Chunk{Done: true})
 	}}
 	mem := &fakeMemory{
-		pinned: []Item{{ID: "memory:kept", Scope: "person", Type: "rule", Status: "adopted", Pinned: true, Content: "在预算内的一条"}},
+		pinned:  []Item{{ID: "memory:kept", Scope: "person", Type: "rule", Status: "adopted", Pinned: true, Content: "在预算内的一条"}},
 		skipped: []Item{{ID: "memory:dropped", Scope: "person", Type: "rule", Status: "adopted", Pinned: true, Content: "因为预算被挤掉的一条"}},
 	}
 	chat := NewChat(client)
@@ -352,9 +346,9 @@ func TestChatReportsPinnedThatDidNotFit(t *testing.T) {
 	}
 }
 
-// TestChatPinnedBeforeRecallBeforeHistory pins the documented order of the two
-// memory blocks relative to history.
-func TestChatPinnedBeforeRecallBeforeHistory(t *testing.T) {
+// TestChatPinnedBeforeHistoryBeforeRecall pins the cache-stable order: pinned
+// conventions first, history next, dynamic recall at the tail with the user.
+func TestChatPinnedBeforeHistoryBeforeRecall(t *testing.T) {
 	client := &fakeClient{run: func(ctx context.Context, out chan<- llm.Chunk) {
 		sendChunk(ctx, out, llm.Chunk{Done: true})
 	}}
@@ -371,17 +365,17 @@ func TestChatPinnedBeforeRecallBeforeHistory(t *testing.T) {
 	})
 
 	msgs := client.req.Messages
-	if len(msgs) != 4 {
-		t.Fatalf("messages = %+v, want pinned + recall + history + user", msgs)
+	if len(msgs) != 3 {
+		t.Fatalf("messages = %+v, want pinned + history + user(with recall)", msgs)
 	}
 	if !strings.Contains(msgs[0].Content, "常驻的一条") {
 		t.Fatalf("message 0 is not the pinned block: %+v", msgs[0])
 	}
-	if !strings.Contains(msgs[1].Content, "召回的一条") {
-		t.Fatalf("message 1 is not the recall block: %+v", msgs[1])
+	if msgs[1].Content != "早" {
+		t.Fatalf("message 1 is not history: %+v", msgs[1])
 	}
-	if msgs[2].Content != "早" || msgs[3].Content != "问题" {
-		t.Fatalf("order = %+v", msgs)
+	if !strings.Contains(msgs[2].Content, "召回的一条") || !strings.HasSuffix(msgs[2].Content, "问题") {
+		t.Fatalf("message 2 is not the recall+user tail: %+v", msgs[2])
 	}
 }
 

@@ -35,6 +35,7 @@ func decodeOpenAIRequest(raw map[string]any) (*Request, error) {
 		TopP:        floatPtr(raw, "top_p"),
 		Stream:      boolVal(raw, "stream"),
 		Stop:        stringSlice(raw["stop"]),
+		Reasoning:   decodeOpenAIReasoning(raw),
 	}
 	if req.MaxTokens <= 0 {
 		req.MaxTokens = intVal(raw, "max_completion_tokens")
@@ -48,6 +49,7 @@ func decodeOpenAIRequest(raw map[string]any) (*Request, error) {
 		if role == "developer" {
 			role = "system"
 		}
+		cc := contentCacheControl(m["content"])
 		msg := Message{
 			Role:               role,
 			Content:            textFromContent(m["content"]),
@@ -55,6 +57,10 @@ func decodeOpenAIRequest(raw map[string]any) (*Request, error) {
 			Name:               strVal(m, "name"),
 			Reasoning:          strVal(m, "reasoning_content"),
 			ReasoningSignature: strVal(m, "reasoning_signature"),
+			CacheControl:       cc,
+		}
+		if role == "tool" {
+			msg.ToolResultCacheControl = cc
 		}
 		if msg.Reasoning == "" {
 			msg.Reasoning = strVal(m, "reasoning")
@@ -158,11 +164,11 @@ func encodeOpenAIRequest(req *Request) map[string]any {
 		role := m.Role
 		switch role {
 		case "system", "developer":
-			messages = append(messages, map[string]any{"role": "system", "content": m.Content})
+			messages = append(messages, map[string]any{"role": "system", "content": openAIContent(m.Content, m.CacheControl)})
 		case "assistant":
 			item := map[string]any{"role": "assistant"}
 			if m.Content != "" || len(m.ToolCalls) == 0 {
-				item["content"] = m.Content
+				item["content"] = openAIContent(m.Content, m.CacheControl)
 			}
 			if m.Reasoning != "" {
 				item["reasoning_content"] = m.Reasoning
@@ -194,7 +200,7 @@ func encodeOpenAIRequest(req *Request) map[string]any {
 			item := map[string]any{
 				"role":         "tool",
 				"tool_call_id": m.ToolCallID,
-				"content":      content,
+				"content":      openAIContent(content, firstMarker(m.ToolResultCacheControl, m.CacheControl)),
 			}
 			if m.Name != "" {
 				item["name"] = m.Name
@@ -202,7 +208,7 @@ func encodeOpenAIRequest(req *Request) map[string]any {
 			messages = append(messages, item)
 		default:
 			role = "user"
-			item := map[string]any{"role": role, "content": m.Content}
+			item := map[string]any{"role": role, "content": openAIContent(m.Content, m.CacheControl)}
 			if m.Name != "" {
 				item["name"] = m.Name
 			}
@@ -213,6 +219,7 @@ func encodeOpenAIRequest(req *Request) map[string]any {
 	if req.Stream {
 		payload["stream_options"] = map[string]any{"include_usage": true}
 	}
+	applyOpenAIReasoning(payload, req.Reasoning)
 	return payload
 }
 
@@ -268,9 +275,14 @@ func decodeAnthropicRequest(raw map[string]any) (*Request, error) {
 		TopP:        floatPtr(raw, "top_p"),
 		Stream:      boolVal(raw, "stream"),
 		Stop:        stringSlice(raw["stop_sequences"]),
+		Reasoning:   decodeAnthropicReasoning(raw),
 	}
 	if system := anthropicText(raw["system"]); system != "" {
-		req.Messages = append(req.Messages, Message{Role: "system", Content: system})
+		req.Messages = append(req.Messages, Message{
+			Role:         "system",
+			Content:      system,
+			CacheControl: contentCacheControl(raw["system"]),
+		})
 	}
 	for _, item := range sliceVal(raw, "messages") {
 		m, ok := item.(map[string]any)
@@ -321,6 +333,7 @@ func decodeAnthropicMessage(m map[string]any) ([]Message, error) {
 	if role == "assistant" {
 		var text, reasoning, signature strings.Builder
 		var toolCalls []ToolCall
+		var textCacheControl map[string]any
 		for _, item := range blocks {
 			b, ok := item.(map[string]any)
 			if !ok {
@@ -329,6 +342,9 @@ func decodeAnthropicMessage(m map[string]any) ([]Message, error) {
 			switch strVal(b, "type") {
 			case "text":
 				text.WriteString(strVal(b, "text"))
+				if cc := cacheControlOf(b["cache_control"]); cc != nil {
+					textCacheControl = cc
+				}
 			case "thinking":
 				reasoning.WriteString(strVal(b, "thinking"))
 				if sig := strVal(b, "signature"); sig != "" {
@@ -343,9 +359,10 @@ func decodeAnthropicMessage(m map[string]any) ([]Message, error) {
 					}
 				}
 				toolCalls = append(toolCalls, ToolCall{
-					ID:        strVal(b, "id"),
-					Name:      strVal(b, "name"),
-					Arguments: args,
+					ID:           strVal(b, "id"),
+					Name:         strVal(b, "name"),
+					Arguments:    args,
+					CacheControl: cacheControlOf(b["cache_control"]),
 				})
 			}
 		}
@@ -355,6 +372,7 @@ func decodeAnthropicMessage(m map[string]any) ([]Message, error) {
 			Reasoning:          reasoning.String(),
 			ReasoningSignature: signature.String(),
 			ToolCalls:          toolCalls,
+			CacheControl:       textCacheControl,
 		}
 		if msg.Content == "" && msg.Reasoning == "" && len(msg.ToolCalls) == 0 {
 			return nil, nil
@@ -363,6 +381,7 @@ func decodeAnthropicMessage(m map[string]any) ([]Message, error) {
 	}
 	var toolMessages []Message
 	var text strings.Builder
+	var textCacheControl map[string]any
 	for _, item := range blocks {
 		b, ok := item.(map[string]any)
 		if !ok {
@@ -374,18 +393,27 @@ func decodeAnthropicMessage(m map[string]any) ([]Message, error) {
 			if v, ok := b["is_error"].(bool); ok {
 				isError = v
 			}
+			cc := cacheControlOf(b["cache_control"])
+			if cc == nil {
+				cc = contentCacheControl(b["content"])
+			}
 			toolMessages = append(toolMessages, Message{
-				Role:       "tool",
-				ToolCallID: strVal(b, "tool_use_id"),
-				Content:    anthropicText(b["content"]),
-				ToolError:  isError,
+				Role:                   "tool",
+				ToolCallID:             strVal(b, "tool_use_id"),
+				Content:                anthropicText(b["content"]),
+				ToolError:              isError,
+				CacheControl:           cc,
+				ToolResultCacheControl: cc,
 			})
 		case "text":
 			text.WriteString(strVal(b, "text"))
+			if cc := cacheControlOf(b["cache_control"]); cc != nil {
+				textCacheControl = cc
+			}
 		}
 	}
 	if text.Len() > 0 {
-		toolMessages = append(toolMessages, Message{Role: role, Content: text.String()})
+		toolMessages = append(toolMessages, Message{Role: role, Content: text.String(), CacheControl: textCacheControl})
 	}
 	return toolMessages, nil
 }
@@ -433,6 +461,8 @@ func encodeAnthropicRequest(req *Request) map[string]any {
 		payload["stop_sequences"] = req.Stop
 	}
 	var systemParts []string
+	var systemBlocks []any
+	systemMarked := false
 	type turn struct {
 		role   string
 		blocks []any
@@ -453,10 +483,20 @@ func encodeAnthropicRequest(req *Request) map[string]any {
 		case "system", "developer":
 			if m.Content != "" {
 				systemParts = append(systemParts, m.Content)
+				block := map[string]any{"type": "text", "text": m.Content}
+				if m.CacheControl != nil {
+					block["cache_control"] = m.CacheControl
+					systemMarked = true
+				}
+				systemBlocks = append(systemBlocks, block)
 			}
 		case "user", "":
 			if m.Content != "" {
-				add("user", map[string]any{"type": "text", "text": m.Content})
+				block := map[string]any{"type": "text", "text": m.Content}
+				if m.CacheControl != nil {
+					block["cache_control"] = m.CacheControl
+				}
+				add("user", block)
 			}
 		case "assistant":
 			var blocks []any
@@ -468,15 +508,23 @@ func encodeAnthropicRequest(req *Request) map[string]any {
 				})
 			}
 			if m.Content != "" {
-				blocks = append(blocks, map[string]any{"type": "text", "text": m.Content})
+				block := map[string]any{"type": "text", "text": m.Content}
+				if m.CacheControl != nil {
+					block["cache_control"] = m.CacheControl
+				}
+				blocks = append(blocks, block)
 			}
 			for _, tc := range m.ToolCalls {
-				blocks = append(blocks, map[string]any{
+				block := map[string]any{
 					"type":  "tool_use",
 					"id":    tc.ID,
 					"name":  tc.Name,
 					"input": anthropicToolInput(tc.Arguments),
-				})
+				}
+				if tc.CacheControl != nil {
+					block["cache_control"] = tc.CacheControl
+				}
+				blocks = append(blocks, block)
 			}
 			add("assistant", blocks...)
 		case "tool":
@@ -488,10 +536,17 @@ func encodeAnthropicRequest(req *Request) map[string]any {
 			if m.ToolError {
 				block["is_error"] = true
 			}
+			if cc := firstMarker(m.ToolResultCacheControl, m.CacheControl); cc != nil {
+				block["cache_control"] = cc
+			}
 			add("user", block)
 		default:
 			if m.Content != "" {
-				add("user", map[string]any{"type": "text", "text": m.Content})
+				block := map[string]any{"type": "text", "text": m.Content}
+				if m.CacheControl != nil {
+					block["cache_control"] = m.CacheControl
+				}
+				add("user", block)
 			}
 		}
 	}
@@ -516,7 +571,9 @@ func encodeAnthropicRequest(req *Request) map[string]any {
 		messages = append(messages, map[string]any{"role": t.role, "content": blocks})
 	}
 	payload["messages"] = messages
-	if len(systemParts) > 0 {
+	if systemMarked {
+		payload["system"] = systemBlocks
+	} else if len(systemParts) > 0 {
 		payload["system"] = strings.Join(systemParts, "\n\n")
 	}
 	if len(req.Tools) > 0 {
@@ -541,6 +598,7 @@ func encodeAnthropicRequest(req *Request) map[string]any {
 			}
 		}
 	}
+	applyAnthropicReasoning(payload, req.Reasoning)
 	return payload
 }
 
@@ -581,6 +639,7 @@ func decodeResponsesRequest(raw map[string]any) (*Request, error) {
 		Temperature: floatPtr(raw, "temperature"),
 		TopP:        floatPtr(raw, "top_p"),
 		Stream:      boolVal(raw, "stream"),
+		Reasoning:   decodeResponsesReasoning(raw),
 	}
 	if req.MaxTokens <= 0 {
 		req.MaxTokens = intVal(raw, "max_tokens")

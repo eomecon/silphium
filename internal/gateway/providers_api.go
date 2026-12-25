@@ -23,13 +23,15 @@ const (
 )
 
 type providerAPIView struct {
-	Name       string   `json:"name"`
-	BaseURL    string   `json:"base_url"`
-	APIType    string   `json:"api_type"`
-	Models     []string `json:"models"`
-	HasAPIKey  bool     `json:"has_api_key"`
-	TokenPlan  bool     `json:"token_plan"`
-	ConsoleURL string   `json:"console_url,omitempty"`
+	Name         string            `json:"name"`
+	BaseURL      string            `json:"base_url"`
+	APIType      string            `json:"api_type"`
+	Vendor       string            `json:"vendor"`
+	ModelVendors map[string]string `json:"model_vendors,omitempty"`
+	Models       []string          `json:"models"`
+	HasAPIKey    bool              `json:"has_api_key"`
+	TokenPlan    bool              `json:"token_plan"`
+	ConsoleURL   string            `json:"console_url,omitempty"`
 }
 
 type providerAPIResponse struct {
@@ -38,11 +40,13 @@ type providerAPIResponse struct {
 }
 
 type providerAPIRequest struct {
-	Name    string   `json:"name"`
-	BaseURL string   `json:"base_url"`
-	APIKey  *string  `json:"api_key"`
-	APIType string   `json:"api_type"`
-	Models  []string `json:"models"`
+	Name         string            `json:"name"`
+	BaseURL      string            `json:"base_url"`
+	APIKey       *string           `json:"api_key"`
+	APIType      string            `json:"api_type"`
+	Vendor       string            `json:"vendor"`
+	ModelVendors map[string]string `json:"model_vendors"`
+	Models       []string          `json:"models"`
 }
 
 type defaultModelAPIRequest struct {
@@ -65,11 +69,13 @@ func newProviderAPIResponse(gw service.GatewayConfig) providerAPIResponse {
 	for _, raw := range gw.Providers {
 		p := raw.Normalized()
 		view := providerAPIView{
-			Name:      p.Name,
-			BaseURL:   p.BaseURL,
-			APIType:   p.APIType,
-			Models:    p.Models,
-			HasAPIKey: p.APIKey != "",
+			Name:         p.Name,
+			BaseURL:      p.BaseURL,
+			APIType:      p.APIType,
+			Vendor:       p.Vendor,
+			ModelVendors: p.ModelVendors,
+			Models:       p.Models,
+			HasAPIKey:    p.APIKey != "",
 		}
 		if service.IsBailianTokenPlanProvider(p) {
 			view.TokenPlan = true
@@ -110,10 +116,12 @@ func (s *Server) handleCreateProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := service.ProviderConfig{
-		Name:    req.Name,
-		BaseURL: req.BaseURL,
-		APIType: req.APIType,
-		Models:  req.Models,
+		Name:         req.Name,
+		BaseURL:      req.BaseURL,
+		APIType:      req.APIType,
+		Vendor:       req.Vendor,
+		ModelVendors: req.ModelVendors,
+		Models:       req.Models,
 	}
 	if req.APIKey != nil {
 		p.APIKey = *req.APIKey
@@ -159,11 +167,13 @@ func (s *Server) handleUpdateProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	existing := cfg.Gateway.Providers[idx].Normalized()
 	p := service.ProviderConfig{
-		Name:    req.Name,
-		BaseURL: req.BaseURL,
-		APIType: req.APIType,
-		Models:  req.Models,
-		APIKey:  existing.APIKey,
+		Name:         req.Name,
+		BaseURL:      req.BaseURL,
+		APIType:      req.APIType,
+		Vendor:       req.Vendor,
+		ModelVendors: req.ModelVendors,
+		Models:       req.Models,
+		APIKey:       existing.APIKey,
 	}
 	if req.APIKey != nil {
 		p.APIKey = *req.APIKey

@@ -50,23 +50,36 @@ type Request struct {
 	Stop        []string
 	Tools       []Tool
 	ToolChoice  ToolChoice
+	Reasoning   ReasoningConfig
+}
+
+type ReasoningConfig struct {
+	Enabled          *bool
+	Effort           string
+	Budget           *int
+	PreserveThinking *bool
+	Display          string
+	Type             string
 }
 
 type Message struct {
-	Role               string
-	Content            string
-	ToolCalls          []ToolCall
-	ToolCallID         string
-	Name               string
-	Reasoning          string
-	ReasoningSignature string
-	ToolError          bool
+	Role                   string
+	Content                string
+	ToolCalls              []ToolCall
+	ToolCallID             string
+	Name                   string
+	Reasoning              string
+	ReasoningSignature     string
+	ToolError              bool
+	CacheControl           map[string]any
+	ToolResultCacheControl map[string]any
 }
 
 type ToolCall struct {
-	ID        string
-	Name      string
-	Arguments string
+	ID           string
+	Name         string
+	Arguments    string
+	CacheControl map[string]any
 }
 
 type Tool struct {

@@ -219,6 +219,7 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
 .model-chips{margin-top:7px}
 .model-chips:empty{display:none;margin-top:0}
 .model-chip{display:inline-flex;align-items:center;gap:5px;padding-right:4px}
+.model-chip select{appearance:auto;border:1px solid var(--border);border-radius:5px;background:var(--panel-2);color:var(--muted);font:inherit;font-size:11px;padding:1px 3px;max-width:96px}
 .model-chip button{appearance:none;border:0;background:transparent;color:inherit;cursor:pointer;padding:0 3px;font-size:13px;line-height:1;opacity:.72}
 .model-chip button:hover{opacity:1}
 .model-manual{display:flex;gap:8px;margin-top:8px}
@@ -381,6 +382,20 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
         <label class="check" id="clear-key-row" hidden><input type="checkbox" id="p-clear-key"> 清除已保存的 Key</label>
       </div>
       <div class="field">
+        <label for="p-vendor">默认厂商</label>
+        <select id="p-vendor" class="input">
+          <option value="auto">自动识别（按 Base URL）</option>
+          <option value="bailian">阿里云百炼</option>
+          <option value="deepseek">DeepSeek</option>
+          <option value="moonshot">Moonshot / Kimi</option>
+          <option value="zhipu">智谱 GLM</option>
+          <option value="openai">OpenAI</option>
+          <option value="anthropic">Anthropic</option>
+          <option value="generic">其他 / 通用</option>
+        </select>
+        <div class="hint">显式选择后不再依赖 URL 识别，适合透明代理网关；每个模型可在下方单独指定厂商。</div>
+      </div>
+      <div class="field">
         <div class="field-head">
           <label for="model-picker-toggle">模型列表</label>
           <button id="fetch-models" class="btn small" type="button">获取模型</button>
@@ -400,7 +415,7 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
           <input id="p-model-manual" class="input mono" placeholder="手动添加模型 ID" autocomplete="off" aria-label="手动添加模型">
           <button id="add-model-manual" class="btn ghost small" type="button">添加</button>
         </div>
-        <div class="hint">点击“获取模型”从上游拉取并多选，也可手动添加。同一模型不能配置在多个厂商下；留空时只能用 <code>&lt;名称&gt;/&lt;模型&gt;</code> 指定（唯一厂商时可接受任意模型）。</div>
+        <div class="hint">点击“获取模型”从上游拉取并多选，也可手动添加。每个模型可单独选择厂商；留空时只能用 <code>&lt;名称&gt;/&lt;模型&gt;</code> 指定（唯一厂商时可接受任意模型）。</div>
       </div>
       <div id="form-error" class="form-error" role="alert" hidden></div>
       <div class="modal-actions">
@@ -420,6 +435,26 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
   var state = { providers: [], default_model: "", editing: null, usage: {} };
   var BAILIAN_TOKEN_PLAN_URL = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
   var BAILIAN_CONSOLE_URL = "https://bailian.console.aliyun.com/cn-beijing/subscription/token-plan/personal";
+  var VENDORS = [
+    {value: "auto", label: "自动识别"},
+    {value: "bailian", label: "阿里云百炼"},
+    {value: "deepseek", label: "DeepSeek"},
+    {value: "moonshot", label: "Moonshot / Kimi"},
+    {value: "zhipu", label: "智谱 GLM"},
+    {value: "openai", label: "OpenAI"},
+    {value: "anthropic", label: "Anthropic"},
+    {value: "generic", label: "其他 / 通用"}
+  ];
+  function vendorLabel(value) {
+    var found = VENDORS.find(function (item) { return item.value === value; });
+    return found ? found.label : (value || "自动识别");
+  }
+  function vendorOptionsHtml(selected) {
+    return VENDORS.map(function (item) {
+      return '<option value="' + esc(item.value) + '"' + (item.value === selected ? ' selected' : '') + '>' +
+        esc(item.label) + '</option>';
+    }).join("");
+  }
   function $(id) { return document.getElementById(id); }
   function esc(value) {
     return String(value == null ? "" : value).replace(/[&<>"']/g, function (c) {
@@ -612,10 +647,14 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
     box.innerHTML = list.map(function (p, i) {
       var typeLabel = p.api_type === "anthropic" ? "Anthropic" : "OpenAI 兼容";
       var models = Array.isArray(p.models) ? p.models : [];
+      var modelVendors = p.model_vendors || {};
       var modelsHtml;
       if (models.length) {
         modelsHtml = '<div class="chips">' + models.map(function (m) {
-          return '<span class="chip mono">' + esc(m) + '</span>';
+          var override = modelVendors[m] && modelVendors[m] !== (p.vendor || "auto");
+          return '<span class="chip mono">' + esc(m) +
+            (override ? ' <span class="muted">· ' + esc(vendorLabel(modelVendors[m])) + '</span>' : '') +
+            '</span>';
         }).join("") + '</div>';
       } else {
         var note = list.length === 1
@@ -627,6 +666,9 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
         ? '<span class="badge good">Key 已设置</span>'
         : '<span class="badge warn">未设置 Key</span>';
       var tokenBadge = p.token_plan ? '<span class="badge good">百炼 Token Plan</span>' : '';
+      var vendorBadge = p.vendor && p.vendor !== "auto"
+        ? '<span class="badge">' + esc(vendorLabel(p.vendor)) + '</span>'
+        : '<span class="badge">自动识别厂商</span>';
       var consoleURL = p.console_url || BAILIAN_CONSOLE_URL;
       var consoleLink = p.token_plan
         ? '<a class="btn small" href="' + esc(consoleURL) + '" target="_blank" rel="noopener noreferrer">百炼后台 ↗</a>'
@@ -634,7 +676,7 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
       return '<article class="provider-card">' +
         '<div class="provider-top">' +
           '<div class="provider-name mono">' + esc(p.name) + '</div>' +
-          '<div class="badges">' + tokenBadge + '<span class="badge">' + typeLabel + '</span>' + keyBadge + '</div>' +
+          '<div class="badges">' + tokenBadge + '<span class="badge">' + typeLabel + '</span>' + vendorBadge + keyBadge + '</div>' +
         '</div>' +
         '<div class="provider-url mono" title="' + esc(p.base_url) + '">' + esc(p.base_url) + '</div>' +
         '<div class="provider-models"><div class="mini-label">模型</div>' + modelsHtml + '</div>' +
@@ -657,7 +699,7 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
     }
   }
 
-  var modelState = { selected: [], options: [], loading: false, seq: 0 };
+  var modelState = { selected: [], options: [], vendors: {}, loading: false, seq: 0 };
 
   function normalizeModels(list) {
     var out = [];
@@ -715,22 +757,33 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
       : "选择模型";
     var chipsEl = $("selected-models");
     chipsEl.innerHTML = "";
+    var defaultVendor = $("p-vendor").value || "auto";
     modelState.selected.forEach(function (model) {
       var chip = document.createElement("span");
       chip.className = "chip model-chip";
       var text = document.createElement("span");
       text.className = "mono";
       text.textContent = model;
+      var select = document.createElement("select");
+      select.setAttribute("aria-label", model + " 的厂商");
+      select.title = "该模型的厂商，覆盖默认厂商";
+      select.innerHTML = vendorOptionsHtml(modelState.vendors[model] || defaultVendor);
+      select.addEventListener("change", function () {
+        if (select.value === defaultVendor) delete modelState.vendors[model];
+        else modelState.vendors[model] = select.value;
+      });
       var remove = document.createElement("button");
       remove.type = "button";
       remove.setAttribute("aria-label", "移除模型 " + model);
       remove.textContent = "×";
       remove.addEventListener("click", function () {
         modelState.selected = modelState.selected.filter(function (m) { return m !== model; });
+        delete modelState.vendors[model];
         renderModelOptions();
         renderModelSelection();
       });
       chip.appendChild(text);
+      chip.appendChild(select);
       chip.appendChild(remove);
       chipsEl.appendChild(chip);
     });
@@ -820,7 +873,9 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
   function applyTokenPlanBaseURL() {
     $("p-base-url").value = BAILIAN_TOKEN_PLAN_URL;
     $("p-api-type").value = "openai";
+    $("p-vendor").value = "bailian";
     syncTokenPlanUI(true);
+    renderModelSelection();
     setModelsStatus("已填入百炼 Token Plan 兼容地址", false);
   }
 
@@ -832,6 +887,7 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
     $("p-name").value = editing ? provider.name : "";
     $("p-api-type").value = editing ? (provider.api_type || "openai") : "openai";
     $("p-base-url").value = editing ? (provider.base_url || "") : "";
+    $("p-vendor").value = editing ? (provider.vendor || "auto") : "auto";
     $("p-api-key").value = "";
     $("p-api-key").placeholder = editing
       ? (provider.has_api_key ? "留空保持当前 Key" : "未设置；填写以添加")
@@ -845,6 +901,7 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
     modelState.loading = false;
     modelState.selected = editing && Array.isArray(provider.models) ? normalizeModels(provider.models) : [];
     modelState.options = modelState.selected.slice();
+    modelState.vendors = editing && provider.model_vendors ? Object.assign({}, provider.model_vendors) : {};
     $("fetch-models").disabled = false;
     $("fetch-models").textContent = "获取模型";
     $("p-model-manual").value = "";
@@ -904,6 +961,10 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
       if (!base) {
         $("p-base-url").value = BAILIAN_TOKEN_PLAN_URL;
         $("p-api-type").value = "openai";
+        if ($("p-vendor").value === "auto") {
+          $("p-vendor").value = "bailian";
+          renderModelSelection();
+        }
         setModelsStatus("已识别百炼 Token Plan，填入默认兼容地址", false);
       }
       syncTokenPlanUI(true);
@@ -914,6 +975,9 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
   $("p-base-url").addEventListener("input", function () {
     if (isBailianTokenPlanURL($("p-base-url").value)) $("p-api-type").value = "openai";
     syncTokenPlanUI(false);
+  });
+  $("p-vendor").addEventListener("change", function () {
+    renderModelSelection();
   });
   $("model-picker-toggle").addEventListener("click", function () {
     setPickerOpen($("model-picker-menu").hidden);
@@ -957,11 +1021,18 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
     var baseURL = $("p-base-url").value.trim();
     if (!name) { showFormError("请填写厂商名称"); return; }
     if (!baseURL) { showFormError("请填写 Base URL"); return; }
+    var models = normalizeModels(modelState.selected);
+    var modelVendors = {};
+    models.forEach(function (model) {
+      if (modelState.vendors[model]) modelVendors[model] = modelState.vendors[model];
+    });
     var payload = {
       name: name,
       base_url: baseURL,
       api_type: $("p-api-type").value,
-      models: normalizeModels(modelState.selected)
+      vendor: $("p-vendor").value,
+      model_vendors: modelVendors,
+      models: models
     };
     var apiKey = $("p-api-key").value.trim();
     if (apiKey) payload.api_key = apiKey;

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"github.com/eomecon/silphium/internal/vendor"
 )
 
 // GatewayVirtualModel is the stable model id clients send to the gateway.
@@ -40,11 +41,13 @@ type DBConfig struct {
 // match in Models or by the "<name>/<model>" prefix. There is no automatic
 // provider or model selection.
 type ProviderConfig struct {
-	Name    string   `toml:"name"`
-	BaseURL string   `toml:"base_url"`
-	APIKey  string   `toml:"api_key"`
-	APIType string   `toml:"api_type"`
-	Models  []string `toml:"models"`
+	Name         string            `toml:"name"`
+	BaseURL      string            `toml:"base_url"`
+	APIKey       string            `toml:"api_key"`
+	APIType      string            `toml:"api_type"`
+	Vendor       string            `toml:"vendor,omitempty"`
+	ModelVendors map[string]string `toml:"model_vendors,omitempty"`
+	Models       []string          `toml:"models"`
 }
 
 // Normalized returns a trimmed copy with defaults applied and empty entries
@@ -56,6 +59,23 @@ func (p ProviderConfig) Normalized() ProviderConfig {
 	p.APIType = strings.ToLower(strings.TrimSpace(p.APIType))
 	if p.APIType == "" {
 		p.APIType = "openai"
+	}
+	p.Vendor = vendor.Normalize(p.Vendor)
+	if len(p.ModelVendors) > 0 {
+		modelVendors := make(map[string]string, len(p.ModelVendors))
+		for rawModel, rawVendor := range p.ModelVendors {
+			model := strings.TrimSpace(rawModel)
+			v := vendor.Normalize(rawVendor)
+			if model == "" || v == p.Vendor {
+				continue
+			}
+			modelVendors[model] = v
+		}
+		if len(modelVendors) == 0 {
+			p.ModelVendors = nil
+		} else {
+			p.ModelVendors = modelVendors
+		}
 	}
 	models := make([]string, 0, len(p.Models))
 	seen := make(map[string]bool, len(p.Models))
@@ -131,7 +151,12 @@ func (g GatewayConfig) Validate() error {
 		if p.APIType != "openai" && p.APIType != "anthropic" {
 			return fmt.Errorf("gateway.providers[%d] (%s): api_type must be openai or anthropic", i, p.Name)
 		}
+		if !vendor.Valid(p.Vendor) {
+			return fmt.Errorf("gateway.providers[%d] (%s): unsupported vendor %q", i, p.Name, p.Vendor)
+		}
+		modelSet := make(map[string]bool, len(p.Models))
 		for _, model := range p.Models {
+			modelSet[model] = true
 			if model == GatewayVirtualModel {
 				return fmt.Errorf("gateway.providers[%d] (%s): model %q is reserved for the gateway virtual model", i, p.Name, model)
 			}
@@ -139,6 +164,14 @@ func (g GatewayConfig) Validate() error {
 				return fmt.Errorf("gateway.providers[%d] (%s): model %q is also configured on provider %q", i, p.Name, model, owner)
 			}
 			modelOwners[model] = p.Name
+		}
+		for model, v := range p.ModelVendors {
+			if !vendor.Valid(v) {
+				return fmt.Errorf("gateway.providers[%d] (%s): model %q has unsupported vendor %q", i, p.Name, model, v)
+			}
+			if len(p.Models) > 0 && !modelSet[model] {
+				return fmt.Errorf("gateway.providers[%d] (%s): model_vendors references unknown model %q", i, p.Name, model)
+			}
 		}
 	}
 	return nil

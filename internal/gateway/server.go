@@ -15,9 +15,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/eomecon/silphium/internal/bailian"
 	"github.com/eomecon/silphium/internal/compress"
 	"github.com/eomecon/silphium/internal/protocol"
 	"github.com/eomecon/silphium/internal/service"
+	"github.com/eomecon/silphium/internal/vendor"
 )
 
 // maxRequestBodyBytes caps the request body the gateway will read into memory.
@@ -72,6 +74,7 @@ type proxyTarget struct {
 	upstream string
 	apiKey   string
 	apiType  string
+	vendor   string
 }
 
 func newRuntimeConfig(cfg *service.GatewayConfig) *runtimeConfig {
@@ -125,7 +128,7 @@ func (rt *runtimeConfig) resolveTarget(model string) (proxyTarget, string, error
 	}
 	for i := range rt.providers {
 		if _, ok := rt.providers[i].models[model]; ok {
-			return targetFromProvider(rt.providers[i].config), model, nil
+			return targetFromProvider(rt.providers[i].config, model), model, nil
 		}
 	}
 	if slash := strings.IndexByte(model, '/'); slash > 0 && slash < len(model)-1 {
@@ -134,19 +137,34 @@ func (rt *runtimeConfig) resolveTarget(model string) (proxyTarget, string, error
 		if rest != "" {
 			for i := range rt.providers {
 				if rt.providers[i].config.Name == name {
-					return targetFromProvider(rt.providers[i].config), rest, nil
+					return targetFromProvider(rt.providers[i].config, rest), rest, nil
 				}
 			}
 		}
 	}
 	if len(rt.providers) == 1 && len(rt.providers[0].models) == 0 {
-		return targetFromProvider(rt.providers[0].config), model, nil
+		return targetFromProvider(rt.providers[0].config, model), model, nil
 	}
 	return proxyTarget{}, "", fmt.Errorf("gateway: no provider configured for model %q", model)
 }
 
-func targetFromProvider(p service.ProviderConfig) proxyTarget {
-	return proxyTarget{upstream: p.BaseURL, apiKey: p.APIKey, apiType: p.APIType}
+func targetFromProvider(p service.ProviderConfig, model string) proxyTarget {
+	v := p.Vendor
+	if modelVendor, ok := p.ModelVendors[model]; ok {
+		v = modelVendor
+	}
+	return proxyTarget{upstream: p.BaseURL, apiKey: p.APIKey, apiType: p.APIType, vendor: v}
+}
+
+func (t proxyTarget) effectiveVendor() string {
+	v := vendor.Normalize(t.vendor)
+	if v != vendor.Auto {
+		return v
+	}
+	if bailian.IsEndpoint(t.upstream) {
+		return vendor.Bailian
+	}
+	return vendor.Generic
 }
 
 func applyProviderAuth(h http.Header, target proxyTarget) {
@@ -583,17 +601,6 @@ func (s *Server) proxy(
 		return
 	}
 
-	// Compress if enabled
-	if rt.compress {
-		if compressedReq, ok := compressFn(rt.compressor, req); ok {
-			s.mu.Lock()
-			s.compressed++
-			s.mu.Unlock()
-			req = compressedReq
-			compressed = true
-		}
-	}
-
 	// Pick the explicitly configured provider for this request's model.
 	model, _ := req["model"].(string)
 	target, forwardedModel, routeErr := rt.resolveTarget(model)
@@ -608,6 +615,24 @@ func (s *Server) proxy(
 	}
 	if forwardedModel != model {
 		req["model"] = forwardedModel
+	}
+	effectiveVendor := target.effectiveVendor()
+
+	// Compress if enabled. Bailian uses prefix caching for both implicit and
+	// explicit modes, so use a quantized boundary that keeps cached history
+	// byte-identical across turns instead of rewriting one old result each turn.
+	if rt.compress {
+		compressor := rt.compressor
+		if effectiveVendor == vendor.Bailian {
+			compressor = compressor.Stable()
+		}
+		if compressedReq, ok := compressFn(compressor, req); ok {
+			s.mu.Lock()
+			s.compressed++
+			s.mu.Unlock()
+			req = compressedReq
+			compressed = true
+		}
 	}
 
 	clientProto := protocol.InboundProtocol(path)
@@ -625,6 +650,9 @@ func (s *Server) proxy(
 		}
 		req = converted
 		forwardPath = protocol.UpstreamPath(upstreamProto)
+	}
+	if effectiveVendor == vendor.Bailian {
+		bailian.AdaptRequest(upstreamProto, forwardedModel, req)
 	}
 
 	// Forward to the selected provider; strip trailing /v1 to avoid double /v1/v1 path.

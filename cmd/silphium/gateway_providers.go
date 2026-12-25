@@ -44,7 +44,7 @@ func listGatewayProviders() error {
 		if p.APIKey != "" {
 			key = "set"
 		}
-		fmt.Printf("%-16s %-9s %-44s models=%s key=%s\n", p.Name, p.APIType, p.BaseURL, models, key)
+		fmt.Printf("%-16s %-9s %-44s vendor=%s models=%s key=%s\n", p.Name, p.APIType, p.BaseURL, p.Vendor, models, key)
 	}
 	return nil
 }
@@ -55,6 +55,8 @@ func setGatewayProvider(args []string) error {
 	baseURL := fs.String("base-url", "", "provider API base URL")
 	apiKey := fs.String("api-key", "", "provider API key")
 	apiType := fs.String("api-type", "", "openai or anthropic")
+	vendor := fs.String("vendor", "", "provider vendor (auto, bailian, deepseek, moonshot, zhipu, openai, anthropic, generic)")
+	modelVendorsRaw := fs.String("model-vendors", "", "per-model vendor overrides, e.g. m1=bailian,m2=deepseek")
 	modelsRaw := fs.String("models", "", "comma-separated model names")
 
 	var name string
@@ -70,7 +72,7 @@ func setGatewayProvider(args []string) error {
 	}
 	if name == "" {
 		if fs.NArg() != 1 {
-			return fmt.Errorf("usage: silphium gateway providers set [--base-url URL] [--api-key KEY] [--api-type openai|anthropic] [--models m1,m2] <name>")
+			return fmt.Errorf("usage: silphium gateway providers set [--base-url URL] [--api-key KEY] [--api-type openai|anthropic] [--vendor auto|bailian|...] [--model-vendors m1=vendor,m2=vendor] [--models m1,m2] <name>")
 		}
 		name = strings.TrimSpace(fs.Arg(0))
 	} else if fs.NArg() > 0 {
@@ -80,13 +82,17 @@ func setGatewayProvider(args []string) error {
 		return fmt.Errorf("provider name is required")
 	}
 
-	apiKeySet, modelsSet := false, false
+	apiKeySet, modelsSet, vendorSet, modelVendorsSet := false, false, false, false
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "api-key":
 			apiKeySet = true
 		case "models":
 			modelsSet = true
+		case "vendor":
+			vendorSet = true
+		case "model-vendors":
+			modelVendorsSet = true
 		}
 	})
 
@@ -116,6 +122,16 @@ func setGatewayProvider(args []string) error {
 	if *apiType != "" {
 		p.APIType = strings.ToLower(strings.TrimSpace(*apiType))
 	}
+	if vendorSet {
+		p.Vendor = strings.ToLower(strings.TrimSpace(*vendor))
+	}
+	if modelVendorsSet {
+		overrides, err := parseModelVendors(*modelVendorsRaw)
+		if err != nil {
+			return err
+		}
+		p.ModelVendors = overrides
+	}
 	if modelsSet {
 		p.Models = splitProviderModels(*modelsRaw)
 	}
@@ -135,7 +151,7 @@ func setGatewayProvider(args []string) error {
 	if err := service.SaveConfig(service.ConfigPath(), cfg); err != nil {
 		return fmt.Errorf("save config: %w", err)
 	}
-	fmt.Printf("✓ provider %s -> %s (api_type=%s, models=%s)\n", p.Name, p.BaseURL, p.APIType, strings.Join(p.Models, ","))
+	fmt.Printf("✓ provider %s -> %s (api_type=%s, vendor=%s, models=%s)\n", p.Name, p.BaseURL, p.APIType, p.Vendor, strings.Join(p.Models, ","))
 	fmt.Println("Run `silphium gateway reload` to apply changes to a running gateway")
 	return nil
 }
@@ -185,4 +201,28 @@ func splitProviderModels(raw string) []string {
 		}
 	}
 	return out
+}
+
+func parseModelVendors(raw string) (map[string]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	out := map[string]string{}
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		model, v, ok := strings.Cut(part, "=")
+		model = strings.TrimSpace(model)
+		v = strings.ToLower(strings.TrimSpace(v))
+		if !ok || model == "" || v == "" {
+			return nil, fmt.Errorf("invalid --model-vendors item %q (want model=vendor)", part)
+		}
+		out[model] = v
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
 }
