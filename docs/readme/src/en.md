@@ -51,7 +51,7 @@ After installing the binary, run:
 silphium setup
 ```
 
-It writes `~/.silphium/config.toml` with defaults, installs SurrealDB if missing, starts the DB, applies the schema, starts the Gateway, and points Claude Code / Codex config files at the Gateway. It is idempotent — safe to re-run. Use `--no-agents` to skip editing agent configs.
+It writes `~/.silphium/config.toml` with defaults, installs SurrealDB if missing, starts the DB, applies the schema, starts the Gateway, and points Claude Code / Codex / opencode / Qoder CN config files at the Gateway. It is idempotent — safe to re-run. Use `--agent claude`, `--agent codex`, `--agent opencode` or `--agent qodercn` (repeatable, also comma-separated) to configure only the named agents, or `--no-agents` to skip editing agent configs.
 
 ## Dependencies
 

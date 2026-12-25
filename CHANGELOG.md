@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.2 - 2026-12-25
+
+这一版扩展了 `silphium setup`：支持指定 agent，并新增 OpenCode 与 Qoder CN 配置。
+
+- **`silphium setup --agent`**：只配置指定 agent，值可重复或用逗号分隔（`claude`、`codex`、`opencode`、`qodercn`，支持 `claude-code`/`qoder-cn` 别名）；未知 agent 会在启动任何服务前报错，`--no-agents` 与 `--agent` 互斥。
+- **OpenCode 支持**：自动定位 `~/.config/opencode/opencode.json`（或 `$XDG_CONFIG_HOME/opencode/opencode.json`），按 `model` 的 `<provider>/<model>` 前缀定位当前 provider，兼容 v1（`provider.<name>.options.baseURL`）与 v2（`providers.<name>.settings.baseURL`）两种配置格式，只改当前 provider 的 `baseURL`。
+- **Qoder CN 支持**：自动定位 `$QODER_CONFIG_DIR/settings.json`（默认 `~/.qoder-cn/settings.json`），按 `model.name` 前缀改写当前 provider 的 `baseUrl`；若尚未配置任何 provider，则自动创建 `xylem` 本地 OpenAI 兼容 provider 并选中（模型默认 `xylem-auto-1.1`，可用 `SILPHIUM_MODEL` 覆盖）。
+- **测试**：补充 `--agent` 解析、OpenCode v1/v2、Qoder CN 已有/自动创建/缺失跳过等用例。
+- **仓库清理**：移除根目录遗留的 `silphium` 二进制文件。
+
 ## 0.5.1 - 2026-12-25
 
 这一版修复 Gateway 流式响应超时与代理健壮性问题，并把 `SILPHIUM_TIMEOUT` 改为流式空闲超时。

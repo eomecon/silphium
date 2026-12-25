@@ -52,7 +52,7 @@ make build     # 产出 bin/silphium，版本打印为 dev
 silphium setup
 ```
 
-它会写 `~/.silphium/config.toml`（默认值）、缺少时安装 SurrealDB、启动 DB、应用 schema、启动 Gateway，并把 Claude Code / Codex 的配置文件指向 Gateway。幂等，可重复执行。`--no-agents` 跳过修改 agent 配置。
+它会写 `~/.silphium/config.toml`（默认值）、缺少时安装 SurrealDB、启动 DB、应用 schema、启动 Gateway，并把 Claude Code / Codex / opencode / Qoder CN 的配置文件指向 Gateway。幂等，可重复执行。`--agent claude`、`--agent codex`、`--agent opencode` 或 `--agent qodercn`（可重复、也支持逗号分隔）只改指定 agent 的配置；`--no-agents` 跳过修改 agent 配置。
 
 ## 依赖
 

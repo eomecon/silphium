@@ -102,6 +102,10 @@ prune 参数:
   --apply       真正执行：轮次正文换成占位符，会话标记归档；默认只列出
   --no-export   不导出备份（默认写 var/archive/<session-id>.jsonl.gz）
 
+setup 参数:
+  --agent       只配置指定 agent：claude、codex、opencode、qodercn（可重复或逗号分隔，默认全部）
+  --no-agents   跳过修改 agent 配置
+
 update 参数:
   默认：换二进制 → 用新二进制迁 schema → 打印 schema 状态
   --check          只报告当前/最新版本、schema 差什么、将要做的事；不写磁盘

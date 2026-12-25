@@ -12,6 +12,62 @@ import (
 	"github.com/eomecon/silphium/internal/store"
 )
 
+// supportedAgents are the agents `silphium setup` can point at the gateway, in
+// the order they are configured by default.
+var supportedAgents = []string{"claude", "codex", "opencode", "qodercn"}
+
+// agentFlag collects --agent values. The flag is repeatable and each value may
+// also be a comma-separated list, e.g. `--agent claude,codex`.
+type agentFlag struct {
+	names []string
+}
+
+// String implements flag.Value. The zero value means "not set" (all agents).
+func (a *agentFlag) String() string { return strings.Join(a.names, ",") }
+
+// Set implements flag.Value. Names are case-insensitive and normalized to the
+// canonical form used by supportedAgents; an unknown name is rejected here,
+// before setup starts any service.
+func (a *agentFlag) Set(raw string) error {
+	for _, part := range strings.Split(raw, ",") {
+		name := strings.ToLower(strings.TrimSpace(part))
+		if name == "" {
+			continue
+		}
+		if name == "claude-code" {
+			name = "claude"
+		}
+		if name == "qoder-cn" {
+			name = "qodercn"
+		}
+		if !isSupportedAgent(name) {
+			return fmt.Errorf("未知 agent %q（可选：%s）", strings.TrimSpace(part), strings.Join(supportedAgents, "、"))
+		}
+		if !hasString(a.names, name) {
+			a.names = append(a.names, name)
+		}
+	}
+	return nil
+}
+
+func isSupportedAgent(name string) bool {
+	for _, s := range supportedAgents {
+		if s == name {
+			return true
+		}
+	}
+	return false
+}
+
+func hasString(list []string, want string) bool {
+	for _, s := range list {
+		if s == want {
+			return true
+		}
+	}
+	return false
+}
+
 // runSetup brings a fresh machine to a working state in one command:
 //
 //  1. write ~/.silphium/config.toml with defaults if missing
@@ -19,14 +75,23 @@ import (
 //  3. start DB (if not already running)
 //  4. apply schema (embedded migrations)
 //  5. start Gateway (which also ensures DB)
-//  6. point Claude Code and Codex config files at the Gateway
+//  6. point Claude Code, Codex and opencode config files at the Gateway
 //
 // It is idempotent: every step checks the current state first.
 func runSetup(args []string) error {
 	fs := newFlagSet("setup")
-	skipAgents := fs.Bool("no-agents", false, "skip updating Claude Code / Codex config files")
+	skipAgents := fs.Bool("no-agents", false, "skip updating Claude Code / Codex / opencode / Qoder CN config files")
+	var agents agentFlag
+	fs.Var(&agents, "agent", "only configure these agents: claude, codex, opencode, qodercn (repeatable or comma-separated)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *skipAgents && len(agents.names) > 0 {
+		return fmt.Errorf("--no-agents 与 --agent 不能同时使用")
+	}
+	selected := supportedAgents
+	if len(agents.names) > 0 {
+		selected = agents.names
 	}
 
 	// 1. Config file (LoadConfig writes defaults when missing).
@@ -89,7 +154,7 @@ func runSetup(args []string) error {
 	// 6. Agent config files.
 	if !*skipAgents {
 		gwURL := fmt.Sprintf("http://%s:%d", cfg.Gateway.Host, cfg.Gateway.Port)
-		updated, skipped, err := configureAgents(gwURL)
+		updated, skipped, err := configureAgents(gwURL, selected)
 		if err != nil {
 			return fmt.Errorf("configure agents: %w", err)
 		}
@@ -107,58 +172,290 @@ func runSetup(args []string) error {
 	return nil
 }
 
-// configureAgents points the agents that exist on this machine at the gateway.
-// It rewrites only the base URL field in each agent's own config file and
-// leaves every other setting untouched.
-func configureAgents(gwURL string) (updated, skipped []string, err error) {
+// configureAgents points the selected agents that exist on this machine at the
+// gateway. It rewrites only the base URL field in each agent's own config file
+// and leaves every other setting untouched. An agent whose config file is
+// missing is reported as skipped, not created from scratch.
+func configureAgents(gwURL string, agents []string) (updated, skipped []string, err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, nil, err
 	}
 
-	// Claude Code: ~/.claude/settings.json  -> env.ANTHROPIC_BASE_URL
-	claudePath := filepath.Join(home, ".claude", "settings.json")
-	if _, statErr := os.Stat(claudePath); statErr == nil {
-		data, readErr := os.ReadFile(claudePath)
-		if readErr != nil {
-			return nil, nil, readErr
-		}
-		var doc map[string]interface{}
-		if jsonErr := json.Unmarshal(data, &doc); jsonErr != nil {
-			return nil, nil, fmt.Errorf("parse %s: %w", claudePath, jsonErr)
-		}
-		env, _ := doc["env"].(map[string]interface{})
-		if env == nil {
-			env = map[string]interface{}{}
-			doc["env"] = env
-		}
-		env["ANTHROPIC_BASE_URL"] = gwURL
-		if writeErr := writeJSON(claudePath, doc); writeErr != nil {
-			return nil, nil, writeErr
-		}
-		updated = append(updated, "Claude Code: ANTHROPIC_BASE_URL -> "+gwURL)
-	} else {
-		skipped = append(skipped, "Claude Code: no ~/.claude/settings.json")
-	}
-
-	// Codex: ~/.codex/config.toml -> [model_providers.<current>].base_url
-	codexPath := filepath.Join(home, ".codex", "config.toml")
-	if data, readErr := os.ReadFile(codexPath); readErr == nil {
-		text := string(data)
-		newText, changed := pointCodexProviderAt(text, gwURL+"/v1")
-		if changed {
-			if writeErr := os.WriteFile(codexPath, []byte(newText), 0600); writeErr != nil {
-				return nil, nil, writeErr
+	for _, agent := range agents {
+		switch agent {
+		case "claude":
+			u, s, err := configureClaude(home, gwURL)
+			if err != nil {
+				return nil, nil, err
 			}
-			updated = append(updated, "Codex: active model provider base_url -> "+gwURL+"/v1")
-		} else {
-			skipped = append(skipped, "Codex: no matching provider base_url found")
+			if u != "" {
+				updated = append(updated, u)
+			} else {
+				skipped = append(skipped, s)
+			}
+		case "codex":
+			u, s, err := configureCodex(home, gwURL)
+			if err != nil {
+				return nil, nil, err
+			}
+			if u != "" {
+				updated = append(updated, u)
+			} else {
+				skipped = append(skipped, s)
+			}
+		case "opencode":
+			u, s, err := configureOpencode(home, gwURL)
+			if err != nil {
+				return nil, nil, err
+			}
+			if u != "" {
+				updated = append(updated, u)
+			} else {
+				skipped = append(skipped, s)
+			}
+		case "qodercn":
+			u, s, err := configureQodercn(home, gwURL)
+			if err != nil {
+				return nil, nil, err
+			}
+			if u != "" {
+				updated = append(updated, u)
+			} else {
+				skipped = append(skipped, s)
+			}
+		default:
+			return nil, nil, fmt.Errorf("未知 agent %q", agent)
 		}
-	} else {
-		skipped = append(skipped, "Codex: no ~/.codex/config.toml")
+	}
+	return updated, skipped, nil
+}
+
+// configureClaude sets env.ANTHROPIC_BASE_URL in ~/.claude/settings.json.
+// It returns an updated message, a skipped message, or an error; never both.
+func configureClaude(home, gwURL string) (updated, skipped string, err error) {
+	claudePath := filepath.Join(home, ".claude", "settings.json")
+	if _, statErr := os.Stat(claudePath); statErr != nil {
+		return "", "Claude Code: no ~/.claude/settings.json", nil
+	}
+	data, err := os.ReadFile(claudePath)
+	if err != nil {
+		return "", "", err
+	}
+	var doc map[string]interface{}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return "", "", fmt.Errorf("parse %s: %w", claudePath, err)
+	}
+	env, _ := doc["env"].(map[string]interface{})
+	if env == nil {
+		env = map[string]interface{}{}
+		doc["env"] = env
+	}
+	env["ANTHROPIC_BASE_URL"] = gwURL
+	if err := writeJSON(claudePath, doc); err != nil {
+		return "", "", err
+	}
+	return "Claude Code: ANTHROPIC_BASE_URL -> " + gwURL, "", nil
+}
+
+// configureCodex rewrites [model_providers.<current>].base_url in
+// ~/.codex/config.toml. It returns an updated message, a skipped message, or an
+// error; never both.
+func configureCodex(home, gwURL string) (updated, skipped string, err error) {
+	codexPath := filepath.Join(home, ".codex", "config.toml")
+	data, readErr := os.ReadFile(codexPath)
+	if readErr != nil {
+		return "", "Codex: no ~/.codex/config.toml", nil
+	}
+	text := string(data)
+	newText, changed := pointCodexProviderAt(text, gwURL+"/v1")
+	if !changed {
+		return "", "Codex: no matching provider base_url found", nil
+	}
+	if writeErr := os.WriteFile(codexPath, []byte(newText), 0600); writeErr != nil {
+		return "", "", writeErr
+	}
+	return "Codex: active model provider base_url -> " + gwURL + "/v1", "", nil
+}
+
+// configureOpencode rewrites the active provider's baseURL in
+// ~/.config/opencode/opencode.json (or $XDG_CONFIG_HOME/opencode/opencode.json).
+// It supports both config shapes seen in the wild:
+//
+//	v2: {"providers": {"<name>": {"settings": {"baseURL": ...}}}, "model": "<name>/<model>"}
+//	v1: {"provider":  {"<name>": {"options":  {"baseURL": ...}}}, "model": "<name>/<model>"}
+//
+// The active provider is the prefix of "model"; other providers and settings
+// are left untouched. It returns an updated message, a skipped message, or an
+// error; never both.
+func configureOpencode(home, gwURL string) (updated, skipped string, err error) {
+	configDir := filepath.Join(home, ".config", "opencode")
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+		configDir = filepath.Join(xdg, "opencode")
+	}
+	path := filepath.Join(configDir, "opencode.json")
+	data, readErr := os.ReadFile(path)
+	if readErr != nil {
+		return "", "opencode: no " + path, nil
+	}
+	var doc map[string]interface{}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return "", "", fmt.Errorf("parse %s: %w", path, err)
 	}
 
-	return updated, skipped, nil
+	provider := ""
+	if m, ok := doc["model"].(string); ok {
+		if i := strings.Index(m, "/"); i > 0 {
+			provider = m[:i]
+		}
+	}
+	if provider == "" {
+		return "", "opencode: no model '<provider>/<model>' to locate the active provider", nil
+	}
+
+	containerKey, optionsKey := "providers", "settings"
+	if _, ok := doc[containerKey]; !ok {
+		if _, ok := doc["provider"]; ok {
+			containerKey, optionsKey = "provider", "options"
+		}
+	}
+	container, _ := doc[containerKey].(map[string]interface{})
+	if container == nil {
+		return "", "opencode: no " + containerKey + " section", nil
+	}
+	prov, _ := container[provider].(map[string]interface{})
+	if prov == nil {
+		return "", fmt.Sprintf("opencode: provider %q not found in %s", provider, containerKey), nil
+	}
+	opts, _ := prov[optionsKey].(map[string]interface{})
+	if opts == nil {
+		opts = map[string]interface{}{}
+		prov[optionsKey] = opts
+	}
+	newBaseURL := strings.TrimRight(gwURL, "/") + "/v1"
+	opts["baseURL"] = newBaseURL
+	if err := writeJSON(path, doc); err != nil {
+		return "", "", err
+	}
+	return fmt.Sprintf("opencode: provider %s baseURL -> %s", provider, newBaseURL), "", nil
+}
+
+// Qoder CN defaults for the custom provider silphium setup creates when the
+// user has no providers configured yet.
+const (
+	qodercnProviderID   = "xylem"
+	qodercnDefaultModel = "xylem-auto-1.1"
+	qodercnAPIKey       = "sk-silphium"
+)
+
+// configureQodercn points Qoder CN CLI's active custom provider at the
+// gateway in settings.json ($QODER_CONFIG_DIR/settings.json, default
+// ~/.qoder-cn). The active provider is the prefix of model.name
+// ("<provider>/<model>"); when model.name is absent and exactly one provider
+// is configured, that provider is used. When no provider is configured yet,
+// a local OpenAI-compatible provider is created and selected, because the
+// CLI validates that providers exist before accepting custom models. Other
+// providers, provider fields, and unrelated settings are left untouched.
+func configureQodercn(home, gwURL string) (updated, skipped string, err error) {
+	configDir := os.Getenv("QODER_CONFIG_DIR")
+	if configDir == "" {
+		configDir = filepath.Join(home, ".qoder-cn")
+	}
+	path := filepath.Join(configDir, "settings.json")
+	data, readErr := os.ReadFile(path)
+	if readErr != nil {
+		return "", "Qoder CN: no " + path, nil
+	}
+	var doc map[string]interface{}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return "", "", fmt.Errorf("parse %s: %w", path, err)
+	}
+	if doc == nil {
+		doc = map[string]interface{}{}
+	}
+	newBaseURL := strings.TrimRight(gwURL, "/") + "/v1"
+	providers, _ := doc["providers"].(map[string]interface{})
+	if providers == nil {
+		providers = map[string]interface{}{}
+	}
+
+	provider := ""
+	if model, ok := doc["model"].(map[string]interface{}); ok {
+		if name, ok := model["name"].(string); ok {
+			if i := strings.Index(name, "/"); i > 0 {
+				provider = name[:i]
+			}
+		}
+	}
+	if provider == "" && len(providers) == 1 {
+		for name := range providers {
+			provider = name
+		}
+	}
+
+	if provider != "" {
+		prov, _ := providers[provider].(map[string]interface{})
+		if prov == nil {
+			return "", fmt.Sprintf("Qoder CN: provider %q not found in providers", provider), nil
+		}
+		prov["baseUrl"] = newBaseURL
+		doc["providers"] = providers
+		if err := writeJSON(path, doc); err != nil {
+			return "", "", err
+		}
+		return fmt.Sprintf("Qoder CN: provider %s baseUrl -> %s", provider, newBaseURL), "", nil
+	}
+
+	if len(providers) > 1 {
+		return "", "Qoder CN: no model.name '<provider>/<model>' to locate the active provider", nil
+	}
+
+	modelID := strings.TrimSpace(os.Getenv("SILPHIUM_MODEL"))
+	if modelID == "" {
+		modelID = qodercnDefaultModel
+	}
+	providers[qodercnProviderID] = map[string]interface{}{
+		"type":        "openai-compatible",
+		"protocol":    "openai",
+		"authType":    "bearer",
+		"baseUrl":     newBaseURL,
+		"apiKey":      qodercnAPIKey,
+		"displayName": "Xylem",
+		"model":       modelID,
+		"models": []interface{}{
+			map[string]interface{}{
+				"model":       modelID,
+				"displayName": modelID,
+			},
+		},
+	}
+	doc["providers"] = providers
+
+	model, _ := doc["model"].(map[string]interface{})
+	if model == nil {
+		model = map[string]interface{}{}
+		doc["model"] = model
+	}
+	model["name"] = qodercnProviderID + "/" + modelID
+
+	security, _ := doc["security"].(map[string]interface{})
+	if security == nil {
+		security = map[string]interface{}{}
+		doc["security"] = security
+	}
+	auth, _ := security["auth"].(map[string]interface{})
+	if auth == nil {
+		auth = map[string]interface{}{}
+		security["auth"] = auth
+	}
+	if existing, _ := auth["selectedType"].(string); existing == "" || strings.HasPrefix(existing, "qoder") {
+		auth["selectedType"] = "openai"
+	}
+
+	if err := writeJSON(path, doc); err != nil {
+		return "", "", err
+	}
+	return fmt.Sprintf("Qoder CN: created provider %s -> %s (model %s)", qodercnProviderID, newBaseURL, modelID), "", nil
 }
 
 // writeJSON writes JSON with a stable 2-space indent and preserves file mode.
