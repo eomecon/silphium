@@ -20,6 +20,7 @@ import (
 	"github.com/eomecon/silphium/internal/core"
 	"github.com/eomecon/silphium/internal/deepseek"
 	"github.com/eomecon/silphium/internal/gemini"
+	"github.com/eomecon/silphium/internal/llm"
 	"github.com/eomecon/silphium/internal/minimax"
 	"github.com/eomecon/silphium/internal/moonshot"
 	"github.com/eomecon/silphium/internal/protocol"
@@ -596,6 +597,35 @@ func (s *Server) SetChatDeps(store ChatStore, core core.Core, memory ChatMemory)
 	s.store = store
 	s.core = core
 	s.memory = memory
+}
+
+// BuildChatCore creates a core.Core from the current provider config.
+// Returns nil if no providers are configured or the default model is unavailable.
+func (s *Server) BuildChatCore() core.Core {
+	rt := s.rt.Load()
+	if rt == nil || len(rt.providers) == 0 {
+		return nil
+	}
+
+	model := rt.defaultModel
+	if model == "" {
+		return nil
+	}
+
+	target, resolvedModel, err := rt.resolveTarget(model)
+	if err != nil {
+		return nil
+	}
+
+	llmCfg := llm.Config{
+		BaseURL: target.upstream,
+		Model:   resolvedModel,
+		APIKey:  target.apiKey,
+		Timeout: 30 * time.Second,
+	}
+
+	client := llm.NewOpenAI(llmCfg)
+	return core.NewChat(client)
 }
 
 // routes registers all plain HTTP endpoints without access control.
