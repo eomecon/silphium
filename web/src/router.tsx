@@ -1,6 +1,7 @@
 import { createRootRoute, createRoute, createRouter, Link } from "@tanstack/react-router";
 import { AppShell } from "./components/AppShell";
 import { HomePage } from "./pages/HomePage";
+import { ChatPage } from "./pages/ChatPage";
 import { ModelsPage } from "./pages/ModelsPage";
 import { ObservabilityPage } from "./pages/ObservabilityPage";
 
@@ -29,6 +30,12 @@ const homeRoute = createRoute({
   component: HomePage,
 });
 
+const chatRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/chat",
+  component: ChatPage,
+});
+
 const modelsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings/models",
@@ -41,7 +48,7 @@ const observabilityRoute = createRoute({
   component: ObservabilityPage,
 });
 
-const routeTree = rootRoute.addChildren([homeRoute, modelsRoute, observabilityRoute]);
+const routeTree = rootRoute.addChildren([homeRoute, chatRoute, modelsRoute, observabilityRoute]);
 
 export const router = createRouter({
   routeTree,

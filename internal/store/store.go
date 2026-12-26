@@ -88,6 +88,12 @@ type Session struct {
 	// LastSentVersion is the context version carried by the last complete
 	// reply (M3); nil until then.
 	LastSentVersion *int
+
+	// CLIProfile is the CLI integration this session uses (qodercn, claude, ...).
+	// Empty means the gateway default.
+	CLIProfile string
+	// Model is the model this session uses. Empty means the gateway default.
+	Model string
 }
 
 // SessionSummary is one row of the session list: identity, size, and when it
@@ -196,7 +202,7 @@ func (s *Store) CreateSession(ctx context.Context, title string) (Session, error
 // Session loads one session by record id (for example "session:abc").
 func (s *Store) Session(ctx context.Context, id string) (Session, error) {
 	rows, err := list[sessionRow](ctx, s.db,
-		`SELECT id, title, created_at, last_active_at, archived, archived_at, archived_summary, compact_version, compact_version_at, compact_version_reason, last_sent_version FROM type::record($sid);`,
+		`SELECT id, title, created_at, last_active_at, archived, archived_at, archived_summary, compact_version, compact_version_at, compact_version_reason, last_sent_version, cli_profile, model FROM type::record($sid);`,
 		map[string]any{"sid": id})
 	if err != nil {
 		return Session{}, err
@@ -227,7 +233,7 @@ func (s *Store) SessionByRef(ctx context.Context, ref string) (Session, error) {
 	}
 
 	rows, err := list[sessionRow](ctx, s.db,
-		`SELECT id, title, created_at, last_active_at, archived, archived_at, archived_summary, compact_version, compact_version_at, compact_version_reason, last_sent_version FROM session WHERE string::starts_with(meta::id(id), $prefix) ORDER BY created_at DESC;`,
+		`SELECT id, title, created_at, last_active_at, archived, archived_at, archived_summary, compact_version, compact_version_at, compact_version_reason, last_sent_version, cli_profile, model FROM session WHERE string::starts_with(meta::id(id), $prefix) ORDER BY created_at DESC;`,
 		map[string]any{"prefix": key})
 	if err != nil {
 		return Session{}, err
@@ -271,6 +277,34 @@ func (s *Store) SetSessionTitle(ctx context.Context, id, title string) error {
 	return nil
 }
 
+// UpdateSessionChat updates the CLI profile and/or model for a session.
+// Empty strings are ignored (not cleared).
+func (s *Store) UpdateSessionChat(ctx context.Context, id, cliProfile, model string) (Session, error) {
+	sets := []string{}
+	params := map[string]any{"sid": id}
+	if cliProfile != "" {
+		sets = append(sets, "cli_profile = $cli_profile")
+		params["cli_profile"] = cliProfile
+	}
+	if model != "" {
+		sets = append(sets, "model = $model")
+		params["model"] = model
+	}
+	if len(sets) == 0 {
+		// Nothing to update, just return current session.
+		return s.Session(ctx, id)
+	}
+	query := fmt.Sprintf(`UPDATE type::record($sid) SET %s RETURN AFTER;`, strings.Join(sets, ", "))
+	rows, err := list[sessionRow](ctx, s.db, query, params)
+	if err != nil {
+		return Session{}, err
+	}
+	if len(rows) == 0 {
+		return Session{}, ErrSessionNotFound
+	}
+	return rows[0].session(), nil
+}
+
 // DeleteSession removes one session row. Turns are not touched: the only caller
 // deletes a session that never had a turn, and history is append-only on
 // purpose.
@@ -293,7 +327,7 @@ func (s *Store) DeleteSession(ctx context.Context, id string) error {
 // one the user means.
 func (s *Store) LatestSession(ctx context.Context) (Session, error) {
 	rows, err := list[sessionRow](ctx, s.db,
-		`SELECT id, title, created_at, last_active_at, archived, archived_at, compact_version, compact_version_at, compact_version_reason, last_sent_version FROM session WHERE archived = false ORDER BY last_active_at DESC LIMIT 1;`,
+		`SELECT id, title, created_at, last_active_at, archived, archived_at, compact_version, compact_version_at, compact_version_reason, last_sent_version, cli_profile, model FROM session WHERE archived = false ORDER BY last_active_at DESC LIMIT 1;`,
 		nil)
 	if err != nil {
 		return Session{}, err
@@ -380,7 +414,7 @@ func (s *Store) PruneSessions(ctx context.Context, olderThan time.Duration, appl
 	}
 	cutoff := time.Now().Add(-olderThan)
 	rows, err := list[sessionRow](ctx, s.db, `
-		SELECT id, title, created_at, last_active_at, archived, archived_at, compact_version, compact_version_at, compact_version_reason, last_sent_version FROM session
+		SELECT id, title, created_at, last_active_at, archived, archived_at, compact_version, compact_version_at, compact_version_reason, last_sent_version, cli_profile, model FROM session
 		WHERE archived = false AND (last_active_at ?? created_at) < $cutoff
 		ORDER BY last_active_at ASC;`,
 		map[string]any{"cutoff": cutoff})
@@ -747,6 +781,9 @@ type sessionRow struct {
 	CompactVersionAt     *time.Time `json:"compact_version_at"`
 	CompactVersionReason *string    `json:"compact_version_reason"`
 	LastSentVersion      *int       `json:"last_sent_version"`
+
+	CLIProfile string `json:"cli_profile"`
+	Model      string `json:"model"`
 }
 
 func (r sessionRow) session() Session {
@@ -762,6 +799,9 @@ func (r sessionRow) session() Session {
 		CompactVersion:   r.CompactVersion,
 		CompactVersionAt: r.CompactVersionAt,
 		LastSentVersion:  r.LastSentVersion,
+
+		CLIProfile: r.CLIProfile,
+		Model:      r.Model,
 	}
 	if r.CompactVersionReason != nil {
 		out.CompactVersionReason = *r.CompactVersionReason

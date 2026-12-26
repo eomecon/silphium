@@ -25,6 +25,7 @@ export function AppShell() {
 
   const isSettings = pathname.includes("/settings");
   const isObservability = pathname.endsWith("/settings/observability");
+  const isChat = pathname === "/ui/chat";
 
   const statsQuery = useQuery({
     queryKey: ["stats"],
@@ -46,10 +47,12 @@ export function AppShell() {
   useEffect(() => {
     document.title = isObservability
       ? "观测 · Silphium Gateway"
-      : isSettings
-        ? "模型 · Silphium Gateway"
-        : "Silphium Gateway";
-  }, [isObservability, isSettings]);
+      : isChat
+        ? "聊天 · Silphium Gateway"
+        : isSettings
+          ? "模型 · Silphium Gateway"
+          : "Silphium Gateway";
+  }, [isObservability, isChat, isSettings]);
 
   useEffect(() => {
     const previous = previousPath.current;
@@ -135,6 +138,21 @@ export function AppShell() {
                   <path d="M2.5 13V3M2.5 13h11M5 10l2.5-3 2 2 3-3.5" />
                 </svg>
                 <span className="side-nav-label">观测</span>
+              </Link>
+            </nav>
+          )}
+
+          {!isSettings && (
+            <nav className="sidebar-nav" aria-label="主菜单">
+              <Link
+                to="/chat"
+                className="side-nav-item"
+                aria-current={isChat ? "page" : undefined}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M2.5 3h11v7.5H7l-2.5 2V10.5H2.5V3z" />
+                </svg>
+                <span className="side-nav-label">聊天</span>
               </Link>
             </nav>
           )}

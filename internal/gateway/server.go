@@ -17,6 +17,7 @@ import (
 
 	"github.com/eomecon/silphium/internal/bailian"
 	"github.com/eomecon/silphium/internal/compress"
+	"github.com/eomecon/silphium/internal/core"
 	"github.com/eomecon/silphium/internal/deepseek"
 	"github.com/eomecon/silphium/internal/gemini"
 	"github.com/eomecon/silphium/internal/minimax"
@@ -24,6 +25,7 @@ import (
 	"github.com/eomecon/silphium/internal/protocol"
 	"github.com/eomecon/silphium/internal/router"
 	"github.com/eomecon/silphium/internal/service"
+	"github.com/eomecon/silphium/internal/store"
 	"github.com/eomecon/silphium/internal/vendor"
 	"github.com/eomecon/silphium/internal/volcengine"
 )
@@ -62,6 +64,29 @@ type Server struct {
 
 	usageMu    sync.RWMutex
 	usageStore UsageStore
+
+	// Chat dependencies (0.6)
+	store  ChatStore
+	core   core.Core
+	memory ChatMemory
+}
+
+// ChatStore is the subset of store.Store that chat handlers need.
+type ChatStore interface {
+	Sessions(ctx context.Context, limit int) ([]store.SessionSummary, error)
+	Session(ctx context.Context, id string) (store.Session, error)
+	CreateSession(ctx context.Context, title string) (store.Session, error)
+	DeleteSession(ctx context.Context, id string) error
+	UpdateSessionChat(ctx context.Context, id, cliProfile, model string) (store.Session, error)
+	Turns(ctx context.Context, sessionID string) ([]store.Turn, error)
+	ContextTurns(ctx context.Context, sessionID string, limit int) ([]store.Turn, error)
+	AppendTurn(ctx context.Context, sessionID, role, content string, interrupted bool) (store.Turn, error)
+	LockedSummary(ctx context.Context, sessionID string) (store.Summary, bool, error)
+}
+
+// ChatMemory is the subset of memory.Memory that chat handlers need.
+type ChatMemory interface {
+	Recall(ctx context.Context, query core.Query) ([]core.Item, error)
 }
 
 // runtimeConfig holds the settings that can change while the gateway runs.
@@ -565,6 +590,14 @@ func NewServer(cfg *service.GatewayConfig) *Server {
 	return s
 }
 
+// SetChatDeps injects the store, core, and memory dependencies for chat handlers.
+// Called after NewServer but before Start.
+func (s *Server) SetChatDeps(store ChatStore, core core.Core, memory ChatMemory) {
+	s.store = store
+	s.core = core
+	s.memory = memory
+}
+
 // routes registers all plain HTTP endpoints without access control.
 func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
@@ -588,6 +621,16 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("DELETE /api/providers/{name}", s.handleDeleteProvider)
 	mux.HandleFunc("PUT /api/default-model", s.handleDefaultModel)
 	mux.HandleFunc("PUT /api/auto-route", s.handleAutoRoute)
+
+	// Chat API endpoints (0.6)
+	mux.HandleFunc("GET /api/chat/sessions", s.handleChatSessions)
+	mux.HandleFunc("POST /api/chat/sessions", s.handleChatSessions)
+	mux.HandleFunc("GET /api/chat/sessions/{id}", s.handleChatSession)
+	mux.HandleFunc("DELETE /api/chat/sessions/{id}", s.handleChatSession)
+	mux.HandleFunc("GET /api/chat/sessions/{id}/turns", s.handleChatTurns)
+	mux.HandleFunc("POST /api/chat/sessions/{id}/turns", s.handleChatTurns)
+	mux.HandleFunc("GET /api/chat/cli-profiles", s.handleChatCLIProfiles)
+	mux.HandleFunc("POST /api/chat/switch-cli", s.handleChatSwitchCLI)
 
 	// Bare root serves the dashboard; other unmatched paths 404 instead of
 	// silently returning HTML 200 to an API client with a wrong endpoint.

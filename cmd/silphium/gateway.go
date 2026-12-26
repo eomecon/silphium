@@ -139,6 +139,7 @@ func runGatewayServer(args []string) error {
 	srv := gateway.NewServer(gwCfg)
 
 	if db := attachUsageStore(ctx, srv, cfg); db != nil {
+		srv.SetChatDeps(db, nil, nil)
 		defer func() {
 			cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
