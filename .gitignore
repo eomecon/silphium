@@ -18,3 +18,7 @@ history.txt
 
 # release archives
 /dist/
+
+# frontend dependencies and build output (embedded at Go build time)
+/web/node_modules/
+/web/dist/

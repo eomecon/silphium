@@ -19,7 +19,7 @@ DB_PASS ?= root
 NS ?= silphium
 DB ?= main
 
-.PHONY: check-go db schema build run test cover cover-check release-build release-notes release-upload eval-memory
+.PHONY: check-go db schema web-install web-build build update-local run test cover cover-check release-build release-notes release-upload eval-memory
 
 COVER_PROFILE ?= var/coverage.out
 
@@ -57,19 +57,34 @@ schema:
 		(cd var/tmp && "$$bin" sql -e "$(ENDPOINT)" -u "$(DB_USER)" -p "$(DB_PASS)" --ns "$(NS)" --db "$(DB)" < "$$f") || exit 1; \
 	done
 
-build: check-go
+# Frontend bundle embedded into the Go binary. node_modules is reused when the
+# lockfile has not changed; dist is rebuilt on every call.
+web-install:
+	@if [ ! -f web/node_modules/.package-lock.json ] || [ web/package-lock.json -nt web/node_modules/.package-lock.json ]; then \
+		cd web && npm ci; \
+	fi
+
+web-build: web-install
+	cd web && npm run build
+
+build: check-go web-build
 	$(GO) build -o bin/silphium ./cmd/silphium
+
+# Build, atomically install the local binary, restart Gateway, and verify the
+# live process serves the embedded UI.
+update-local:
+	@scripts/update-local.sh
 
 run: build
 	./bin/silphium chat
 
-test: check-go
+test: check-go web-build
 	$(GO) vet ./...
 	$(GO) test ./...
 
 # Unit tests with a coverage profile, then the per-package table and the
 # worst-covered functions (100% ones are left out of the function list).
-cover: check-go
+cover: check-go web-build
 	@mkdir -p $(dir $(COVER_PROFILE))
 	$(GO) test ./... -count=1 -coverprofile=$(COVER_PROFILE)
 	@echo ""
@@ -80,7 +95,7 @@ cover: check-go
 
 # Enforce the per-package coverage floors in scripts/cover-check.sh. This is
 # the gate CI runs; it fails the build when a package drops below its floor.
-cover-check: check-go
+cover-check: check-go web-build
 	@mkdir -p $(dir $(COVER_PROFILE))
 	$(GO) test ./... -count=1 -coverprofile=$(COVER_PROFILE)
 	@scripts/cover-check.sh $(COVER_PROFILE)
@@ -98,7 +113,7 @@ eval-memory: check-go
 # docs/CHANGELOG.md.
 #   make release-build            # use docs/CHANGELOG.md
 #   make release-build V=0.1.1    # one-off
-release-build: check-go
+release-build: check-go web-build
 	@scripts/build-release.sh $(V)
 
 # Print the release body for a version: docs/CHANGELOG.md section + artifact table.

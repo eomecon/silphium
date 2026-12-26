@@ -78,8 +78,17 @@ type runtimeConfig struct {
 }
 
 type providerRoute struct {
-	config service.ProviderConfig
-	models map[string]struct{}
+	config         service.ProviderConfig
+	models         map[string]struct{}
+	disabledModels map[string]struct{}
+}
+
+func (r providerRoute) modelDisabled(model string) bool {
+	if r.config.Disabled {
+		return true
+	}
+	_, disabled := r.disabledModels[model]
+	return disabled
 }
 
 type proxyTarget struct {
@@ -110,7 +119,11 @@ func buildProviderRoutes(providers []service.ProviderConfig) []providerRoute {
 		for _, m := range p.Models {
 			models[m] = struct{}{}
 		}
-		routes = append(routes, providerRoute{config: p, models: models})
+		disabledModels := make(map[string]struct{}, len(p.DisabledModels))
+		for _, m := range p.DisabledModels {
+			disabledModels[m] = struct{}{}
+		}
+		routes = append(routes, providerRoute{config: p, models: models, disabledModels: disabledModels})
 	}
 	return routes
 }
@@ -139,24 +152,56 @@ func (rt *runtimeConfig) resolveTarget(model string) (proxyTarget, string, error
 		}
 		model = target
 	}
+	var disabledErr error
 	for i := range rt.providers {
-		if _, ok := rt.providers[i].models[model]; ok {
-			return targetFromProvider(rt.providers[i].config, model), model, nil
+		route := &rt.providers[i]
+		if _, ok := route.models[model]; !ok {
+			continue
 		}
+		if route.config.Disabled {
+			if disabledErr == nil {
+				disabledErr = routeUnavailableErrorf("gateway: provider %q is disabled", route.config.Name)
+			}
+			continue
+		}
+		if route.modelDisabled(model) {
+			if disabledErr == nil {
+				disabledErr = routeUnavailableErrorf("gateway: model %q is disabled on provider %q", model, route.config.Name)
+			}
+			continue
+		}
+		return targetFromProvider(route.config, model), model, nil
 	}
 	if slash := strings.IndexByte(model, '/'); slash > 0 && slash < len(model)-1 {
 		name := strings.TrimSpace(model[:slash])
 		rest := strings.TrimSpace(model[slash+1:])
 		if rest != "" {
 			for i := range rt.providers {
-				if rt.providers[i].config.Name == name {
-					return targetFromProvider(rt.providers[i].config, rest), rest, nil
+				route := &rt.providers[i]
+				if route.config.Name == name {
+					if route.config.Disabled {
+						return proxyTarget{}, "", routeUnavailableErrorf("gateway: provider %q is disabled", name)
+					}
+					if route.modelDisabled(rest) {
+						return proxyTarget{}, "", routeUnavailableErrorf("gateway: model %q is disabled on provider %q", rest, name)
+					}
+					return targetFromProvider(route.config, rest), rest, nil
 				}
 			}
 		}
 	}
 	if len(rt.providers) == 1 && len(rt.providers[0].models) == 0 {
-		return targetFromProvider(rt.providers[0].config, model), model, nil
+		route := &rt.providers[0]
+		if route.config.Disabled {
+			return proxyTarget{}, "", routeUnavailableErrorf("gateway: provider %q is disabled", route.config.Name)
+		}
+		if route.modelDisabled(model) {
+			return proxyTarget{}, "", routeUnavailableErrorf("gateway: model %q is disabled on provider %q", model, route.config.Name)
+		}
+		return targetFromProvider(route.config, model), model, nil
+	}
+	if disabledErr != nil {
+		return proxyTarget{}, "", disabledErr
 	}
 	return proxyTarget{}, "", fmt.Errorf("gateway: no provider configured for model %q", model)
 }
@@ -167,7 +212,13 @@ func (rt *runtimeConfig) autoCandidates() []router.Candidate {
 	candidates := make([]router.Candidate, 0)
 	order := 0
 	for _, route := range rt.providers {
+		if route.config.Disabled {
+			continue
+		}
 		for _, model := range route.config.Models {
+			if route.modelDisabled(model) {
+				continue
+			}
 			meta := route.config.ModelMeta[model]
 			candidates = append(candidates, router.Candidate{
 				Provider:      route.config.Name,
@@ -355,7 +406,7 @@ const gatewayTokenHeader = "X-Silphium-Token"
 // removed before proxying so the secret is never forwarded upstream.
 func (s *Server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isAuthEndpoint(r.URL.Path) {
+		if isAuthEndpoint(r.URL.Path) || isPublicUIAsset(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -524,6 +575,7 @@ func (s *Server) routes() *http.ServeMux {
 	// Observability endpoints
 	mux.HandleFunc("/stats", s.handleStats)
 	mux.HandleFunc("/ui", s.handleUI)
+	mux.HandleFunc("/ui/", s.handleUI)
 
 	// Provider configuration endpoints used by the dashboard.
 	mux.HandleFunc("GET /api/providers", s.handleListProviders)
@@ -531,6 +583,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/providers/models", s.handleFetchProviderModels)
 	mux.HandleFunc("GET /api/providers/{name}/usage", s.handleProviderUsage)
 	mux.HandleFunc("PUT /api/providers/{name}", s.handleUpdateProvider)
+	mux.HandleFunc("PUT /api/providers/{name}/status", s.handleProviderStatus)
+	mux.HandleFunc("PUT /api/providers/{name}/model-status", s.handleProviderModelStatus)
 	mux.HandleFunc("DELETE /api/providers/{name}", s.handleDeleteProvider)
 	mux.HandleFunc("PUT /api/default-model", s.handleDefaultModel)
 	mux.HandleFunc("PUT /api/auto-route", s.handleAutoRoute)
@@ -653,25 +707,6 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if err := json.NewEncoder(w).Encode(snap); err != nil {
 		fmt.Printf("encode stats response: %v\n", err)
-	}
-}
-
-// handleRoot serves the dashboard for "/" and 404s anything else that fell
-// through the exact API routes.
-func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
-		http.NotFound(w, r)
-		return
-	}
-	s.handleUI(w, r)
-}
-
-// handleUI serves the self-contained provider-management and observability dashboard.
-func (s *Server) handleUI(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	if _, err := io.WriteString(w, dashboardHTML); err != nil {
-		fmt.Printf("write ui: %v\n", err)
 	}
 }
 

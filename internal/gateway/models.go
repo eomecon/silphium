@@ -57,7 +57,13 @@ func (rt *runtimeConfig) modelIDs() []string {
 		}
 	}
 	for _, p := range rt.providers {
+		if p.config.Disabled {
+			continue
+		}
 		for _, id := range p.config.Models {
+			if p.modelDisabled(id) {
+				continue
+			}
 			add(id)
 		}
 	}

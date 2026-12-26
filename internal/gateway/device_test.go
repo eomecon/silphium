@@ -189,29 +189,42 @@ func TestDeviceCodeLoginFlow(t *testing.T) {
 		t.Fatalf("second poll = %d %q, want 400 slow_down", code, errCode)
 	}
 
-	// Verification page renders the form with the prefilled code.
-	resp, err := http.Get(start.VerificationURIComplete)
-	if err != nil {
-		t.Fatal(err)
+	// Verification page serves the embedded SPA without authentication.
+	pageResp := remoteReq("GET", "/auth/device?code="+url.QueryEscape(start.UserCode), "", nil)
+	if pageResp.Code != http.StatusOK {
+		t.Fatalf("verification page status = %d, want 200", pageResp.Code)
 	}
-	pageBody, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("verification page status = %d", resp.StatusCode)
+	pageBody := pageResp.Body.String()
+	if !strings.Contains(pageBody, `id="root"`) || !strings.Contains(pageBody, "/ui/assets/") {
+		t.Errorf("verification page missing embedded SPA shell:\n%s", pageBody)
 	}
-	if !strings.Contains(string(pageBody), `action="/auth/device/approve"`) || !strings.Contains(string(pageBody), start.UserCode) {
-		t.Errorf("verification page missing form/code:\n%s", pageBody)
+	assetPath := firstUIAssetPath(t, pageBody)
+	if w := remoteReq("GET", assetPath, "", nil); w.Code != http.StatusOK {
+		t.Fatalf("public UI asset %s status = %d, want 200", assetPath, w.Code)
+	}
+	if w := remoteReq("GET", "/ui/", "", nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("remote /ui/ without token: status = %d, want 401", w.Code)
 	}
 
 	// Invalid code is rejected; valid code approves (case/hyphen insensitive).
 	if w := approveDevice(t, h, "10.0.0.5:4321", "ZZZZ-ZZZZ", "approve"); w.Code != http.StatusBadRequest {
 		t.Fatalf("invalid code approve status = %d, want 400", w.Code)
+	} else if !strings.Contains(w.Body.String(), "验证码无效或已过期") {
+		t.Errorf("invalid code response = %s", w.Body.String())
 	}
 	if w := approveDevice(t, h, "10.0.0.5:4321", strings.ToLower(strings.ReplaceAll(start.UserCode, "-", " ")), "approve"); w.Code != http.StatusOK {
 		t.Fatalf("approve status = %d, want 200 (body=%s)", w.Code, w.Body.String())
 	}
-	if !strings.Contains(approveDevice(t, h, "10.0.0.5:4321", start.UserCode, "approve").Body.String(), "已批准") {
-		t.Fatal("approve page missing success message")
+	approveResp := approveDevice(t, h, "10.0.0.5:4321", start.UserCode, "approve")
+	var result struct {
+		Title   string `json:"title"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(approveResp.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode approve response: %v (body=%s)", err, approveResp.Body.String())
+	}
+	if !strings.Contains(result.Title, "已批准") || !strings.Contains(result.Message, "验证码已确认") {
+		t.Fatalf("approve response = %+v", result)
 	}
 
 	code, tok := pollDeviceToken(t, ts.URL, start.DeviceCode)

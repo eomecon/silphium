@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"math/big"
 	"net"
@@ -339,15 +338,7 @@ func (s *Server) handleDevicePage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	code := r.URL.Query().Get("code")
-	page := strings.ReplaceAll(devicePageHTML, "{{CODE}}", html.EscapeString(code))
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'")
-	if _, err := io.WriteString(w, page); err != nil {
-		fmt.Printf("write device page: %v\n", err)
-	}
+	s.serveUIIndex(w, r)
 }
 
 // handleDeviceApprove approves or denies a pending login after the user enters
@@ -361,15 +352,15 @@ func (s *Server) handleDeviceApprove(w http.ResponseWriter, r *http.Request) {
 	}
 	params, err := readDeviceParams(r)
 	if err != nil {
-		s.renderDeviceResult(w, http.StatusBadRequest, "请求无效", "没有收到验证码。")
+		writeDeviceApproveResult(w, http.StatusBadRequest, "请求无效", "没有收到验证码。")
 		return
 	}
 	status, title, message := s.approveDevice(params, clientIP(r))
-	s.renderDeviceResult(w, status, title, message)
+	writeDeviceApproveResult(w, status, title, message)
 }
 
 // approveDevice applies the form submission under deviceMu and returns the
-// page status/text; rendering happens after the lock is released.
+// response status/text; rendering happens after the lock is released.
 func (s *Server) approveDevice(params map[string]string, ip string) (status int, title, message string) {
 	code := normalizeUserCode(params["user_code"])
 	action := strings.ToLower(strings.TrimSpace(params["action"]))
@@ -421,15 +412,12 @@ func (s *Server) approveDevice(params map[string]string, ip string) (status int,
 	}
 }
 
-func (s *Server) renderDeviceResult(w http.ResponseWriter, status int, title, message string) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
-	w.WriteHeader(status)
-	page := strings.ReplaceAll(deviceResultHTML, "{{TITLE}}", html.EscapeString(title))
-	page = strings.ReplaceAll(page, "{{MESSAGE}}", html.EscapeString(message))
-	_, _ = io.WriteString(w, page)
+func writeDeviceApproveResult(w http.ResponseWriter, status int, title, message string) {
+	if status != http.StatusOK {
+		writeJSONStatus(w, status, map[string]string{"error": message, "title": title})
+		return
+	}
+	writeJSONStatus(w, status, map[string]string{"title": title, "message": message})
 }
 
 func (s *Server) approvalLimitedLocked(ip string, now time.Time) bool {
@@ -473,59 +461,3 @@ func (s *Server) pruneDevicesLocked(now time.Time) {
 		}
 	}
 }
-
-const devicePageHTML = `<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Silphium Gateway 设备登录</title>
-<style>
-body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#f5f6f8;color:#1f2933;margin:0;display:flex;justify-content:center;align-items:center;min-height:100vh}
-main{background:#fff;border-radius:12px;padding:32px;max-width:420px;width:90%;box-shadow:0 8px 24px rgba(0,0,0,.08)}
-h1{font-size:20px;margin:0 0 12px}
-p{color:#52606d;line-height:1.6;margin:0 0 20px}
-input{width:100%;box-sizing:border-box;font-size:20px;letter-spacing:2px;text-align:center;text-transform:uppercase;padding:12px;border:1px solid #cbd2d9;border-radius:8px;margin-bottom:16px}
-.actions{display:flex;gap:12px}
-button{flex:1;padding:12px;border:0;border-radius:8px;font-size:15px;cursor:pointer}
-.approve{background:#2563eb;color:#fff}
-.deny{background:#e5e7eb;color:#1f2933}
-</style>
-</head>
-<body>
-<main>
-<h1>批准设备登录</h1>
-<p>请在下方输入终端里显示的验证码，确认允许这台设备访问 Silphium Gateway。</p>
-<form method="post" action="/auth/device/approve">
-<input name="user_code" value="{{CODE}}" placeholder="ABCD-EFGH" autocomplete="off" autocapitalize="characters" spellcheck="false" autofocus>
-<div class="actions">
-<button class="approve" type="submit" name="action" value="approve">批准登录</button>
-<button class="deny" type="submit" name="action" value="deny">拒绝</button>
-</div>
-</form>
-</main>
-</body>
-</html>
-`
-
-const deviceResultHTML = `<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Silphium Gateway</title>
-<style>
-body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#f5f6f8;color:#1f2933;margin:0;display:flex;justify-content:center;align-items:center;min-height:100vh}
-main{background:#fff;border-radius:12px;padding:32px;max-width:420px;width:90%;box-shadow:0 8px 24px rgba(0,0,0,.08)}
-h1{font-size:20px;margin:0 0 12px}
-p{color:#52606d;line-height:1.6;margin:0}
-</style>
-</head>
-<body>
-<main>
-<h1>{{TITLE}}</h1>
-<p>{{MESSAGE}}</p>
-</main>
-</body>
-</html>
-`

@@ -1,0 +1,56 @@
+import { createRootRoute, createRoute, createRouter, Link } from "@tanstack/react-router";
+import { AppShell } from "./components/AppShell";
+import { HomePage } from "./pages/HomePage";
+import { ModelsPage } from "./pages/ModelsPage";
+import { ObservabilityPage } from "./pages/ObservabilityPage";
+
+function NotFound() {
+  return (
+    <section className="page">
+      <div className="empty-state">
+        <h3>页面不存在</h3>
+        <p>没有找到这个地址。</p>
+        <Link className="btn primary" to="/">
+          返回主页
+        </Link>
+      </div>
+    </section>
+  );
+}
+
+const rootRoute = createRootRoute({
+  component: AppShell,
+  notFoundComponent: NotFound,
+});
+
+const homeRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/",
+  component: HomePage,
+});
+
+const modelsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/settings/models",
+  component: ModelsPage,
+});
+
+const observabilityRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/settings/observability",
+  component: ObservabilityPage,
+});
+
+const routeTree = rootRoute.addChildren([homeRoute, modelsRoute, observabilityRoute]);
+
+export const router = createRouter({
+  routeTree,
+  basepath: "/ui",
+  defaultPreload: false,
+});
+
+declare module "@tanstack/react-router" {
+  interface Register {
+    router: typeof router;
+  }
+}

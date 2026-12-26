@@ -34,3 +34,28 @@ func TestBailianTokenPlanDetection(t *testing.T) {
 		t.Error("regular provider should not be marked as Token Plan")
 	}
 }
+
+func TestBailianCodingPlanDetection(t *testing.T) {
+	baseURLs := map[string]bool{
+		BailianCodingPlanBaseURL:                            true,
+		"https://coding.dashscope.aliyuncs.com/v1/":         true,
+		"https://coding.dashscope.aliyuncs.com":             true,
+		"https://dashscope.aliyuncs.com/compatible-mode/v1": false,
+		BailianTokenPlanBaseURL:                             false,
+		"https://coding.example.com/v1":                     false,
+		"":                                                  false,
+	}
+	for raw, want := range baseURLs {
+		if got := IsBailianCodingPlanBaseURL(raw); got != want {
+			t.Errorf("IsBailianCodingPlanBaseURL(%q) = %v, want %v", raw, got, want)
+		}
+	}
+
+	coding := ProviderConfig{Name: "coding-plan-bailian", BaseURL: BailianCodingPlanBaseURL, APIKey: "sk-sp-abc"}
+	if !IsBailianCodingPlanProvider(coding) {
+		t.Error("Coding Plan endpoint should mark provider as Coding Plan")
+	}
+	if IsBailianTokenPlanProvider(coding) {
+		t.Error("Coding Plan key and endpoint must not be classified as Token Plan")
+	}
+}

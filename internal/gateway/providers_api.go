@@ -23,35 +23,59 @@ const (
 )
 
 type providerAPIView struct {
-	Name         string                           `json:"name"`
-	BaseURL      string                           `json:"base_url"`
-	APIType      string                           `json:"api_type"`
-	Vendor       string                           `json:"vendor"`
-	ModelVendors map[string]string                `json:"model_vendors,omitempty"`
-	Models       []string                         `json:"models"`
-	Billing      string                           `json:"billing,omitempty"`
-	ModelMeta    map[string]service.ModelMetadata `json:"model_meta,omitempty"`
-	HasAPIKey    bool                             `json:"has_api_key"`
-	TokenPlan    bool                             `json:"token_plan"`
-	ConsoleURL   string                           `json:"console_url,omitempty"`
+	Name           string                           `json:"name"`
+	BaseURL        string                           `json:"base_url"`
+	APIType        string                           `json:"api_type"`
+	Vendor         string                           `json:"vendor"`
+	ModelVendors   map[string]string                `json:"model_vendors,omitempty"`
+	Models         []string                         `json:"models"`
+	Disabled       bool                             `json:"disabled"`
+	DisabledModels []string                         `json:"disabled_models,omitempty"`
+	Billing        string                           `json:"billing,omitempty"`
+	ModelMeta      map[string]service.ModelMetadata `json:"model_meta,omitempty"`
+	HasAPIKey      bool                             `json:"has_api_key"`
+	TokenPlan      bool                             `json:"token_plan"`
+	CodingPlan     bool                             `json:"coding_plan"`
+	ConsoleURL     string                           `json:"console_url,omitempty"`
+}
+
+type gatewayAPIView struct {
+	Compress     bool   `json:"compress"`
+	CompressMin  int    `json:"compress_min"`
+	CompressKeep int    `json:"compress_keep"`
+	Auth         string `json:"auth"`
+	TokenSet     bool   `json:"token_set"`
+	LogFile      string `json:"log_file"`
 }
 
 type providerAPIResponse struct {
 	DefaultModel string            `json:"default_model"`
 	AutoRoute    bool              `json:"auto_route"`
+	Gateway      gatewayAPIView    `json:"gateway"`
 	Providers    []providerAPIView `json:"providers"`
 }
 
 type providerAPIRequest struct {
-	Name         string                           `json:"name"`
-	BaseURL      string                           `json:"base_url"`
-	APIKey       *string                          `json:"api_key"`
-	APIType      string                           `json:"api_type"`
-	Vendor       string                           `json:"vendor"`
-	ModelVendors map[string]string                `json:"model_vendors"`
-	Models       []string                         `json:"models"`
-	Billing      string                           `json:"billing"`
-	ModelMeta    map[string]service.ModelMetadata `json:"model_meta"`
+	Name           string                           `json:"name"`
+	BaseURL        string                           `json:"base_url"`
+	APIKey         *string                          `json:"api_key"`
+	APIType        string                           `json:"api_type"`
+	Vendor         string                           `json:"vendor"`
+	ModelVendors   map[string]string                `json:"model_vendors"`
+	Models         []string                         `json:"models"`
+	Disabled       *bool                            `json:"disabled"`
+	DisabledModels []string                         `json:"disabled_models"`
+	Billing        string                           `json:"billing"`
+	ModelMeta      map[string]service.ModelMetadata `json:"model_meta"`
+}
+
+type providerStatusAPIRequest struct {
+	Disabled bool `json:"disabled"`
+}
+
+type providerModelStatusAPIRequest struct {
+	Model    string `json:"model"`
+	Disabled bool   `json:"disabled"`
 }
 
 type defaultModelAPIRequest struct {
@@ -78,25 +102,43 @@ func newProviderAPIResponse(gw service.GatewayConfig) providerAPIResponse {
 	for _, raw := range gw.Providers {
 		p := raw.Normalized()
 		view := providerAPIView{
-			Name:         p.Name,
-			BaseURL:      p.BaseURL,
-			APIType:      p.APIType,
-			Vendor:       p.Vendor,
-			ModelVendors: p.ModelVendors,
-			Models:       p.Models,
-			Billing:      p.Billing,
-			ModelMeta:    p.ModelMeta,
-			HasAPIKey:    p.APIKey != "",
+			Name:           p.Name,
+			BaseURL:        p.BaseURL,
+			APIType:        p.APIType,
+			Vendor:         p.Vendor,
+			ModelVendors:   p.ModelVendors,
+			Models:         p.Models,
+			Disabled:       p.Disabled,
+			DisabledModels: p.DisabledModels,
+			Billing:        p.Billing,
+			ModelMeta:      p.ModelMeta,
+			HasAPIKey:      p.APIKey != "",
 		}
-		if service.IsBailianTokenPlanProvider(p) {
+		if service.IsBailianCodingPlanProvider(p) {
+			view.CodingPlan = true
+			view.ConsoleURL = service.BailianCodingPlanConsoleURL
+		} else if service.IsBailianTokenPlanProvider(p) {
 			view.TokenPlan = true
 			view.ConsoleURL = service.BailianTokenPlanConsoleURL
 		}
 		views = append(views, view)
 	}
+	auth := strings.TrimSpace(gw.Auth)
+	if auth == "" {
+		auth = "none"
+	}
+	gateway := gatewayAPIView{
+		Compress:     gw.Compress,
+		CompressMin:  gw.CompressMin,
+		CompressKeep: gw.CompressKeep,
+		Auth:         auth,
+		TokenSet:     strings.TrimSpace(gw.Token) != "",
+		LogFile:      strings.TrimSpace(gw.LogFile),
+	}
 	return providerAPIResponse{
 		DefaultModel: strings.TrimSpace(gw.DefaultModel),
 		AutoRoute:    gw.AutoRoute,
+		Gateway:      gateway,
 		Providers:    views,
 	}
 }
@@ -128,14 +170,18 @@ func (s *Server) handleCreateProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := service.ProviderConfig{
-		Name:         req.Name,
-		BaseURL:      req.BaseURL,
-		APIType:      req.APIType,
-		Vendor:       req.Vendor,
-		ModelVendors: req.ModelVendors,
-		Models:       req.Models,
-		Billing:      req.Billing,
-		ModelMeta:    req.ModelMeta,
+		Name:           req.Name,
+		BaseURL:        req.BaseURL,
+		APIType:        req.APIType,
+		Vendor:         req.Vendor,
+		ModelVendors:   req.ModelVendors,
+		Models:         req.Models,
+		DisabledModels: req.DisabledModels,
+		Billing:        req.Billing,
+		ModelMeta:      req.ModelMeta,
+	}
+	if req.Disabled != nil {
+		p.Disabled = *req.Disabled
 	}
 	if req.APIKey != nil {
 		p.APIKey = *req.APIKey
@@ -181,15 +227,23 @@ func (s *Server) handleUpdateProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	existing := cfg.Gateway.Providers[idx].Normalized()
 	p := service.ProviderConfig{
-		Name:         req.Name,
-		BaseURL:      req.BaseURL,
-		APIType:      req.APIType,
-		Vendor:       req.Vendor,
-		ModelVendors: req.ModelVendors,
-		Models:       req.Models,
-		Billing:      req.Billing,
-		ModelMeta:    req.ModelMeta,
-		APIKey:       existing.APIKey,
+		Name:           req.Name,
+		BaseURL:        req.BaseURL,
+		APIType:        req.APIType,
+		Vendor:         req.Vendor,
+		ModelVendors:   req.ModelVendors,
+		Models:         req.Models,
+		Disabled:       existing.Disabled,
+		DisabledModels: existing.DisabledModels,
+		Billing:        req.Billing,
+		ModelMeta:      req.ModelMeta,
+		APIKey:         existing.APIKey,
+	}
+	if req.Disabled != nil {
+		p.Disabled = *req.Disabled
+	}
+	if req.DisabledModels != nil {
+		p.DisabledModels = req.DisabledModels
 	}
 	if req.APIKey != nil {
 		p.APIKey = *req.APIKey
@@ -202,6 +256,111 @@ func (s *Server) handleUpdateProvider(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	cfg.Gateway.Providers[idx] = p
+	if err := cfg.Gateway.Validate(); err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := service.SaveConfig(s.configPath, cfg); err != nil {
+		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("save config: %v", err))
+		return
+	}
+	s.applyProviderRoutes(cfg.Gateway.Providers)
+	writeAPIJSON(w, http.StatusOK, newProviderAPIResponse(cfg.Gateway))
+}
+
+func (s *Server) handleProviderStatus(w http.ResponseWriter, r *http.Request) {
+	if !requireSameOrigin(w, r) {
+		return
+	}
+	var req providerStatusAPIRequest
+	if !decodeAPIJSON(w, r, &req) {
+		return
+	}
+	name := strings.TrimSpace(r.PathValue("name"))
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	cfg, err := service.LoadConfig(s.configPath)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("load config: %v", err))
+		return
+	}
+	idx := findProviderIndex(cfg.Gateway.Providers, name)
+	if idx < 0 {
+		writeAPIError(w, http.StatusNotFound, fmt.Sprintf("provider %q not found", name))
+		return
+	}
+	p := cfg.Gateway.Providers[idx].Normalized()
+	p.Disabled = req.Disabled
+	cfg.Gateway.Providers[idx] = p
+	if err := cfg.Gateway.Validate(); err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := service.SaveConfig(s.configPath, cfg); err != nil {
+		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("save config: %v", err))
+		return
+	}
+	s.applyProviderRoutes(cfg.Gateway.Providers)
+	writeAPIJSON(w, http.StatusOK, newProviderAPIResponse(cfg.Gateway))
+}
+
+func (s *Server) handleProviderModelStatus(w http.ResponseWriter, r *http.Request) {
+	if !requireSameOrigin(w, r) {
+		return
+	}
+	var req providerModelStatusAPIRequest
+	if !decodeAPIJSON(w, r, &req) {
+		return
+	}
+	model := strings.TrimSpace(req.Model)
+	if model == "" {
+		writeAPIError(w, http.StatusBadRequest, "model is required")
+		return
+	}
+	name := strings.TrimSpace(r.PathValue("name"))
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	cfg, err := service.LoadConfig(s.configPath)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("load config: %v", err))
+		return
+	}
+	idx := findProviderIndex(cfg.Gateway.Providers, name)
+	if idx < 0 {
+		writeAPIError(w, http.StatusNotFound, fmt.Sprintf("provider %q not found", name))
+		return
+	}
+	p := cfg.Gateway.Providers[idx].Normalized()
+	if len(p.Models) > 0 {
+		configured := false
+		for _, m := range p.Models {
+			if m == model {
+				configured = true
+				break
+			}
+		}
+		if !configured {
+			writeAPIError(w, http.StatusBadRequest, fmt.Sprintf("model %q is not configured on provider %q", model, name))
+			return
+		}
+	}
+	disabledModels := make([]string, 0, len(p.DisabledModels)+1)
+	found := false
+	for _, existing := range p.DisabledModels {
+		if existing == model {
+			found = true
+			if req.Disabled {
+				disabledModels = append(disabledModels, existing)
+			}
+			continue
+		}
+		disabledModels = append(disabledModels, existing)
+	}
+	if req.Disabled && !found {
+		disabledModels = append(disabledModels, model)
+	}
+	p.DisabledModels = disabledModels
+	cfg.Gateway.Providers[idx] = p.Normalized()
 	if err := cfg.Gateway.Validate(); err != nil {
 		writeAPIError(w, http.StatusBadRequest, err.Error())
 		return
@@ -291,8 +450,8 @@ func (s *Server) handleProviderUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	provider := cfg.Gateway.Providers[idx].Normalized()
-	if !service.IsBailianTokenPlanProvider(provider) {
-		writeAPIError(w, http.StatusBadRequest, "用量查询仅支持百炼 Token Plan 厂商")
+	if bailianUsageKindForProvider(provider) == "" {
+		writeAPIError(w, http.StatusBadRequest, "用量查询仅支持百炼 Token Plan / Coding Plan 厂商")
 		return
 	}
 	fetcher := s.bailianUsage

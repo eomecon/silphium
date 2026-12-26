@@ -88,6 +88,10 @@ func newBailianUsageTestFetcher(t *testing.T) (*bailianUsageFetcher, *time.Time)
 	return f, &now
 }
 
+func newTokenPlanTestProvider() service.ProviderConfig {
+	return service.ProviderConfig{Name: "token-bailian", BaseURL: service.BailianTokenPlanBaseURL}
+}
+
 func TestBailianUsageFetchSuccess(t *testing.T) {
 	f, now := newBailianUsageTestFetcher(t)
 	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -144,7 +148,7 @@ func TestBailianUsageFetchSuccess(t *testing.T) {
 
 	f.tokenURL = tokenSrv.URL
 	f.consoleURL = consoleSrv.URL
-	got, err := f.fetch(context.Background(), service.ProviderConfig{Name: "token-bailian"})
+	got, err := f.fetch(context.Background(), newTokenPlanTestProvider())
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
@@ -162,6 +166,108 @@ func TestBailianUsageFetchSuccess(t *testing.T) {
 		{"per1Day", 1, "Day", 20, 0},
 		{"per1Week", 1, "Week", 50, 1700600000000},
 		{"per1Month", 1, "Month", 75, 1701900000000},
+	}
+	if len(got.Windows) != len(want) {
+		t.Fatalf("windows = %+v, want %d windows", got.Windows, len(want))
+	}
+	for i, w := range want {
+		window := got.Windows[i]
+		if window.Key != w.key || window.Count != w.count || window.Unit != w.unit ||
+			window.UsedPercent == nil || *window.UsedPercent != w.percent || window.ResetAt != w.resetAt {
+			t.Errorf("windows[%d] = %+v, want %+v", i, window, w)
+		}
+	}
+}
+
+func TestBailianUsageFetchCodingPlanSuccess(t *testing.T) {
+	f, now := newBailianUsageTestFetcher(t)
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"cliAccessToken":"console-token"}`))
+	}))
+	defer tokenSrv.Close()
+
+	consoleSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("parse form: %v", err)
+		}
+		if got := r.Form.Get("api"); got != bailianCodingPlanUsageAPI {
+			t.Errorf("api = %q, want %q", got, bailianCodingPlanUsageAPI)
+		}
+		var params map[string]any
+		if err := json.Unmarshal([]byte(r.Form.Get("params")), &params); err != nil {
+			t.Errorf("params JSON: %v", err)
+		}
+		if params["Api"] != bailianCodingPlanUsageAPI {
+			t.Errorf("Api = %v", params["Api"])
+		}
+		data, _ := params["Data"].(map[string]any)
+		request, _ := data["queryCodingPlanInstanceInfoRequest"].(map[string]any)
+		if request["commodityCode"] != bailianCodingPlanCommodityCode || request["onlyLatestOne"] != true {
+			t.Errorf("queryCodingPlanInstanceInfoRequest = %+v", request)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"data": {
+				"success": true,
+				"DataV2": {
+					"data": {
+						"data": {
+							"codingPlanInstanceInfos": [
+								{
+									"status": "INVALID",
+									"codingPlanQuotaInfo": {
+										"perBillMonthUsedQuota": 1,
+										"perBillMonthTotalQuota": 100
+									}
+								},
+								{
+									"status": "VALID",
+									"codingPlanQuotaInfo": {
+										"per5HourUsedQuota": 208,
+										"per5HourTotalQuota": 6000,
+										"per5HourQuotaNextRefreshTime": 1798252894000,
+										"perWeekUsedQuota": 921,
+										"perWeekTotalQuota": 45000,
+										"perWeekQuotaNextRefreshTime": 1798387200000,
+										"perBillMonthUsedQuota": 22793,
+										"perBillMonthTotalQuota": 90000,
+										"perBillMonthQuotaNextRefreshTime": 1798905600000
+									}
+								}
+							]
+						}
+					}
+				}
+			}
+		}`))
+	}))
+	defer consoleSrv.Close()
+
+	f.tokenURL = tokenSrv.URL
+	f.consoleURL = consoleSrv.URL
+	provider := service.ProviderConfig{
+		Name:    "coding-plan-bailian",
+		BaseURL: service.BailianCodingPlanBaseURL,
+		APIKey:  "sk-sp-test",
+	}
+	got, err := f.fetch(context.Background(), provider)
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if got.Provider != "coding-plan-bailian" || got.CheckedAt != now.UnixMilli() || !got.HasQuotaData {
+		t.Errorf("usage header = %+v", got)
+	}
+	want := []struct {
+		key     string
+		count   int
+		unit    string
+		percent float64
+		resetAt int64
+	}{
+		{"per1Month", 1, "Month", 25.3, 1798905600000},
+		{"per1Week", 1, "Week", 2, 1798387200000},
+		{"per5Hour", 5, "Hour", 3.5, 1798252894000},
 	}
 	if len(got.Windows) != len(want) {
 		t.Fatalf("windows = %+v, want %d windows", got.Windows, len(want))
@@ -206,7 +312,7 @@ func TestBailianUsageFetchMapsNotAuthorised(t *testing.T) {
 
 	f.tokenURL = tokenSrv.URL
 	f.consoleURL = consoleSrv.URL
-	_, err := f.fetch(context.Background(), service.ProviderConfig{Name: "token-bailian"})
+	_, err := f.fetch(context.Background(), newTokenPlanTestProvider())
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -225,7 +331,7 @@ func TestBailianUsageFetchMapsNoPermission(t *testing.T) {
 	defer tokenSrv.Close()
 
 	f.tokenURL = tokenSrv.URL
-	_, err := f.fetch(context.Background(), service.ProviderConfig{Name: "token-bailian"})
+	_, err := f.fetch(context.Background(), newTokenPlanTestProvider())
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -262,7 +368,7 @@ func TestBailianUsageFetchRetriesExpiredConsoleToken(t *testing.T) {
 
 	f.tokenURL = tokenSrv.URL
 	f.consoleURL = consoleSrv.URL
-	got, err := f.fetch(context.Background(), service.ProviderConfig{Name: "token-bailian"})
+	got, err := f.fetch(context.Background(), newTokenPlanTestProvider())
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
@@ -323,7 +429,14 @@ func TestBailianUsageHandler(t *testing.T) {
 		APIType: "openai",
 		Models:  []string{"m1"},
 	}
-	srv, ts := newProviderAPITestEnv(t, provider, service.ProviderConfig{
+	codingProvider := service.ProviderConfig{
+		Name:    "coding-plan-bailian",
+		BaseURL: service.BailianCodingPlanBaseURL,
+		APIKey:  "sk-sp-coding-test",
+		APIType: "openai",
+		Models:  []string{"m3"},
+	}
+	srv, ts := newProviderAPITestEnv(t, provider, codingProvider, service.ProviderConfig{
 		Name:    "other",
 		BaseURL: "https://api.example.com/v1",
 		APIKey:  "sk-other",
@@ -336,7 +449,12 @@ func TestBailianUsageHandler(t *testing.T) {
 	}))
 	defer tokenSrv.Close()
 	consoleSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"data":{"success":true,"DataV2":{"data":{"data":{"per5HourPercentage":0.1234,"per5HourResetTime":1700003600000,"per1WeekPercentage":0.5,"per1WeekResetTime":1700600000000}}}}}`))
+		switch r.URL.Query().Get("api") {
+		case bailianCodingPlanUsageAPI:
+			_, _ = w.Write([]byte(`{"data":{"success":true,"DataV2":{"data":{"data":{"codingPlanInstanceInfos":[{"status":"VALID","codingPlanQuotaInfo":{"per5HourUsedQuota":208,"per5HourTotalQuota":6000,"perWeekUsedQuota":921,"perWeekTotalQuota":45000,"perBillMonthUsedQuota":22793,"perBillMonthTotalQuota":90000}}]}}}}}`))
+		default:
+			_, _ = w.Write([]byte(`{"data":{"success":true,"DataV2":{"data":{"data":{"per5HourPercentage":0.1234,"per5HourResetTime":1700003600000,"per1WeekPercentage":0.5,"per1WeekResetTime":1700600000000}}}}}`))
+		}
 	}))
 	defer consoleSrv.Close()
 	f.tokenURL = tokenSrv.URL
@@ -353,6 +471,19 @@ func TestBailianUsageHandler(t *testing.T) {
 		usage.Windows[0].Key != "per5Hour" || usage.Windows[0].UsedPercent == nil || *usage.Windows[0].UsedPercent != 12.3 ||
 		usage.Windows[1].Key != "per1Week" || usage.Windows[1].UsedPercent == nil || *usage.Windows[1].UsedPercent != 50 {
 		t.Errorf("usage = %+v", usage)
+	}
+
+	resp = doProviderAPITestRequest(t, "GET", ts.URL+"/api/providers/coding-plan-bailian/usage", "", "", "", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("coding plan status = %d, want 200: %s", resp.StatusCode, readProviderAPIResponse(t, resp))
+	}
+	var codingUsage providerUsageAPIResponse
+	decodeProviderAPIResponse(t, resp, &codingUsage)
+	if codingUsage.Provider != "coding-plan-bailian" || !codingUsage.HasQuotaData || len(codingUsage.Windows) != 3 ||
+		codingUsage.Windows[0].Key != "per1Month" || codingUsage.Windows[0].UsedPercent == nil || *codingUsage.Windows[0].UsedPercent != 25.3 ||
+		codingUsage.Windows[1].Key != "per1Week" || codingUsage.Windows[1].UsedPercent == nil || *codingUsage.Windows[1].UsedPercent != 2 ||
+		codingUsage.Windows[2].Key != "per5Hour" || codingUsage.Windows[2].UsedPercent == nil || *codingUsage.Windows[2].UsedPercent != 3.5 {
+		t.Errorf("coding usage = %+v", codingUsage)
 	}
 
 	resp = doProviderAPITestRequest(t, "GET", ts.URL+"/api/providers/other/usage", "", "", "", "")

@@ -25,14 +25,16 @@ import (
 )
 
 const (
-	bailianOpenAPITokenURL   = "https://modelstudio.cn-beijing.aliyuncs.com/modelstudio/cli/generateAccessToken"
-	bailianConsoleGatewayURL = "https://bailian-cs.console.aliyun.com/cli/api.json"
-	bailianOpenAPIAction     = "GenerateCLIAccessToken"
-	bailianOpenAPIVersion    = "2026-02-10"
-	bailianTokenPlanUsageAPI = "zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage"
-	bailianConsoleRegion     = "cn-beijing"
-	bailianUsageTimeout      = 20 * time.Second
-	maxBailianResponseBytes  = 1 << 20
+	bailianOpenAPITokenURL         = "https://modelstudio.cn-beijing.aliyuncs.com/modelstudio/cli/generateAccessToken"
+	bailianConsoleGatewayURL       = "https://bailian-cs.console.aliyun.com/cli/api.json"
+	bailianOpenAPIAction           = "GenerateCLIAccessToken"
+	bailianOpenAPIVersion          = "2026-02-10"
+	bailianTokenPlanUsageAPI       = "zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage"
+	bailianCodingPlanUsageAPI      = "zeldaEasy.broadscope-bailian.codingPlan.queryCodingPlanInstanceInfoV2"
+	bailianCodingPlanCommodityCode = "sfm_codingplan_public_cn"
+	bailianConsoleRegion           = "cn-beijing"
+	bailianUsageTimeout            = 20 * time.Second
+	maxBailianResponseBytes        = 1 << 20
 )
 
 var (
@@ -53,6 +55,24 @@ type providerUsageAPIResponse struct {
 	HasQuotaData bool          `json:"has_quota_data"`
 	Windows      []usageWindow `json:"windows"`
 	CheckedAt    int64         `json:"checked_at"`
+}
+
+type bailianUsageKind string
+
+const (
+	bailianUsageKindTokenPlan  bailianUsageKind = "token_plan"
+	bailianUsageKindCodingPlan bailianUsageKind = "coding_plan"
+)
+
+func bailianUsageKindForProvider(provider service.ProviderConfig) bailianUsageKind {
+	p := provider.Normalized()
+	if service.IsBailianCodingPlanProvider(p) {
+		return bailianUsageKindCodingPlan
+	}
+	if service.IsBailianTokenPlanProvider(p) {
+		return bailianUsageKindTokenPlan
+	}
+	return ""
 }
 
 type bailianUsageFetcher struct {
@@ -86,6 +106,10 @@ func (f *bailianUsageFetcher) httpClient() *http.Client {
 }
 
 func (f *bailianUsageFetcher) fetch(ctx context.Context, provider service.ProviderConfig) (*providerUsageAPIResponse, error) {
+	kind := bailianUsageKindForProvider(provider)
+	if kind == "" {
+		return nil, errors.New("用量查询仅支持百炼 Token Plan / Coding Plan 厂商")
+	}
 	creds, err := loadBailianCredentials()
 	if err != nil {
 		return nil, err
@@ -97,7 +121,7 @@ func (f *bailianUsageFetcher) fetch(ctx context.Context, provider service.Provid
 			return nil, err
 		}
 	}
-	data, err := f.callConsoleUsage(ctx, token)
+	data, err := f.callConsoleUsage(ctx, token, kind)
 	if err != nil {
 		var consoleErr *bailianConsoleError
 		if errors.As(err, &consoleErr) && consoleErr.notLoggedIn() &&
@@ -106,13 +130,13 @@ func (f *bailianUsageFetcher) fetch(ctx context.Context, provider service.Provid
 			if tokenErr != nil {
 				return nil, tokenErr
 			}
-			data, err = f.callConsoleUsage(ctx, token)
+			data, err = f.callConsoleUsage(ctx, token, kind)
 		}
 		if err != nil {
 			return nil, err
 		}
 	}
-	return buildProviderUsage(provider.Name, data, f.currentTime()), nil
+	return buildProviderUsage(provider.Name, kind, data, f.currentTime()), nil
 }
 
 type bailianCredentials struct {
@@ -325,7 +349,27 @@ func (f *bailianUsageFetcher) generateAccessToken(ctx context.Context, creds bai
 	return parsed.AccessToken, nil
 }
 
-func (f *bailianUsageFetcher) callConsoleUsage(ctx context.Context, token string) (map[string]any, error) {
+func (f *bailianUsageFetcher) callConsoleUsage(ctx context.Context, token string, kind bailianUsageKind) (map[string]any, error) {
+	api := bailianTokenPlanUsageAPI
+	data := map[string]any{}
+	switch kind {
+	case bailianUsageKindTokenPlan:
+	case bailianUsageKindCodingPlan:
+		api = bailianCodingPlanUsageAPI
+		data["queryCodingPlanInstanceInfoRequest"] = map[string]any{
+			"commodityCode": bailianCodingPlanCommodityCode,
+			"onlyLatestOne": true,
+		}
+	default:
+		return nil, errors.New("不支持的百炼用量类型")
+	}
+	data["cornerstoneParam"] = map[string]any{
+		"protocol":       "V2",
+		"console":        "ONE_CONSOLE",
+		"productCode":    "p_efm",
+		"switchUserType": 3,
+		"consoleSite":    "BAILIAN_ALIYUN",
+	}
 	endpoint := f.consoleURL
 	if endpoint == "" {
 		endpoint = bailianConsoleGatewayURL
@@ -335,17 +379,9 @@ func (f *bailianUsageFetcher) callConsoleUsage(ctx context.Context, token string
 		return nil, fmt.Errorf("解析百炼控制台地址失败：%w", err)
 	}
 	params, err := json.Marshal(map[string]any{
-		"Api": bailianTokenPlanUsageAPI,
-		"V":   "1.0",
-		"Data": map[string]any{
-			"cornerstoneParam": map[string]any{
-				"protocol":       "V2",
-				"console":        "ONE_CONSOLE",
-				"productCode":    "p_efm",
-				"switchUserType": 3,
-				"consoleSite":    "BAILIAN_ALIYUN",
-			},
-		},
+		"Api":  api,
+		"V":    "1.0",
+		"Data": data,
 	})
 	if err != nil {
 		return nil, errors.New("构造百炼用量请求失败")
@@ -353,7 +389,7 @@ func (f *bailianUsageFetcher) callConsoleUsage(ctx context.Context, token string
 	q := u.Query()
 	q.Set("action", "BroadScopeAspnGateway")
 	q.Set("product", "sfm_bailian")
-	q.Set("api", bailianTokenPlanUsageAPI)
+	q.Set("api", api)
 	u.RawQuery = q.Encode()
 
 	form := url.Values{}
@@ -454,8 +490,14 @@ func unwrapBailianUsageData(root map[string]any) map[string]any {
 	return data
 }
 
-func buildProviderUsage(provider string, data map[string]any, now time.Time) *providerUsageAPIResponse {
-	windows, hasQuotaData := parseUsageWindows(data)
+func buildProviderUsage(provider string, kind bailianUsageKind, data map[string]any, now time.Time) *providerUsageAPIResponse {
+	var windows []usageWindow
+	var hasQuotaData bool
+	if kind == bailianUsageKindCodingPlan {
+		windows, hasQuotaData = parseCodingPlanUsageWindows(data)
+	} else {
+		windows, hasQuotaData = parseUsageWindows(data)
+	}
 	return &providerUsageAPIResponse{
 		Provider:     provider,
 		HasQuotaData: hasQuotaData,
@@ -533,6 +575,52 @@ func parseUsageWindows(data map[string]any) ([]usageWindow, bool) {
 		}
 		return windows[i].Key < windows[j].Key
 	})
+	return windows, hasQuotaData
+}
+
+func parseCodingPlanUsageWindows(data map[string]any) ([]usageWindow, bool) {
+	instances, _ := data["codingPlanInstanceInfos"].([]any)
+	var quotaInfo map[string]any
+	for _, raw := range instances {
+		instance, ok := raw.(map[string]any)
+		if !ok || stringValue(instance["status"]) != "VALID" {
+			continue
+		}
+		quotaInfo, _ = instance["codingPlanQuotaInfo"].(map[string]any)
+		break
+	}
+	if quotaInfo == nil {
+		return nil, false
+	}
+	specs := []struct {
+		key    string
+		prefix string
+		count  int
+		unit   string
+	}{
+		{key: "per1Month", prefix: "perBillMonth", count: 1, unit: "Month"},
+		{key: "per1Week", prefix: "perWeek", count: 1, unit: "Week"},
+		{key: "per5Hour", prefix: "per5Hour", count: 5, unit: "Hour"},
+	}
+	windows := make([]usageWindow, 0, len(specs))
+	hasQuotaData := false
+	for _, spec := range specs {
+		used, usedOK := readBailianNumber(quotaInfo[spec.prefix+"UsedQuota"])
+		total, totalOK := readBailianNumber(quotaInfo[spec.prefix+"TotalQuota"])
+		reset, resetOK := readBailianNumber(quotaInfo[spec.prefix+"QuotaNextRefreshTime"])
+		window := usageWindow{Key: spec.key, Count: spec.count, Unit: spec.unit}
+		if resetOK && reset > 0 {
+			window.ResetAt = int64(reset)
+		}
+		if usedOK && totalOK && total > 0 {
+			percent := math.Round(used/total*1000) / 10
+			window.UsedPercent = &percent
+			hasQuotaData = true
+		}
+		if window.UsedPercent != nil || window.ResetAt != 0 {
+			windows = append(windows, window)
+		}
+	}
 	return windows, hasQuotaData
 }
 

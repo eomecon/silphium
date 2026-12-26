@@ -41,15 +41,17 @@ type DBConfig struct {
 // Models or by the "<name>/<model>" prefix; enabling gateway.auto_route lets
 // the virtual model pick among configured models by intent and metadata.
 type ProviderConfig struct {
-	Name         string                   `toml:"name"`
-	BaseURL      string                   `toml:"base_url"`
-	APIKey       string                   `toml:"api_key"`
-	APIType      string                   `toml:"api_type"`
-	Vendor       string                   `toml:"vendor,omitempty"`
-	ModelVendors map[string]string        `toml:"model_vendors,omitempty"`
-	Models       []string                 `toml:"models"`
-	Billing      string                   `toml:"billing,omitempty"`
-	ModelMeta    map[string]ModelMetadata `toml:"model_meta,omitempty"`
+	Name           string                   `toml:"name"`
+	BaseURL        string                   `toml:"base_url"`
+	APIKey         string                   `toml:"api_key"`
+	APIType        string                   `toml:"api_type"`
+	Vendor         string                   `toml:"vendor,omitempty"`
+	ModelVendors   map[string]string        `toml:"model_vendors,omitempty"`
+	Models         []string                 `toml:"models"`
+	Disabled       bool                     `toml:"disabled,omitempty"`
+	DisabledModels []string                 `toml:"disabled_models,omitempty"`
+	Billing        string                   `toml:"billing,omitempty"`
+	ModelMeta      map[string]ModelMetadata `toml:"model_meta,omitempty"`
 }
 
 // Normalized returns a trimmed copy with defaults applied and empty entries
@@ -90,9 +92,34 @@ func (p ProviderConfig) Normalized() ProviderConfig {
 		models = append(models, m)
 	}
 	p.Models = models
+	disabledModels := make([]string, 0, len(p.DisabledModels))
+	disabledSeen := make(map[string]bool, len(p.DisabledModels))
+	for _, raw := range p.DisabledModels {
+		m := strings.TrimSpace(raw)
+		if m == "" || disabledSeen[m] {
+			continue
+		}
+		disabledSeen[m] = true
+		disabledModels = append(disabledModels, m)
+	}
+	p.DisabledModels = disabledModels
 	p.Billing = NormalizeBilling(p.Billing)
 	p.ModelMeta = NormalizeModelMeta(p.ModelMeta)
 	return p
+}
+
+// ModelDisabled reports whether the provider or one of its models is disabled.
+func (p ProviderConfig) ModelDisabled(model string) bool {
+	if p.Disabled {
+		return true
+	}
+	model = strings.TrimSpace(model)
+	for _, disabled := range p.DisabledModels {
+		if disabled == model {
+			return true
+		}
+	}
+	return false
 }
 
 // GatewayConfig represents gateway configuration.

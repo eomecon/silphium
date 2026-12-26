@@ -106,6 +106,13 @@ func TestProviderAPIExposesTokenPlanMetadata(t *testing.T) {
 			Models:  []string{"m1"},
 		},
 		service.ProviderConfig{
+			Name:    "coding-plan-bailian",
+			BaseURL: service.BailianCodingPlanBaseURL,
+			APIKey:  "sk-sp-coding-secret",
+			APIType: "openai",
+			Models:  []string{"m3"},
+		},
+		service.ProviderConfig{
 			Name:    "other",
 			BaseURL: "https://api.example.com/v1",
 			APIKey:  "sk-normal",
@@ -121,22 +128,63 @@ func TestProviderAPIExposesTokenPlanMetadata(t *testing.T) {
 	}
 	var got providerAPIResponse
 	raw := decodeProviderAPIResponse(t, resp, &got)
-	if strings.Contains(string(raw), "sk-sp-secret") || strings.Contains(string(raw), "sk-normal") {
+	if strings.Contains(string(raw), "sk-sp-secret") || strings.Contains(string(raw), "sk-sp-coding-secret") || strings.Contains(string(raw), "sk-normal") {
 		t.Fatal("list response leaked API key")
 	}
 	bailian := findProviderAPIView(got, "token-bailian")
 	if bailian == nil {
 		t.Fatalf("token-bailian missing: %+v", got.Providers)
 	}
-	if !bailian.TokenPlan || bailian.ConsoleURL != service.BailianTokenPlanConsoleURL {
+	if !bailian.TokenPlan || bailian.CodingPlan || bailian.ConsoleURL != service.BailianTokenPlanConsoleURL {
 		t.Errorf("bailian view = %+v, want token_plan and console_url", *bailian)
+	}
+	coding := findProviderAPIView(got, "coding-plan-bailian")
+	if coding == nil {
+		t.Fatalf("coding-plan-bailian missing: %+v", got.Providers)
+	}
+	if coding.TokenPlan || !coding.CodingPlan || coding.ConsoleURL != service.BailianCodingPlanConsoleURL {
+		t.Errorf("coding view = %+v, want coding_plan and console_url", *coding)
 	}
 	other := findProviderAPIView(got, "other")
 	if other == nil {
 		t.Fatalf("other missing: %+v", got.Providers)
 	}
-	if other.TokenPlan || other.ConsoleURL != "" {
-		t.Errorf("other view = %+v, want non token plan", *other)
+	if other.TokenPlan || other.CodingPlan || other.ConsoleURL != "" {
+		t.Errorf("other view = %+v, want non plan", *other)
+	}
+}
+
+func TestProviderAPIResponseGatewaySettingsOmitsToken(t *testing.T) {
+	const secret = "gateway-super-secret-token"
+	gw := service.GatewayConfig{
+		Token:        secret,
+		Auth:         "device",
+		Compress:     true,
+		CompressMin:  2048,
+		CompressKeep: 6,
+		LogFile:      "/tmp/gateway.log",
+	}
+	raw, err := json.Marshal(newProviderAPIResponse(gw))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(raw), secret) {
+		t.Fatal("provider API response leaked gateway token")
+	}
+	var got providerAPIResponse
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	want := gatewayAPIView{
+		Compress:     true,
+		CompressMin:  2048,
+		CompressKeep: 6,
+		Auth:         "device",
+		TokenSet:     true,
+		LogFile:      "/tmp/gateway.log",
+	}
+	if got.Gateway != want {
+		t.Errorf("gateway = %+v, want %+v", got.Gateway, want)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -103,28 +104,84 @@ func TestStatsEndpoint(t *testing.T) {
 
 func TestUIEndpoint(t *testing.T) {
 	srv := NewServer(newTestConfig("http://127.0.0.1:1"))
-	w := httptest.NewRecorder()
-	srv.handleUI(w, httptest.NewRequest("GET", "/ui", nil))
 
+	w := httptest.NewRecorder()
+	srv.handleRoot(w, httptest.NewRequest("GET", "/", nil))
+	if w.Code != http.StatusFound || w.Header().Get("Location") != "/ui/" {
+		t.Fatalf("/ redirect = %d %q, want 302 /ui/", w.Code, w.Header().Get("Location"))
+	}
+
+	w = httptest.NewRecorder()
+	srv.handleUI(w, httptest.NewRequest("GET", "/ui", nil))
+	if w.Code != http.StatusMovedPermanently || w.Header().Get("Location") != "/ui/" {
+		t.Fatalf("/ui redirect = %d %q, want 301 /ui/", w.Code, w.Header().Get("Location"))
+	}
+
+	w = httptest.NewRecorder()
+	srv.handleUI(w, httptest.NewRequest("GET", "/ui/", nil))
 	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", w.Code)
+		t.Fatalf("index status = %d, want 200", w.Code)
 	}
 	body := w.Body.String()
-	for _, want := range []string{
-		"<title>Silphium Gateway</title>",
-		"/stats",
-		"按端点统计",
-		"最近请求",
-		"/api/providers",
-		"/api/providers/models",
-		"/api/default-model",
-		"添加厂商",
-		"获取模型",
-		"model-picker-menu",
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("UI missing %q", want)
-		}
+	if !strings.Contains(body, `<div id="root"></div>`) || !strings.Contains(body, "/ui/assets/") {
+		t.Errorf("index missing embedded SPA shell:\n%s", body)
+	}
+	if strings.Contains(body, "{{") {
+		t.Error("index still contains template placeholders")
+	}
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("index Cache-Control = %q, want no-store", got)
+	}
+	if got := w.Header().Get("Content-Security-Policy"); got != uiContentSecurityPolicy {
+		t.Errorf("index CSP = %q", got)
+	}
+	if got := w.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Errorf("X-Frame-Options = %q, want DENY", got)
+	}
+
+	assetPath := firstUIAssetPath(t, body)
+	assetName := strings.TrimPrefix(assetPath, "/ui/assets/")
+	if _, err := fs.Stat(uiDistFS, "assets/"+assetName); err != nil {
+		t.Fatalf("index asset %q missing from embedded dist: %v", assetPath, err)
+	}
+	w = httptest.NewRecorder()
+	srv.handleUI(w, httptest.NewRequest("GET", assetPath, nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("asset status = %d, want 200", w.Code)
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/javascript") {
+		t.Errorf("asset Content-Type = %q, want text/javascript", ct)
+	}
+	if cc := w.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+		t.Errorf("asset Cache-Control = %q, want immutable", cc)
+	}
+
+	// SPA routes fall back to index.html without leaking the immutable cache.
+	w = httptest.NewRecorder()
+	srv.handleUI(w, httptest.NewRequest("GET", "/ui/settings/observability", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `<div id="root"></div>`) {
+		t.Fatalf("SPA fallback = %d", w.Code)
+	}
+	if cc := w.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("SPA fallback Cache-Control = %q, want no-store", cc)
+	}
+
+	w = httptest.NewRecorder()
+	srv.handleUI(w, httptest.NewRequest("GET", "/ui/assets/missing.js", nil))
+	if w.Code != http.StatusNotFound {
+		t.Errorf("missing asset status = %d, want 404", w.Code)
+	}
+
+	w = httptest.NewRecorder()
+	srv.handleUI(w, httptest.NewRequest("GET", "/ui/favicon.png", nil))
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "image/png" {
+		t.Errorf("favicon = %d %q", w.Code, w.Header().Get("Content-Type"))
+	}
+
+	w = httptest.NewRecorder()
+	srv.handleUI(w, httptest.NewRequest("POST", "/ui/", nil))
+	if w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /ui/ status = %d, want 405", w.Code)
 	}
 }
 

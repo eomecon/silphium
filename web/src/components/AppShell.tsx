@@ -1,0 +1,176 @@
+import { Link, Outlet, useRouterState } from "@tanstack/react-router";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "../api";
+import type { StatsSnapshot } from "../types";
+import { LiveStatusProvider, type LiveStatus } from "./LiveStatus";
+import { useDocumentVisible } from "./Toasts";
+
+const SIDEBAR_KEY = "silphium.gateway.sidebar";
+
+function readSidebarExpanded(): boolean {
+  try {
+    return localStorage.getItem(SIDEBAR_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function AppShell() {
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const [expanded, setExpanded] = useState(readSidebarExpanded);
+  const visible = useDocumentVisible();
+  const scrollPositions = useRef<Record<string, number>>({});
+  const previousPath = useRef<string | null>(null);
+
+  const isSettings = pathname.includes("/settings");
+  const isObservability = pathname.endsWith("/settings/observability");
+
+  const statsQuery = useQuery({
+    queryKey: ["stats"],
+    queryFn: () => api<StatsSnapshot>("/stats"),
+    refetchInterval: isObservability && visible ? 2000 : false,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_KEY, expanded ? "1" : "0");
+    } catch {
+      // Storage can be unavailable in hardened browser contexts.
+    }
+  }, [expanded]);
+
+  useEffect(() => {
+    document.title = isObservability
+      ? "观测 · Silphium Gateway"
+      : isSettings
+        ? "模型 · Silphium Gateway"
+        : "Silphium Gateway";
+  }, [isObservability, isSettings]);
+
+  useEffect(() => {
+    const previous = previousPath.current;
+    if (previous !== null && previous !== pathname) {
+      scrollPositions.current[previous] = window.scrollY;
+    }
+    previousPath.current = pathname;
+    const frame = requestAnimationFrame(() => {
+      window.scrollTo(0, isSettings ? scrollPositions.current[pathname] ?? 0 : 0);
+      if (previous !== null && previous !== pathname) {
+        const target = isSettings
+          ? document.getElementById("settings-title") ?? document.getElementById("main")
+          : document.getElementById("main");
+        target?.focus({ preventScroll: true });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [pathname, isSettings]);
+
+  const liveStatus = useMemo<LiveStatus>(() => {
+    if (statsQuery.isError) {
+      const message = statsQuery.error instanceof Error ? statsQuery.error.message : String(statsQuery.error);
+      return { online: false, sub: "无法连接 Gateway：" + message };
+    }
+    if (statsQuery.data) {
+      return {
+        online: true,
+        sub: "运行时间 " + statsQuery.data.uptime + " · " + window.location.host + " · 每 2 秒刷新",
+      };
+    }
+    return { online: null, sub: "连接中…" };
+  }, [statsQuery.data, statsQuery.error, statsQuery.isError]);
+
+  const liveClass = liveStatus.online === true ? "ok" : liveStatus.online === false ? "bad" : "";
+  const liveText = liveStatus.online === true ? "在线" : liveStatus.online === false ? "不可达" : "Gateway";
+
+  return (
+    <LiveStatusProvider value={liveStatus}>
+      <div className={"app" + (expanded ? " sidebar-expanded" : "")}>
+        <aside className="sidebar" id="sidebar" aria-label="全局导航">
+          <div className="sidebar-head">
+            <div className="brand-mark" aria-hidden="true">
+              S
+            </div>
+            <div className="brand-text" aria-hidden="true">
+              <div className="brand-name">Silphium</div>
+              <div className="brand-sub">Gateway</div>
+            </div>
+            <button
+              className="icon-btn side-toggle"
+              type="button"
+              aria-expanded={expanded}
+              aria-controls="sidebar"
+              aria-label={expanded ? "收起侧边栏" : "展开侧边栏"}
+              title={expanded ? "收起侧边栏" : "展开侧边栏"}
+              onClick={() => setExpanded((value) => !value)}
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M6 4l4 4-4 4" />
+              </svg>
+            </button>
+          </div>
+
+          {isSettings && (
+            <nav className="sidebar-nav" aria-label="设置菜单">
+              <Link
+                to="/settings/models"
+                className="side-nav-item"
+                aria-current={pathname.endsWith("/settings/models") ? "page" : undefined}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <rect x="2.5" y="2.5" width="11" height="11" rx="2" />
+                  <path d="M5 6h6M5 9h4" />
+                </svg>
+                <span className="side-nav-label">模型</span>
+              </Link>
+              <Link
+                to="/settings/observability"
+                className="side-nav-item"
+                aria-current={isObservability ? "page" : undefined}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M2.5 13V3M2.5 13h11M5 10l2.5-3 2 2 3-3.5" />
+                </svg>
+                <span className="side-nav-label">观测</span>
+              </Link>
+            </nav>
+          )}
+
+          <div className="sidebar-foot">
+            {isSettings && (
+              <Link to="/" className="side-nav-item">
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M2.5 7.5L8 2.5l5.5 5M4 6.5V13h8V6.5" />
+                </svg>
+                <span className="side-nav-label">主页</span>
+              </Link>
+            )}
+            <Link
+              to="/settings/models"
+              className={"side-nav-item" + (isSettings ? " active" : "")}
+              aria-label="打开设置"
+              title="打开设置"
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="2.3" />
+                <path d="M8 1.7v1.8M8 12.5v1.8M1.7 8h1.8M12.5 8h1.8M3.5 3.5l1.3 1.3M11.2 11.2l1.3 1.3M12.5 3.5l-1.3 1.3M4.8 11.2l-1.3 1.3" />
+              </svg>
+              <span className="side-nav-label">设置</span>
+            </Link>
+            <div className="live" aria-live="polite">
+              <span className={"dot " + liveClass}></span>
+              <span className="live-text">{liveText}</span>
+            </div>
+          </div>
+        </aside>
+
+        <main className="main" id="main" tabIndex={-1}>
+          <Outlet />
+        </main>
+      </div>
+    </LiveStatusProvider>
+  );
+}

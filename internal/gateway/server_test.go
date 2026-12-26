@@ -438,8 +438,8 @@ func TestUnknownPathReturns404(t *testing.T) {
 
 	w = httptest.NewRecorder()
 	srv.handleRoot(w, httptest.NewRequest("GET", "/", nil))
-	if w.Code != http.StatusOK {
-		t.Errorf("root status = %d, want 200", w.Code)
+	if w.Code != http.StatusFound || w.Header().Get("Location") != "/ui/" {
+		t.Errorf("root = %d %q, want 302 /ui/", w.Code, w.Header().Get("Location"))
 	}
 }
 
@@ -907,13 +907,25 @@ func TestGuardTokenAuth(t *testing.T) {
 	// Local loopback requests are trusted (single-user machine): admin
 	// endpoints and API calls work without a token, and a presented gateway
 	// token is still stripped before forwarding.
-	for _, path := range []string{"/", "/ui", "/stats"} {
+	for _, path := range []string{"/ui/", "/stats"} {
 		req := httptest.NewRequest("GET", path, nil)
 		req.RemoteAddr = "127.0.0.1:12345"
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
 			t.Errorf("%s loopback status = %d, want 200", path, w.Code)
+		}
+	}
+	for _, tc := range []struct {
+		path string
+		code int
+	}{{"/", http.StatusFound}, {"/ui", http.StatusMovedPermanently}} {
+		req := httptest.NewRequest("GET", tc.path, nil)
+		req.RemoteAddr = "127.0.0.1:12345"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != tc.code || w.Header().Get("Location") != "/ui/" {
+			t.Errorf("%s loopback = %d %q, want %d /ui/", tc.path, w.Code, w.Header().Get("Location"), tc.code)
 		}
 	}
 	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"t","messages":[]}`))
@@ -941,7 +953,14 @@ func TestGuardAdminEndpointsTokenGated(t *testing.T) {
 	srv := NewServer(cfg)
 	h := srv.guard(srv.routes())
 
-	for _, path := range []string{"/", "/ui", "/stats"} {
+	for _, path := range []string{"/", "/ui", "/ui/", "/stats"} {
+		allowedCode := http.StatusOK
+		switch path {
+		case "/":
+			allowedCode = http.StatusFound
+		case "/ui":
+			allowedCode = http.StatusMovedPermanently
+		}
 		for _, remote := range []string{"192.0.2.1:1234", "10.0.0.5:4321"} {
 			// Remote admin without a token is rejected.
 			req := httptest.NewRequest("GET", path, nil)
@@ -958,8 +977,8 @@ func TestGuardAdminEndpointsTokenGated(t *testing.T) {
 			req.Header.Set("X-Silphium-Token", "s3cret-token")
 			w = httptest.NewRecorder()
 			h.ServeHTTP(w, req)
-			if w.Code != http.StatusOK {
-				t.Errorf("%s from %s with token: status = %d, want 200", path, remote, w.Code)
+			if w.Code != allowedCode {
+				t.Errorf("%s from %s with token: status = %d, want %d", path, remote, w.Code, allowedCode)
 			}
 		}
 	}
@@ -995,7 +1014,7 @@ func TestGuardNoTokenBackwardCompatible(t *testing.T) {
 
 	// With no token configured (trusted LAN), dashboard/metrics are reachable
 	// from other machines too.
-	for _, path := range []string{"/", "/ui", "/stats"} {
+	for _, path := range []string{"/ui/", "/stats"} {
 		req = httptest.NewRequest("GET", path, nil)
 		req.RemoteAddr = "10.0.0.5:4321"
 		w = httptest.NewRecorder()

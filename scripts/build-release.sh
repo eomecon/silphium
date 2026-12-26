@@ -21,6 +21,12 @@ esac
 
 echo "Building silphium $VERSION..."
 
+# Build the embedded frontend bundle first; the Go embed directive requires it.
+if [ ! -f web/node_modules/.package-lock.json ] || [ web/package-lock.json -nt web/node_modules/.package-lock.json ]; then
+    (cd web && npm ci)
+fi
+(cd web && npm run build)
+
 # Clean dist directory
 rm -rf dist
 mkdir -p dist
