@@ -392,8 +392,18 @@ func (s *Server) createChatTurn(w http.ResponseWriter, r *http.Request, id strin
 		return
 	}
 
-	if s.core == nil {
+	useAgent := s.chatUsesAgent(sess)
+	if !useAgent && s.core == nil {
 		writeAPIError(w, http.StatusServiceUnavailable, "chat core not configured")
+		return
+	}
+
+	if useAgent {
+		if stream {
+			s.streamAgentChatTurn(w, r, sess, userTurn)
+		} else {
+			s.syncAgentChatTurn(w, r, sess, userTurn)
+		}
 		return
 	}
 

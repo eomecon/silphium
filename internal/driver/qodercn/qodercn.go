@@ -134,6 +134,9 @@ func buildArgs(req driver.Request, configDir string) []string {
 	if strings.TrimSpace(req.Model) != "" {
 		args = append(args, "-m", strings.TrimSpace(req.Model))
 	}
+	if thinking := strings.TrimSpace(req.Thinking); thinking != "" {
+		args = append(args, "--thinking", thinking)
+	}
 	if strings.TrimSpace(req.Cwd) != "" {
 		args = append(args, "-w", strings.TrimSpace(req.Cwd))
 	}

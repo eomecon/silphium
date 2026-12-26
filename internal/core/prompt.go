@@ -141,3 +141,23 @@ func formatMemory(item Item) string {
 	}
 	return fmt.Sprintf("- [%s]（%s/%s，%s）：%s", item.ID, item.Scope, item.Type, source, item.Content)
 }
+
+// RenderAgentPrompt flattens the same context layout used by the plain chat
+// path into one prompt for an external agent driver. System framing stays
+// first, project context keeps its XML + JSON shape, then history precedes the
+// current user turn and its recalled background.
+func RenderAgentPrompt(in Input) string {
+	messages := wireMessages(in, background{recall: in.Memories})
+	parts := make([]string, 0, len(messages))
+	for _, message := range messages {
+		switch message.Role {
+		case "system":
+			parts = append(parts, message.Content)
+		case "assistant":
+			parts = append(parts, "<assistant>\n"+message.Content+"\n</assistant>")
+		default:
+			parts = append(parts, "<user>\n"+message.Content+"\n</user>")
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}

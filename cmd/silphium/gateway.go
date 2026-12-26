@@ -145,6 +145,7 @@ func runGatewayServer(args []string) error {
 	if db := attachUsageStore(ctx, srv, cfg); db != nil {
 		chatCore := srv.BuildChatCore()
 		srv.SetChatDeps(db, chatCore, nil)
+		srv.SetChatAgent(qodercn.New(""))
 		if engine := attachSDLC(ctx, srv, db); engine != nil {
 			defer func() {
 				sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

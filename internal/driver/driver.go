@@ -70,6 +70,7 @@ type Request struct {
 	Cwd            string
 	SessionID      string
 	Model          string
+	Thinking       string
 	PermissionMode string
 	AllowedTools   []string
 	Skills         []Skill

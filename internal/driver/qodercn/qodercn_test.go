@@ -80,6 +80,21 @@ func TestBuildArgsAndEnv(t *testing.T) {
 	}
 }
 
+func TestBuildArgsThinking(t *testing.T) {
+	args := buildArgs(driver.Request{
+		Model:    "silphium",
+		Thinking: " adaptive ",
+		Prompt:   "hello",
+	}, "")
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, " --thinking adaptive ") {
+		t.Fatalf("args missing thinking mode: %#v", args)
+	}
+	if strings.Contains(strings.Join(args, " "), "--thinking-budget") {
+		t.Fatalf("adaptive thinking must not add a budget: %#v", args)
+	}
+}
+
 func TestResolveBinaryFromEnv(t *testing.T) {
 	t.Setenv("SILPHIUM_QODERCLI_BIN", "/custom/qoderclicn")
 	got, err := New("").resolveBinary()

@@ -35,10 +35,25 @@ export interface ChatCLIProfilesResponse {
   current: string;
 }
 
+export interface StreamToolCall {
+  id: string;
+  name: string;
+  input?: Record<string, unknown>;
+}
+
+export interface StreamToolResult {
+  id: string;
+  name?: string;
+  output?: string;
+  error?: string;
+}
+
 export interface StreamEvents {
   onDelta: (content: string) => void;
   onTurnEnd?: (turn: { turn_id: string; seq: number }) => void;
   onMemory?: (memory: { id: string; content: string }) => void;
+  onToolCall?: (tool: StreamToolCall) => void;
+  onToolResult?: (tool: StreamToolResult) => void;
   onError: (message: string) => void;
   onDone: () => void;
 }
@@ -277,6 +292,37 @@ function dispatchSSE(
         typeof obj.content === "string"
       ) {
         events.onMemory({ id: obj.id, content: obj.content });
+      }
+      return;
+    }
+    case "tool_call": {
+      const obj = parsed as { id?: unknown; name?: unknown; input?: unknown };
+      if (events.onToolCall && obj && typeof obj.name === "string") {
+        events.onToolCall({
+          id: typeof obj.id === "string" ? obj.id : "",
+          name: obj.name,
+          input:
+            obj.input && typeof obj.input === "object"
+              ? (obj.input as Record<string, unknown>)
+              : undefined,
+        });
+      }
+      return;
+    }
+    case "tool_result": {
+      const obj = parsed as {
+        id?: unknown;
+        name?: unknown;
+        output?: unknown;
+        error?: unknown;
+      };
+      if (events.onToolResult && obj) {
+        events.onToolResult({
+          id: typeof obj.id === "string" ? obj.id : "",
+          name: typeof obj.name === "string" ? obj.name : undefined,
+          output: typeof obj.output === "string" ? obj.output : undefined,
+          error: typeof obj.error === "string" ? obj.error : undefined,
+        });
       }
       return;
     }

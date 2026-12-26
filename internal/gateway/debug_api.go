@@ -186,15 +186,13 @@ func (s *Server) handleDebugCalls(w http.ResponseWriter, r *http.Request) {
 	since := time.Now().Add(-store.DebugCallTTL)
 	items := make([]debugCallItem, 0, limit)
 
-	if executor == "" || executor == llm.ExecutorChatWeb || executor == llm.ExecutorChatCLI {
-		rows, err := s.debugStore.DebugCallSummaries(r.Context(), since, executor, limit)
-		if err != nil {
-			writeAPIError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		for _, row := range rows {
-			items = append(items, debugItemFromSummary(row))
-		}
+	rows, err := s.debugStore.DebugCallSummaries(r.Context(), since, executor, limit)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	for _, row := range rows {
+		items = append(items, debugItemFromSummary(row))
 	}
 	if executor == "" || executor == llm.ExecutorQoderCN || !isBuiltinExecutor(executor) {
 		dispatches, err := s.debugStore.RecentSDLCDispatches(r.Context(), limit)
@@ -432,7 +430,7 @@ func (s *Server) writeBuiltinDebugDetail(w http.ResponseWriter, r *http.Request,
 			ID:               call.ID,
 			Source:           source,
 			SourceLabel:      debugSourceLabel(source),
-			Kind:             "llm",
+			Kind:             debugKindForSource(source),
 			SessionID:        call.SessionID,
 			TurnID:           call.TurnID,
 			Model:            call.Model,
@@ -558,7 +556,7 @@ func debugItemFromSummary(row store.DebugCallSummary) debugCallItem {
 		ID:               row.ID,
 		Source:           source,
 		SourceLabel:      debugSourceLabel(source),
-		Kind:             "llm",
+		Kind:             debugKindForSource(source),
 		SessionID:        row.SessionID,
 		TurnID:           row.TurnID,
 		Model:            row.Model,
@@ -581,6 +579,13 @@ func debugItemFromSummary(row store.DebugCallSummary) debugCallItem {
 		CacheHitRate:     debugCacheHitRate(row.PromptTokens, row.CachedTokens),
 		CreatedAt:        row.CreatedAt,
 	}
+}
+
+func debugKindForSource(source string) string {
+	if source == llm.ExecutorQoderCN {
+		return "agent"
+	}
+	return "llm"
 }
 
 func dispatchSource(d sdlc.Dispatch) string {

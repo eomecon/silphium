@@ -16,9 +16,19 @@ import {
   DirEntry,
 } from "../api/chat";
 
+interface StreamingTool {
+  id: string;
+  name: string;
+  input?: Record<string, unknown>;
+  status: "running" | "done" | "error";
+  output?: string;
+  error?: string;
+}
+
 interface StreamingTurn {
   id: string;
   content: string;
+  tools: StreamingTool[];
   done: boolean;
   error?: string;
 }
@@ -84,7 +94,7 @@ export function ChatPage() {
     const el = scrollRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
-  }, [turnsQuery.data, streaming?.content]);
+  }, [turnsQuery.data, streaming?.content, streaming?.tools]);
 
   const loadDirectory = async (path?: string) => {
     const seq = ++dirLoadSeq.current;
@@ -202,13 +212,64 @@ export function ChatPage() {
         },
       ],
     );
-    setStreaming({ id: placeholderId, content: "", done: false });
+    setStreaming({ id: placeholderId, content: "", tools: [], done: false });
 
     const cancel = streamChatTurn(sessionId, content, {
       onDelta: (chunk) => {
         setStreaming((prev) =>
           prev ? { ...prev, content: prev.content + chunk } : prev,
         );
+      },
+      onToolCall: (tool) => {
+        setStreaming((prev) => {
+          if (!prev) return prev;
+          const nextTool: StreamingTool = {
+            id: tool.id || `tool-${prev.tools.length + 1}`,
+            name: tool.name,
+            input: tool.input,
+            status: "running",
+          };
+          const existing = prev.tools.findIndex((t) => t.id === nextTool.id);
+          const tools =
+            existing >= 0
+              ? prev.tools.map((t, i) => (i === existing ? { ...t, ...nextTool } : t))
+              : [...prev.tools, nextTool];
+          return { ...prev, tools };
+        });
+      },
+      onToolResult: (result) => {
+        setStreaming((prev) => {
+          if (!prev) return prev;
+          const index = result.id
+            ? prev.tools.findIndex((t) => t.id === result.id)
+            : prev.tools.findIndex((t) => t.status === "running");
+          const status = result.error ? "error" : "done";
+          let tools: StreamingTool[];
+          if (index >= 0) {
+            tools = prev.tools.map((t, i) =>
+              i === index
+                ? {
+                    ...t,
+                    status,
+                    output: result.output,
+                    error: result.error,
+                  }
+                : t,
+            );
+          } else {
+            tools = [
+              ...prev.tools,
+              {
+                id: result.id || `tool-${prev.tools.length + 1}`,
+                name: result.name || "tool",
+                status,
+                output: result.output,
+                error: result.error,
+              },
+            ];
+          }
+          return { ...prev, tools };
+        });
       },
       onTurnEnd: () => {
         setStreaming((prev) => (prev ? { ...prev, done: true } : prev));
@@ -281,7 +342,7 @@ export function ChatPage() {
             >
               <div className="chat-session-title">{s.title || "新工作区"}</div>
               <div className="chat-session-meta">
-                <span>{s.path ? basename(s.path) : "纯聊天"}</span>
+                <span>{s.path ? basename(s.path) : "通用 Agent"}</span>
                 <span>·</span>
                 <span>{s.turn_count} 轮</span>
               </div>
@@ -333,7 +394,7 @@ export function ChatPage() {
               {turnsQuery.data?.length === 0 && (
                 <div className="chat-empty-hint">
                   <div className="chat-empty-title">{currentSession?.title || "新工作区"}</div>
-                  <div>{currentSession?.path ? `项目目录：${basename(currentSession.path)}` : "纯聊天模式，未绑定项目目录"}</div>
+                  <div>{currentSession?.path ? `项目目录：${basename(currentSession.path)}` : "Agent 模式，未绑定项目目录"}</div>
                   <div>说点什么开始吧。Shift+Enter 换行，Enter 发送。</div>
                 </div>
               )}
@@ -342,11 +403,20 @@ export function ChatPage() {
               ))}
               {streaming && (
                 <div className={"chat-bubble assistant" + (streaming.error ? " error" : "")}>
+                  {streaming.tools.length > 0 && (
+                    <div className="chat-tools" aria-label="工具调用">
+                      {streaming.tools.map((tool) => (
+                        <ToolActivity key={tool.id} tool={tool} />
+                      ))}
+                    </div>
+                  )}
                   <div className="chat-content md-content">
                     {streaming.content ? (
                       <Markdown content={streaming.content} />
                     ) : (
-                      <span className="chat-cursor">思考中…</span>
+                      <span className="chat-cursor">
+                        {streaming.tools.length > 0 ? "执行中…" : "思考中…"}
+                      </span>
                     )}
                     {!streaming.done && streaming.content && (
                       <span className="chat-cursor">▍</span>
@@ -453,16 +523,16 @@ export function ChatPage() {
                     (p) => p.id === currentSession.cli_profile,
                   )?.name ||
                     currentSession.cli_profile ||
-                    "默认 CLI"}
+                    "默认 Agent"}
                 </span>
               </div>
               <div className="chat-info-row">
                 <span className="chat-info-label">项目目录</span>
                 <span
                   className="chat-info-value"
-                  title={currentSession.path || "纯聊天模式"}
+                  title={currentSession.path || "Agent 模式（未绑定项目目录）"}
                 >
-                  {currentSession.path || "纯聊天"}
+                  {currentSession.path || "Agent 模式"}
                 </span>
               </div>
               <div className="chat-info-row">
@@ -665,6 +735,47 @@ function defaultCLI(
   const preferred = profiles.find((p) => p.id === "qodercn" && p.available);
   if (preferred) return preferred.id;
   return profiles.find((p) => p.available)?.id;
+}
+
+function toolSummary(tool: StreamingTool): string {
+  const input = tool.input;
+  if (!input) return "";
+  const keys = ["command", "cmd", "file_path", "path", "pattern", "query", "description"];
+  for (const key of keys) {
+    const value = input[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  const entries = Object.entries(input);
+  if (entries.length === 0) return "";
+  try {
+    return JSON.stringify(input);
+  } catch {
+    return "";
+  }
+}
+
+function ToolActivity({ tool }: { tool: StreamingTool }) {
+  const summary = toolSummary(tool);
+  const detail = tool.error || tool.output || "";
+  return (
+    <div className={`chat-tool chat-tool-${tool.status}`}>
+      <div className="chat-tool-head">
+        <span className="chat-tool-dot" />
+        <span className="chat-tool-name">{tool.name}</span>
+        {summary && (
+          <span className="chat-tool-summary" title={summary}>
+            {summary}
+          </span>
+        )}
+      </div>
+      {detail && (
+        <details className="chat-tool-detail">
+          <summary>{tool.error ? "错误" : "输出"}</summary>
+          <pre>{detail}</pre>
+        </details>
+      )}
+    </div>
+  );
 }
 
 function basename(path: string): string {

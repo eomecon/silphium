@@ -18,6 +18,7 @@ import (
 type fakeDebugStore struct {
 	summaries    []store.DebugCallSummary
 	calls        map[string]store.DebugCall
+	recorded     []store.DebugCall
 	dispatches   []sdlc.Dispatch
 	dispatchByID map[string]sdlc.Dispatch
 	events       map[string][]sdlc.DispatchEvent
@@ -91,6 +92,11 @@ func (f *fakeDebugStore) SaveDebugFeedback(ctx context.Context, fb store.DebugFe
 
 func (f *fakeDebugStore) PruneDebugCalls(ctx context.Context, before time.Time) error {
 	f.pruned++
+	return nil
+}
+
+func (f *fakeDebugStore) RecordDebugCall(ctx context.Context, call store.DebugCall) error {
+	f.recorded = append(f.recorded, call)
 	return nil
 }
 
@@ -262,6 +268,41 @@ func TestDebugCallsListMergesSourcesAndComputesCacheRate(t *testing.T) {
 	}
 	if len(body.Calls) != 1 || body.Calls[0].Source != llm.ExecutorQoderCN {
 		t.Fatalf("filtered calls = %+v", body.Calls)
+	}
+}
+
+func TestDebugCallsListMarksQoderSummaryAsAgent(t *testing.T) {
+	ds := &fakeDebugStore{
+		summaries: []store.DebugCallSummary{{
+			ID:            "debug_call:q1",
+			CreatedAt:     time.Now().Add(-time.Minute),
+			Executor:      llm.ExecutorQoderCN,
+			SessionID:     "s1",
+			TurnID:        "t1",
+			Model:         "silphium",
+			Status:        "completed",
+			ToolCallCount: 2,
+		}},
+		calls: map[string]store.DebugCall{},
+	}
+	s := &Server{debugStore: ds}
+	w := httptest.NewRecorder()
+	s.routes().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/debug/calls", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body.String())
+	}
+	var body struct {
+		Calls []debugCallItem `json:"calls"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(body.Calls) != 1 {
+		t.Fatalf("calls = %+v", body.Calls)
+	}
+	call := body.Calls[0]
+	if call.Source != llm.ExecutorQoderCN || call.Kind != "agent" || call.SourceLabel != "QoderCN" || call.ToolCallCount != 2 {
+		t.Fatalf("qoder summary item = %+v", call)
 	}
 }
 

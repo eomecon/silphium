@@ -19,6 +19,7 @@ import (
 	"github.com/eomecon/silphium/internal/compress"
 	"github.com/eomecon/silphium/internal/core"
 	"github.com/eomecon/silphium/internal/deepseek"
+	"github.com/eomecon/silphium/internal/driver"
 	"github.com/eomecon/silphium/internal/gemini"
 	"github.com/eomecon/silphium/internal/llm"
 	"github.com/eomecon/silphium/internal/minimax"
@@ -71,6 +72,7 @@ type Server struct {
 	// Chat dependencies (0.6)
 	store  ChatStore
 	core   core.Core
+	agent  driver.Driver
 	memory ChatMemory
 
 	// SDLC orchestration (M1)
@@ -621,6 +623,12 @@ func (s *Server) SetChatDeps(store ChatStore, core core.Core, memory ChatMemory)
 	s.store = store
 	s.core = core
 	s.memory = memory
+}
+
+// SetChatAgent injects the external agent driver used by agent-backed web chat
+// sessions. Called after NewServer but before Start.
+func (s *Server) SetChatAgent(agent driver.Driver) {
+	s.agent = agent
 }
 
 // BuildChatCore creates a core.Core from the current provider config.
