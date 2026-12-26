@@ -105,6 +105,9 @@ func TestGatewayProvidersCLIBailianAutoFill(t *testing.T) {
 	if p == nil || p.BaseURL != service.BailianTokenPlanBaseURL || p.APIKey != "sk-sp-example" {
 		t.Fatalf("provider = %+v, want auto-filled Bailian Token Plan URL", p)
 	}
+	if p.Billing != service.BillingPostpaid {
+		t.Errorf("billing = %q, want postpaid (Bailian token plan is postpaid)", p.Billing)
+	}
 
 	if err := runGatewayProviders([]string{
 		"set", "custom-bailian",
@@ -116,6 +119,59 @@ func TestGatewayProvidersCLIBailianAutoFill(t *testing.T) {
 	p = savedGatewayProvider(t, "custom-bailian")
 	if p == nil || p.BaseURL != "https://custom.example.com/v1" {
 		t.Fatalf("provider = %+v, want explicit base URL preserved", p)
+	}
+}
+
+func TestGatewayProvidersCLIBillingAndModelMeta(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	cfg := service.DefaultConfig()
+	cfg.Gateway.Providers = []service.ProviderConfig{{
+		Name:    "alpha",
+		BaseURL: "https://alpha.example/v1",
+		APIType: "openai",
+		Models:  []string{"m1", "m2"},
+		Billing: service.BillingCodingPlan,
+		ModelMeta: map[string]service.ModelMetadata{
+			"m1": {Capabilities: []string{service.CapabilityCode}, Quality: 4},
+			"m2": {Billing: service.BillingPostpaid},
+		},
+	}}
+	if err := service.SaveConfig(service.ConfigPath(), cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	if err := runGatewayProviders([]string{"set", "alpha", "--billing", "pay-as-you-go"}); err != nil {
+		t.Fatalf("set billing: %v", err)
+	}
+	p := savedGatewayProvider(t, "alpha")
+	if p == nil || p.Billing != service.BillingPostpaid {
+		t.Fatalf("provider after billing update = %+v", p)
+	}
+	if len(p.ModelMeta) != 2 {
+		t.Fatalf("model_meta lost on billing update: %+v", p.ModelMeta)
+	}
+
+	if err := runGatewayProviders([]string{"set", "alpha", "--billing", "bogus"}); err == nil {
+		t.Error("invalid billing should error")
+	}
+	if p = savedGatewayProvider(t, "alpha"); p == nil || p.Billing != service.BillingPostpaid {
+		t.Fatalf("provider changed after invalid billing: %+v", p)
+	}
+
+	// Narrowing --models prunes metadata for removed models and keeps the rest.
+	if err := runGatewayProviders([]string{"set", "alpha", "--models", "m1"}); err != nil {
+		t.Fatalf("set models: %v", err)
+	}
+	p = savedGatewayProvider(t, "alpha")
+	if p == nil || !reflect.DeepEqual(p.Models, []string{"m1"}) {
+		t.Fatalf("provider models = %+v", p)
+	}
+	if len(p.ModelMeta) != 1 || p.ModelMeta["m1"].Quality != 4 {
+		t.Fatalf("model_meta after narrowing = %+v, want only m1", p.ModelMeta)
+	}
+	if _, ok := p.ModelMeta["m2"]; ok {
+		t.Error("removed model m2 kept stale metadata")
 	}
 }
 

@@ -37,17 +37,19 @@ type DBConfig struct {
 	LogFile string `toml:"log_file"`
 }
 
-// ProviderConfig is one explicit model backend. Requests reach it by an exact
-// match in Models or by the "<name>/<model>" prefix. There is no automatic
-// provider or model selection.
+// ProviderConfig is one model backend. Requests reach it by an exact match in
+// Models or by the "<name>/<model>" prefix; enabling gateway.auto_route lets
+// the virtual model pick among configured models by intent and metadata.
 type ProviderConfig struct {
-	Name         string            `toml:"name"`
-	BaseURL      string            `toml:"base_url"`
-	APIKey       string            `toml:"api_key"`
-	APIType      string            `toml:"api_type"`
-	Vendor       string            `toml:"vendor,omitempty"`
-	ModelVendors map[string]string `toml:"model_vendors,omitempty"`
-	Models       []string          `toml:"models"`
+	Name         string                   `toml:"name"`
+	BaseURL      string                   `toml:"base_url"`
+	APIKey       string                   `toml:"api_key"`
+	APIType      string                   `toml:"api_type"`
+	Vendor       string                   `toml:"vendor,omitempty"`
+	ModelVendors map[string]string        `toml:"model_vendors,omitempty"`
+	Models       []string                 `toml:"models"`
+	Billing      string                   `toml:"billing,omitempty"`
+	ModelMeta    map[string]ModelMetadata `toml:"model_meta,omitempty"`
 }
 
 // Normalized returns a trimmed copy with defaults applied and empty entries
@@ -88,6 +90,8 @@ func (p ProviderConfig) Normalized() ProviderConfig {
 		models = append(models, m)
 	}
 	p.Models = models
+	p.Billing = NormalizeBilling(p.Billing)
+	p.ModelMeta = NormalizeModelMeta(p.ModelMeta)
 	return p
 }
 
@@ -119,7 +123,10 @@ type GatewayConfig struct {
 	// are routed to. It is also used as the default model when no virtual alias
 	// is involved. Empty means the client must choose a model explicitly.
 	DefaultModel string `toml:"default_model"`
-	LogFile      string `toml:"log_file"`
+	// AutoRoute lets requests for the virtual model choose a configured model
+	// by intent and model metadata instead of always using DefaultModel.
+	AutoRoute bool   `toml:"auto_route"`
+	LogFile   string `toml:"log_file"`
 	// Providers must stay last so the TOML encoder writes the array of tables
 	// after all scalar gateway fields.
 	Providers []ProviderConfig `toml:"providers"`
@@ -164,6 +171,17 @@ func (g GatewayConfig) Validate() error {
 				return fmt.Errorf("gateway.providers[%d] (%s): model %q is also configured on provider %q", i, p.Name, model, owner)
 			}
 			modelOwners[model] = p.Name
+		}
+		if p.Billing != "" && !ValidBilling(p.Billing) {
+			return fmt.Errorf("gateway.providers[%d] (%s): unsupported billing %q", i, p.Name, p.Billing)
+		}
+		for _, model := range SortedModelMetaKeys(p.ModelMeta) {
+			if err := p.ModelMeta[model].Validate(); err != nil {
+				return fmt.Errorf("gateway.providers[%d] (%s): model_meta %q: %w", i, p.Name, model, err)
+			}
+			if len(p.Models) > 0 && !modelSet[model] {
+				return fmt.Errorf("gateway.providers[%d] (%s): model_meta references unknown model %q", i, p.Name, model)
+			}
 		}
 		for model, v := range p.ModelVendors {
 			if !vendor.Valid(v) {

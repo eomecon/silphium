@@ -125,6 +125,7 @@ func runGatewayServer(args []string) error {
 		CompressMin:  *compressMin,
 		CompressKeep: *compressKeep,
 		DefaultModel: cfg.Gateway.DefaultModel,
+		AutoRoute:    cfg.Gateway.AutoRoute,
 		LogFile:      cfg.Gateway.LogFile,
 		Token:        cfg.Gateway.Token,
 		Auth:         cfg.Gateway.Auth,
@@ -184,6 +185,9 @@ func attachUsageStore(ctx context.Context, srv *gateway.Server, cfg *service.Con
 		fmt.Printf("gateway: usage history disabled (load history: %v)\n", err)
 		_ = db.Close(ctx)
 		return nil
+	}
+	if err := srv.SetRouteEventStore(ctx, db); err != nil {
+		fmt.Printf("gateway: route event history disabled (prune: %v)\n", err)
 	}
 	return db
 }

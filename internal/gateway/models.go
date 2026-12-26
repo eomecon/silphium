@@ -48,7 +48,7 @@ func (rt *runtimeConfig) modelIDs() []string {
 		seen[id] = struct{}{}
 		ids = append(ids, id)
 	}
-	if _, _, err := rt.resolveTarget(service.GatewayVirtualModel); err == nil {
+	if rt.virtualModelAvailable() {
 		add(service.GatewayVirtualModel)
 	}
 	if rt.defaultModel != "" {

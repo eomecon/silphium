@@ -13,7 +13,7 @@ import (
 // requiredTables are the tables schema/0001_init.surql must have created.
 var requiredTables = []string{
 	"session", "turn", "attach", "run_event", "memory", "doc",
-	"derived_from", "cites", "about", "task_run", "gateway_usage",
+	"derived_from", "cites", "about", "task_run", "gateway_usage", "gateway_route_event",
 }
 
 // requiredAnalyzers are the analyzers fulltext indexes depend on.
@@ -32,6 +32,8 @@ var requiredIndexes = map[string][]string{
 	"conversation_summary": {"conversation_summary_locked_slot"},
 	// 0014: retention queries filter and prune by created_at.
 	"gateway_usage": {"gateway_usage_created_at"},
+	// 0015: route switch/decision history filters and prunes by created_at.
+	"gateway_route_event": {"gateway_route_event_created_at"},
 }
 
 // requiredFields maps a table to fields doctor expects on it. Fields added by a
@@ -61,6 +63,12 @@ var requiredFields = map[string][]string{
 	"gateway_usage": {"created_at", "endpoint", "vendor", "model",
 		"prompt_tokens", "completion_tokens", "total_tokens",
 		"cached_tokens", "cache_write_tokens"},
+	// 0015 route switch/decision history: every field is written on each row.
+	"gateway_route_event": {"created_at", "event_id", "endpoint", "requested_model",
+		"intent", "intent_reason", "estimated_tokens", "has_tools", "provider", "model",
+		"billing", "billing_class", "billing_fallback", "switched", "switch_kind",
+		"previous_provider", "previous_model", "previous_billing_class", "score",
+		"latency_ms", "status", "upstream_error", "breakdown_json", "rejected_json"},
 }
 
 // SchemaStatus reports what the database is missing.

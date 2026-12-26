@@ -76,7 +76,7 @@ silphium db schema --version
 **Gateway**:
 - **端口**: 20188
 - **上游**: 在 `~/.silphium/config.toml` 的 `[[gateway.providers]]` 中显式配置（无默认上游）
-- **虚拟模型**: `silphium setup` 写入的所有 agent（Claude Code / Codex / opencode / Qoder CN / Hermes / dsh）统一使用 `silphium`（`SILPHIUM_MODEL` 可显式覆盖模型 id），Gateway 将其映射到 `gateway.default_model`（精确模型名或 `<provider>/<model>`；未设置时 `silphium` 不可用；不做自动路由）
+- **虚拟模型**: `silphium setup` 写入的所有 agent（Claude Code / Codex / opencode / Qoder CN / Hermes / dsh）统一使用 `silphium`（`SILPHIUM_MODEL` 可显式覆盖模型 id），Gateway 默认将其映射到 `gateway.default_model`（精确模型名或 `<provider>/<model>`；未设置时 `silphium` 不可用）；开启 `gateway.auto_route` 时改为按意图、可用性、延迟与计费类型（仅 `coding_plan` / `postpaid`）自动选路，coding plan 完全不可用时才降级到 postpaid，不回退 `default_model`（无可用候选返回 503）
 - **压缩**: 启用
 - **数据目录**: ~/.silphium/gateway/
   - PID 文件: ~/.silphium/gateway/gateway.pid
@@ -116,7 +116,8 @@ OPENAI_BASE_URL=http://127.0.0.1:20188/v1 your-client
 [gateway]
 port = 20188
 host = "127.0.0.1"
-default_model = "deepseek/deepseek-chat"  # 可选：虚拟模型 silphium 的目标模型
+default_model = "deepseek/deepseek-chat"  # 可选：虚拟模型 silphium 的目标模型（自动路由关闭时使用）
+auto_route = false                        # 开启后对 model == "silphium" 自动选路
 compress = true
 compress_min = 1500
 compress_keep = 4

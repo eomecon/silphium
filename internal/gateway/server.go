@@ -22,6 +22,7 @@ import (
 	"github.com/eomecon/silphium/internal/minimax"
 	"github.com/eomecon/silphium/internal/moonshot"
 	"github.com/eomecon/silphium/internal/protocol"
+	"github.com/eomecon/silphium/internal/router"
 	"github.com/eomecon/silphium/internal/service"
 	"github.com/eomecon/silphium/internal/vendor"
 	"github.com/eomecon/silphium/internal/volcengine"
@@ -34,15 +35,17 @@ const maxRequestBodyBytes = 64 << 20
 
 // Server represents the gateway HTTP server.
 type Server struct {
-	config     *service.GatewayConfig
-	httpServer *http.Server
-	rt         atomic.Pointer[runtimeConfig]
-	client     *http.Client
-	startTime  time.Time
-	mu         sync.RWMutex
-	requests   int64
-	compressed int64
-	metrics    *Metrics
+	config      *service.GatewayConfig
+	httpServer  *http.Server
+	rt          atomic.Pointer[runtimeConfig]
+	client      *http.Client
+	startTime   time.Time
+	mu          sync.RWMutex
+	requests    int64
+	compressed  int64
+	metrics     *Metrics
+	routeHealth *routeHealthTracker
+	routeLog    *routeRecorder
 	// maxBodyBytes bounds a proxied request body. A field rather than a
 	// constant so tests can exercise the limit without allocating 64 MiB.
 	maxBodyBytes int64
@@ -67,6 +70,7 @@ type Server struct {
 type runtimeConfig struct {
 	providers    []providerRoute
 	defaultModel string
+	autoRoute    bool
 	compress     bool
 	compressor   *compress.Compressor
 	token        string
@@ -79,6 +83,7 @@ type providerRoute struct {
 }
 
 type proxyTarget struct {
+	provider string
 	upstream string
 	apiKey   string
 	apiType  string
@@ -89,6 +94,7 @@ func newRuntimeConfig(cfg *service.GatewayConfig) *runtimeConfig {
 	return &runtimeConfig{
 		providers:    buildProviderRoutes(cfg.Providers),
 		defaultModel: strings.TrimSpace(cfg.DefaultModel),
+		autoRoute:    cfg.AutoRoute,
 		compress:     cfg.Compress,
 		compressor:   compress.NewCompressor(cfg.CompressMin, cfg.CompressKeep),
 		token:        cfg.Token,
@@ -114,8 +120,7 @@ func buildProviderRoutes(providers []service.ProviderConfig) []providerRoute {
 //   - "<provider>/<model>" selects that provider and strips the prefix;
 //   - a single provider with no models list accepts any model unchanged.
 //
-// There is deliberately no automatic model/router selection and no fallback
-// between providers.
+// There is no fallback between providers.
 func (rt *runtimeConfig) resolveTarget(model string) (proxyTarget, string, error) {
 	if len(rt.providers) == 0 {
 		return proxyTarget{}, "", errors.New("gateway: no providers configured")
@@ -156,12 +161,129 @@ func (rt *runtimeConfig) resolveTarget(model string) (proxyTarget, string, error
 	return proxyTarget{}, "", fmt.Errorf("gateway: no provider configured for model %q", model)
 }
 
+// autoCandidates enumerates configured provider/model pairs in declaration
+// order, so equal scores keep a stable winner.
+func (rt *runtimeConfig) autoCandidates() []router.Candidate {
+	candidates := make([]router.Candidate, 0)
+	order := 0
+	for _, route := range rt.providers {
+		for _, model := range route.config.Models {
+			meta := route.config.ModelMeta[model]
+			candidates = append(candidates, router.Candidate{
+				Provider:      route.config.Name,
+				Model:         model,
+				Billing:       service.EffectiveBilling(route.config.Billing, meta),
+				Capabilities:  meta.Capabilities,
+				ContextWindow: meta.ContextWindow,
+				Quality:       meta.Quality,
+				Cost:          meta.Cost,
+				Priority:      meta.Priority,
+				Order:         order,
+			})
+			order++
+		}
+	}
+	return candidates
+}
+
+func (rt *runtimeConfig) autoCandidatesWithHealth(health *routeHealthTracker) []router.Candidate {
+	candidates := rt.autoCandidates()
+	if health == nil {
+		return candidates
+	}
+	for i := range candidates {
+		snap := health.Snapshot(candidates[i].Provider, candidates[i].Model)
+		if snap.LatencyMs > 0 {
+			candidates[i].LatencyMs = snap.LatencyMs
+		}
+		if snap.Unavailable {
+			candidates[i].Unavailable = true
+			candidates[i].UnavailableReason = snap.UnavailableReason
+		}
+	}
+	return candidates
+}
+
+// resolveRequestTarget applies opt-in auto-routing only to the virtual model.
+// Explicit model names and provider/model prefixes keep their exact meaning.
+// Auto-routing never falls back to default_model: when every candidate is
+// unavailable or context-rejected the request fails instead of silently
+// leaving the chosen routing tier.
+func (rt *runtimeConfig) resolveRequestTarget(model string, body []byte, req map[string]any, health *routeHealthTracker) (proxyTarget, string, *router.Decision, error) {
+	model = strings.TrimSpace(model)
+	if model == service.GatewayVirtualModel && rt.autoRoute {
+		classification := router.Classify(body, req)
+		candidates := rt.autoCandidatesWithHealth(health)
+		if len(candidates) == 0 {
+			return proxyTarget{}, "", nil, routeUnavailableErrorf(
+				"gateway: auto route has no configured models for intent %q", classification.Intent)
+		}
+		decision, ok := router.Pick(candidates, classification)
+		if !ok {
+			if routeOnlyContextRejected(decision.Rejected) {
+				return proxyTarget{}, "", nil, fmt.Errorf(
+					"gateway: auto route: all candidates rejected by context window for intent %q (estimated %d tokens)",
+					classification.Intent, classification.EstimatedTokens)
+			}
+			return proxyTarget{}, "", nil, routeUnavailableErrorf(
+				"gateway: auto route has no available model for intent %q: %s",
+				classification.Intent, routeRejectionSummary(decision.Rejected))
+		}
+		for i := range rt.providers {
+			if rt.providers[i].config.Name == decision.Chosen.Provider {
+				target := targetFromProvider(rt.providers[i].config, decision.Chosen.Model)
+				return target, decision.Chosen.Model, &decision, nil
+			}
+		}
+		return proxyTarget{}, "", nil, routeUnavailableErrorf(
+			"gateway: auto route selected unknown provider %q", decision.Chosen.Provider)
+	}
+	target, forwarded, err := rt.resolveTarget(model)
+	return target, forwarded, nil, err
+}
+
+func routeOnlyContextRejected(rejected []router.Rejection) bool {
+	if len(rejected) == 0 {
+		return false
+	}
+	for _, rej := range rejected {
+		if rej.Reason != "context_window" {
+			return false
+		}
+	}
+	return true
+}
+
+func routeRejectionSummary(rejected []router.Rejection) string {
+	if len(rejected) == 0 {
+		return "no eligible candidates"
+	}
+	const maxShown = 6
+	parts := make([]string, 0, min(len(rejected), maxShown))
+	for i, rej := range rejected {
+		if i >= maxShown {
+			parts = append(parts, fmt.Sprintf("+%d more", len(rejected)-maxShown))
+			break
+		}
+		parts = append(parts, fmt.Sprintf("%s/%s=%s", rej.Provider, rej.Model, rej.Reason))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func (rt *runtimeConfig) virtualModelAvailable() bool {
+	if rt.autoRoute && len(rt.autoCandidates()) > 0 {
+		return true
+	}
+	_, _, err := rt.resolveTarget(service.GatewayVirtualModel)
+	return err == nil
+}
+
 func targetFromProvider(p service.ProviderConfig, model string) proxyTarget {
 	v := p.Vendor
 	if modelVendor, ok := p.ModelVendors[model]; ok {
 		v = modelVendor
 	}
-	return proxyTarget{upstream: p.BaseURL, apiKey: p.APIKey, apiType: p.APIType, vendor: v}
+	return proxyTarget{provider: p.Name, upstream: p.BaseURL, apiKey: p.APIKey, apiType: p.APIType, vendor: v}
 }
 
 func (t proxyTarget) effectiveVendor() string {
@@ -334,6 +456,9 @@ func (s *Server) Reload(cfg *service.GatewayConfig) error {
 		return fmt.Errorf("gateway: %w", err)
 	}
 	s.rt.Store(newRuntimeConfig(cfg))
+	if s.routeHealth != nil {
+		s.routeHealth.Reset()
+	}
 	if cfg.Host != s.config.Host || cfg.Port != s.config.Port {
 		return fmt.Errorf("gateway: listener change to %s:%d requires restart (other settings reloaded)", cfg.Host, cfg.Port)
 	}
@@ -376,6 +501,8 @@ func NewServer(cfg *service.GatewayConfig) *Server {
 		client:        &http.Client{Transport: transport},
 		startTime:     time.Now(),
 		metrics:       NewMetrics(100),
+		routeHealth:   newRouteHealthTracker(),
+		routeLog:      newRouteRecorder(),
 		maxBodyBytes:  maxRequestBodyBytes,
 		tokens:        newTokenStore(tokenFile),
 		devices:       map[string]*deviceSession{},
@@ -406,6 +533,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("PUT /api/providers/{name}", s.handleUpdateProvider)
 	mux.HandleFunc("DELETE /api/providers/{name}", s.handleDeleteProvider)
 	mux.HandleFunc("PUT /api/default-model", s.handleDefaultModel)
+	mux.HandleFunc("PUT /api/auto-route", s.handleAutoRoute)
 
 	// Bare root serves the dashboard; other unmatched paths 404 instead of
 	// silently returning HTML 200 to an API client with a wrong endpoint.
@@ -467,7 +595,7 @@ func (s *Server) Start(ctx context.Context) error {
 			"or --gateway-auth device for device_code login)\n")
 	}
 
-	if s.currentUsageStore() != nil {
+	if s.currentUsageStore() != nil || s.currentRouteEventStore() != nil {
 		go s.usageRetentionLoop(ctx)
 	}
 
@@ -594,6 +722,13 @@ func (s *Server) proxy(
 		vendorName  string
 		modelName   string
 		usage       protocol.Usage
+
+		routeEvent        *RouteEvent
+		healthProvider    string
+		healthModel       string
+		upstreamAttempted bool
+		upstreamStart     time.Time
+		retryAfterHeader  string
 	)
 	defer func() {
 		rec := RequestRecord{
@@ -612,6 +747,20 @@ func (s *Server) proxy(
 		}
 		s.metrics.RecordRequest(rec)
 		s.persistUsage(rec)
+		if upstreamAttempted {
+			latency := time.Since(upstreamStart)
+			if s.routeHealth != nil {
+				s.routeHealth.Record(healthProvider, healthModel, status, latency, upstreamErr, parseRetryAfter(retryAfterHeader, time.Now()))
+			}
+			if routeEvent != nil {
+				routeEvent.LatencyMs = durationMillis(latency)
+			}
+		}
+		if routeEvent != nil {
+			routeEvent.Status = status
+			routeEvent.UpstreamError = upstreamErr
+			s.routeLog.publish(routeEvent)
+		}
 	}()
 
 	// Read request body with a cap so a runaway client cannot exhaust memory.
@@ -640,17 +789,27 @@ func (s *Server) proxy(
 		return
 	}
 
-	// Pick the explicitly configured provider for this request's model.
+	// Pick the provider for this request's model. Auto-routing is opt-in and
+	// only applies to the virtual model.
 	model, _ := req["model"].(string)
-	target, forwardedModel, routeErr := rt.resolveTarget(model)
+	target, forwardedModel, decision, routeErr := rt.resolveRequestTarget(model, body, req, s.routeHealth)
 	if routeErr != nil {
 		status = http.StatusBadRequest
-		if len(rt.providers) == 0 {
+		var unavailable *routeUnavailableError
+		if len(rt.providers) == 0 || errors.As(routeErr, &unavailable) {
 			status = http.StatusServiceUnavailable
 		}
 		errMsg = routeErr.Error()
 		http.Error(w, errMsg, status)
 		return
+	}
+	if decision != nil {
+		routeEvent = s.routeLog.begin(path, model, *decision)
+	}
+	healthProvider = target.provider
+	healthModel = forwardedModel
+	if healthModel == "" {
+		healthModel = model
 	}
 	if forwardedModel != model {
 		req["model"] = forwardedModel
@@ -748,6 +907,8 @@ func (s *Server) proxy(
 	proxyReq.ContentLength = outBytes
 
 	// Send request using shared client (reuses connections)
+	upstreamAttempted = true
+	upstreamStart = time.Now()
 	resp, err := s.client.Do(proxyReq)
 	if err != nil {
 		fmt.Printf("upstream request failed: %v\n", err)
@@ -758,6 +919,7 @@ func (s *Server) proxy(
 		return
 	}
 	defer resp.Body.Close()
+	retryAfterHeader = resp.Header.Get("Retry-After")
 
 	// Decide how to forward before writing headers: an SSE response needs a
 	// Flusher, and http.Error cannot fix the status after WriteHeader.

@@ -920,6 +920,116 @@ func TestProviderAPIFetchModelsValidationAndErrors(t *testing.T) {
 	}
 }
 
+func TestProviderAPIModelMetadataAndAutoRoute(t *testing.T) {
+	srv, ts := newProviderAPITestEnv(t, service.ProviderConfig{
+		Name:    "alpha",
+		BaseURL: "https://alpha.example/v1",
+		APIKey:  "sk-alpha-secret",
+		APIType: "openai",
+		Models:  []string{"m1"},
+		Billing: "Coding-Plan",
+		ModelMeta: map[string]service.ModelMetadata{
+			"m1": {Capabilities: []string{"coding", "tool"}, ContextWindow: 128000, Quality: 4, Cost: 1, Priority: 20},
+		},
+	})
+
+	resp := doProviderAPITestRequest(t, "GET", ts.URL+"/api/providers", "", "", "", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list status = %d, want 200: %s", resp.StatusCode, readProviderAPIResponse(t, resp))
+	}
+	var list providerAPIResponse
+	raw := decodeProviderAPIResponse(t, resp, &list)
+	if strings.Contains(string(raw), "sk-alpha-secret") {
+		t.Fatal("provider list leaked API key")
+	}
+	if list.AutoRoute {
+		t.Error("auto_route = true initially, want false")
+	}
+	alpha := findProviderAPIView(list, "alpha")
+	if alpha == nil {
+		t.Fatalf("alpha missing: %+v", list.Providers)
+	}
+	if alpha.Billing != service.BillingCodingPlan {
+		t.Errorf("billing = %q, want coding_plan", alpha.Billing)
+	}
+	meta := alpha.ModelMeta["m1"]
+	if meta.ContextWindow != 128000 || meta.Quality != 4 || meta.Cost != 1 || meta.Priority != 20 {
+		t.Errorf("meta = %+v", meta)
+	}
+	if len(meta.Capabilities) != 2 || meta.Capabilities[0] != service.CapabilityCode || meta.Capabilities[1] != service.CapabilityTools {
+		t.Errorf("capabilities = %v, want normalized code/tools", meta.Capabilities)
+	}
+
+	// Enable smart routing through the API and verify persistence + hot apply.
+	resp = doProviderAPITestRequest(t, "PUT", ts.URL+"/api/auto-route", `{"auto_route":true}`, "application/json", ts.URL, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("enable auto_route status = %d, want 200: %s", resp.StatusCode, readProviderAPIResponse(t, resp))
+	}
+	var updated providerAPIResponse
+	decodeProviderAPIResponse(t, resp, &updated)
+	if !updated.AutoRoute {
+		t.Error("response auto_route = false, want true")
+	}
+	if !srv.rt.Load().autoRoute {
+		t.Error("runtime auto_route not hot applied")
+	}
+	cfg, err := service.LoadConfig(service.ConfigPath())
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if !cfg.Gateway.AutoRoute {
+		t.Error("auto_route not saved to config")
+	}
+
+	// Auto-route candidates make the virtual model visible even without a default.
+	modelsResp := doProviderAPITestRequest(t, "GET", ts.URL+"/v1/models", "", "", "", "")
+	if modelsResp.StatusCode != http.StatusOK {
+		t.Fatalf("models status = %d, want 200: %s", modelsResp.StatusCode, readProviderAPIResponse(t, modelsResp))
+	}
+	if raw := string(readProviderAPIResponse(t, modelsResp)); !strings.Contains(raw, `"`+service.GatewayVirtualModel+`"`) {
+		t.Errorf("models response missing virtual model with auto_route: %s", raw)
+	}
+
+	// Cross-origin and malformed updates are rejected without changing state.
+	resp = doProviderAPITestRequest(t, "PUT", ts.URL+"/api/auto-route", `{"auto_route":false}`, "application/json", "https://evil.example", "")
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("cross-origin auto_route status = %d, want 403: %s", resp.StatusCode, readProviderAPIResponse(t, resp))
+	}
+	resp = doProviderAPITestRequest(t, "PUT", ts.URL+"/api/auto-route", `{"auto_route":false,"extra":1}`, "application/json", ts.URL, "")
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("unknown field status = %d, want 400: %s", resp.StatusCode, readProviderAPIResponse(t, resp))
+	}
+	if !srv.rt.Load().autoRoute {
+		t.Error("rejected update changed runtime auto_route")
+	}
+
+	// Creating a provider validates metadata and rejects unknown model references.
+	badMeta := `{"name":"beta","base_url":"https://beta.example/v1","api_type":"openai","models":["m2"],"billing":"token_plan","model_meta":{"ghost":{"quality":1}}}`
+	resp = doProviderAPITestRequest(t, "POST", ts.URL+"/api/providers", badMeta, "application/json", ts.URL, "")
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("unknown model_meta status = %d, want 400: %s", resp.StatusCode, readProviderAPIResponse(t, resp))
+	}
+	goodMeta := `{"name":"beta","base_url":"https://beta.example/v1","api_type":"openai","models":["m2"],"billing":"Token Plan","model_meta":{"m2":{"capabilities":["long","function_calling"],"context_window":200000,"quality":5,"cost":2,"priority":7}}}`
+	resp = doProviderAPITestRequest(t, "POST", ts.URL+"/api/providers", goodMeta, "application/json", ts.URL, "")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create beta status = %d, want 201: %s", resp.StatusCode, readProviderAPIResponse(t, resp))
+	}
+	beta := savedProvider(t, "beta")
+	if beta == nil {
+		t.Fatal("beta not saved")
+	}
+	if beta.Billing != service.BillingPostpaid {
+		t.Errorf("beta billing = %q, want postpaid", beta.Billing)
+	}
+	betaMeta := beta.ModelMeta["m2"]
+	if betaMeta.ContextWindow != 200000 || betaMeta.Quality != 5 || betaMeta.Cost != 2 || betaMeta.Priority != 7 {
+		t.Errorf("beta meta = %+v", betaMeta)
+	}
+	if len(betaMeta.Capabilities) != 2 || betaMeta.Capabilities[0] != service.CapabilityLongContext || betaMeta.Capabilities[1] != service.CapabilityTools {
+		t.Errorf("beta capabilities = %v", betaMeta.Capabilities)
+	}
+}
+
 func TestProviderAPIFetchModelsRemoteSameOrigin(t *testing.T) {
 	var gotAuth string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -225,6 +225,22 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
 .model-manual{display:flex;gap:8px;margin-top:8px}
 .model-manual .input{flex:1;min-width:0;margin:0}
 .model-hint-error{color:#fca5a5}
+.auto-route-row{display:flex;align-items:center;gap:10px;margin-top:14px;padding-top:14px;border-top:1px solid var(--border)}
+.auto-route-row label{display:inline-flex;align-items:center;gap:8px;margin:0;font-size:13px;font-weight:600;color:var(--fg);cursor:pointer}
+.auto-route-row input{accent-color:var(--accent);width:15px;height:15px}
+.auto-route-row .hint{margin:4px 0 0}
+.model-meta-list{display:flex;flex-direction:column;gap:7px;margin-top:8px}
+.model-meta-list:empty{display:none}
+.model-meta{border:1px solid var(--border);border-radius:9px;background:rgba(255,255,255,.02)}
+.model-meta summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;cursor:pointer;font-size:12.5px;overflow-wrap:anywhere}
+.model-meta summary .muted{font-weight:400;font-size:11.5px;flex:none}
+.model-meta-body{padding:0 10px 10px;border-top:1px solid var(--border)}
+.model-meta-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:10px}
+.model-meta-grid .field{margin:0}
+.model-meta-grid input,.model-meta-grid select{width:100%;min-width:0}
+.meta-caps{display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:11px}
+.meta-caps label{display:inline-flex;align-items:center;gap:5px;margin:0;font-size:12px;font-weight:500;color:#d4dceb;cursor:pointer}
+.meta-caps input{accent-color:var(--accent);margin:0}
 .row-2{display:grid;grid-template-columns:1fr 1.55fr;gap:12px}
 .form-error{padding:10px 12px;border-radius:10px;border:1px solid rgba(248,113,113,.32);background:rgba(248,113,113,.09);color:#fecaca;font-size:12.5px;overflow-wrap:anywhere}
 .modal-actions{display:flex;justify-content:flex-end;gap:9px;margin-top:2px}
@@ -239,6 +255,7 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
 @media (max-width:820px){
   .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
   .row-2{grid-template-columns:1fr}
+  .model-meta-grid{grid-template-columns:1fr}
 }
 @media (max-width:620px){
   .page{padding:18px 14px 48px}
@@ -277,19 +294,25 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
       <div class="panel-head">
         <div>
           <h2>虚拟模型映射</h2>
-          <p>客户端固定使用模型 <code>silphium</code>，网关把它转发到下方目标模型；留空时 <code>silphium</code> 不可用。</p>
+          <p>客户端固定使用模型 <code>silphium</code>。未开启智能路由时转发到下方目标模型；开启后按意图、可用性、延迟与计价类型自动选择：<code>coding_plan</code> 稳定可用时不会切换到后付费，只有它完全不可用时才使用 <code>postpaid</code>（Token Plan / 按量计费均属后付费），不会回退到目标模型。显式模型名与 <code>厂商/模型</code> 始终按原规则转发。</p>
         </div>
         <form id="default-model-form" class="inline-form">
           <input id="default-model" class="input mono" placeholder="deepseek/deepseek-chat" autocomplete="off" aria-label="目标模型">
           <button class="btn primary" id="default-model-save" type="submit">保存</button>
         </form>
       </div>
+      <div class="auto-route-row">
+        <div>
+          <label for="auto-route"><input type="checkbox" id="auto-route"> 开启智能路由（仅对模型 <code>silphium</code> 生效）</label>
+          <div class="hint">意图识别：请求含工具 → <code>code</code>；请求体 ≥200KB → <code>long</code>；代码块 → <code>code</code>；否则按代码/推理关键词命中数加权判定，平局取 <code>code</code>，无命中为 <code>chat</code>。候选来自各厂商已配置的 models 及 <code>model_meta</code>，路由结合健康状态（连续失败冷却、429/鉴权冷却）与延迟评分；全部候选不可用时返回 503。</div>
+        </div>
+      </div>
     </div>
 
     <div class="section-head">
       <div>
         <h2>转发厂商 <span class="count" id="provider-count">0</span></h2>
-        <p>显式路由：按 models 精确匹配，或用 厂商/模型 指定。保存后立即热生效，不会自动切换厂商。</p>
+        <p>显式路由：按 models 精确匹配，或用 厂商/模型 指定。保存后立即热生效；仅开启智能路由时才会按意图自动选择。</p>
       </div>
       <button class="btn primary add-provider-btn" type="button">+ 添加厂商</button>
     </div>
@@ -423,6 +446,15 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
         <div class="hint">显式选择后不再依赖 URL 识别，适合透明代理网关；每个模型可在下方单独指定厂商。</div>
       </div>
       <div class="field">
+        <label for="p-billing">默认计价类型</label>
+        <select id="p-billing" class="input">
+          <option value="">未标记</option>
+          <option value="coding_plan">Coding Plan</option>
+          <option value="postpaid">后付费（Token Plan / 按量）</option>
+        </select>
+        <div class="hint">只有两类计价：Coding Plan 与后付费；旧标记 token_plan / payg 均视为后付费。单个模型可在下方覆盖。百炼 Token Plan 识别后默认填入后付费。</div>
+      </div>
+      <div class="field">
         <div class="field-head">
           <label for="model-picker-toggle">模型列表</label>
           <button id="fetch-models" class="btn small" type="button">获取模型</button>
@@ -443,6 +475,7 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
           <button id="add-model-manual" class="btn ghost small" type="button">添加</button>
         </div>
         <div class="hint">点击“获取模型”从上游拉取并多选，也可手动添加。每个模型可单独选择厂商；留空时只能用 <code>&lt;名称&gt;/&lt;模型&gt;</code> 指定（唯一厂商时可接受任意模型）。</div>
+        <div class="model-meta-list" id="model-meta-editor"></div>
       </div>
       <div id="form-error" class="form-error" role="alert" hidden></div>
       <div class="modal-actions">
@@ -459,7 +492,7 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
 (function () {
   "use strict";
 
-  var state = { providers: [], default_model: "", editing: null, usage: {} };
+  var state = { providers: [], default_model: "", auto_route: false, editing: null, usage: {} };
   var BAILIAN_TOKEN_PLAN_URL = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
   var BAILIAN_CONSOLE_URL = "https://bailian.console.aliyun.com/cn-beijing/subscription/token-plan/personal";
   var VENDORS = [
@@ -475,6 +508,59 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
     {value: "anthropic", label: "Anthropic"},
     {value: "generic", label: "其他 / 通用"}
   ];
+  var BILLINGS = [
+    {value: "", label: "未标记"},
+    {value: "coding_plan", label: "Coding Plan"},
+    {value: "postpaid", label: "后付费（Token Plan / 按量）"}
+  ];
+  var CAPABILITIES = [
+    {value: "chat", label: "通用对话"},
+    {value: "code", label: "代码"},
+    {value: "reasoning", label: "推理"},
+    {value: "long_context", label: "长上下文"},
+    {value: "vision", label: "视觉"},
+    {value: "tools", label: "工具调用"}
+  ];
+  function normalizeBilling(value) {
+    if (!value) return "";
+    return value === "coding_plan" ? "coding_plan" : "postpaid";
+  }
+  function billingLabel(value) {
+    value = normalizeBilling(value);
+    var found = BILLINGS.find(function (item) { return item.value === value; });
+    return found && value ? found.label : (value || "");
+  }
+  function billingOptionsHtml(selected) {
+    selected = normalizeBilling(selected);
+    return BILLINGS.map(function (item) {
+      return '<option value="' + esc(item.value) + '"' + (item.value === selected ? " selected" : "") + '>' +
+        esc(item.label) + '</option>';
+    }).join("");
+  }
+  function capabilityLabel(value) {
+    var found = CAPABILITIES.find(function (item) { return item.value === value; });
+    return found ? found.label : value;
+  }
+  function formatContextWindow(value) {
+    var n = Number(value) || 0;
+    if (!n) return "";
+    if (n >= 1000000) return (n / 1000000).toFixed(n % 1000000 === 0 ? 0 : 1) + "M";
+    if (n >= 1000) return (n / 1000).toFixed(n % 1000 === 0 ? 0 : 1) + "k";
+    return String(n);
+  }
+  function metaSummary(meta) {
+    if (!meta) return "";
+    var parts = [];
+    if (meta.billing) parts.push(billingLabel(meta.billing));
+    if (Array.isArray(meta.capabilities) && meta.capabilities.length) {
+      parts.push(meta.capabilities.map(capabilityLabel).join("/"));
+    }
+    if (meta.context_window) parts.push(formatContextWindow(meta.context_window) + " ctx");
+    if (meta.quality) parts.push("Q" + meta.quality);
+    if (meta.cost) parts.push("C" + meta.cost);
+    if (meta.priority) parts.push("P" + meta.priority);
+    return parts.join(" · ");
+  }
   function vendorLabel(value) {
     var found = VENDORS.find(function (item) { return item.value === value; });
     return found ? found.label : (value || "自动识别");
@@ -560,6 +646,10 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
     if (data && typeof data.default_model === "string") {
       state.default_model = data.default_model;
       $("default-model").value = data.default_model;
+    }
+    if (data && typeof data.auto_route === "boolean") {
+      state.auto_route = data.auto_route;
+      $("auto-route").checked = data.auto_route;
     }
     var names = {};
     state.providers.forEach(function (p) { names[p.name] = true; });
@@ -678,12 +768,17 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
       var typeLabel = p.api_type === "anthropic" ? "Anthropic" : "OpenAI 兼容";
       var models = Array.isArray(p.models) ? p.models : [];
       var modelVendors = p.model_vendors || {};
+      var modelMeta = p.model_meta || {};
       var modelsHtml;
       if (models.length) {
         modelsHtml = '<div class="chips">' + models.map(function (m) {
           var override = modelVendors[m] && modelVendors[m] !== (p.vendor || "auto");
+          var summary = metaSummary(modelMeta[m]);
+          var suffix = [];
+          if (override) suffix.push(vendorLabel(modelVendors[m]));
+          if (summary) suffix.push(summary);
           return '<span class="chip mono">' + esc(m) +
-            (override ? ' <span class="muted">· ' + esc(vendorLabel(modelVendors[m])) + '</span>' : '') +
+            (suffix.length ? ' <span class="muted">· ' + esc(suffix.join(" · ")) + '</span>' : '') +
             '</span>';
         }).join("") + '</div>';
       } else {
@@ -696,6 +791,9 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
         ? '<span class="badge good">Key 已设置</span>'
         : '<span class="badge warn">未设置 Key</span>';
       var tokenBadge = p.token_plan ? '<span class="badge good">百炼 Token Plan</span>' : '';
+      var billingBadge = p.billing
+        ? '<span class="badge">' + esc(billingLabel(p.billing)) + '</span>'
+        : '';
       var vendorBadge = p.vendor && p.vendor !== "auto"
         ? '<span class="badge">' + esc(vendorLabel(p.vendor)) + '</span>'
         : '<span class="badge">自动识别厂商</span>';
@@ -706,7 +804,7 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
       return '<article class="provider-card">' +
         '<div class="provider-top">' +
           '<div class="provider-name mono">' + esc(p.name) + '</div>' +
-          '<div class="badges">' + tokenBadge + '<span class="badge">' + typeLabel + '</span>' + vendorBadge + keyBadge + '</div>' +
+          '<div class="badges">' + tokenBadge + billingBadge + '<span class="badge">' + typeLabel + '</span>' + vendorBadge + keyBadge + '</div>' +
         '</div>' +
         '<div class="provider-url mono" title="' + esc(p.base_url) + '">' + esc(p.base_url) + '</div>' +
         '<div class="provider-models"><div class="mini-label">模型</div>' + modelsHtml + '</div>' +
@@ -729,7 +827,7 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
     }
   }
 
-  var modelState = { selected: [], options: [], vendors: {}, loading: false, seq: 0 };
+  var modelState = { selected: [], options: [], vendors: {}, meta: {}, loading: false, seq: 0 };
 
   function normalizeModels(list) {
     var out = [];
@@ -809,6 +907,7 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
       remove.addEventListener("click", function () {
         modelState.selected = modelState.selected.filter(function (m) { return m !== model; });
         delete modelState.vendors[model];
+        delete modelState.meta[model];
         renderModelOptions();
         renderModelSelection();
       });
@@ -817,6 +916,120 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
       chip.appendChild(remove);
       chipsEl.appendChild(chip);
     });
+    renderModelMetaEditor();
+  }
+
+  function cloneModelMeta(raw) {
+    var out = {};
+    Object.keys(raw || {}).forEach(function (model) {
+      var src = raw[model];
+      if (!src || typeof src !== "object") return;
+      var meta = {};
+      if (src.billing) meta.billing = String(src.billing);
+      if (Array.isArray(src.capabilities) && src.capabilities.length) {
+        meta.capabilities = src.capabilities.map(String);
+      }
+      ["context_window", "quality", "cost", "priority"].forEach(function (key) {
+        var n = Number(src[key]);
+        if (n > 0) meta[key] = Math.floor(n);
+      });
+      if (Object.keys(meta).length) out[model] = meta;
+    });
+    return out;
+  }
+
+  function renderModelMetaEditor() {
+    var box = $("model-meta-editor");
+    if (!box) return;
+    if (!modelState.selected.length) {
+      box.innerHTML = "";
+      return;
+    }
+    box.innerHTML = modelState.selected.map(function (model) {
+      var meta = modelState.meta[model] || {};
+      var caps = Array.isArray(meta.capabilities) ? meta.capabilities : [];
+      var summary = metaSummary(meta) || "未标记";
+      var capsHtml = CAPABILITIES.map(function (item) {
+        var checked = caps.indexOf(item.value) !== -1 ? " checked" : "";
+        return '<label><input type="checkbox" data-model="' + esc(model) + '" data-cap="' + esc(item.value) + '"' + checked + '>' +
+          esc(item.label) + '</label>';
+      }).join("");
+      var open = summary === "未标记" ? "" : " open";
+      return '<details class="model-meta"' + open + '>' +
+        '<summary><span class="mono">' + esc(model) + '</span><span class="muted meta-summary">' + esc(summary) + '</span></summary>' +
+        '<div class="model-meta-body">' +
+          '<div class="model-meta-grid">' +
+            '<div class="field"><label>模型类型</label><select class="input" data-model="' + esc(model) + '" data-meta-field="billing">' +
+              billingOptionsHtml(meta.billing) + '</select></div>' +
+            '<div class="field"><label>上下文窗口</label><input class="input mono" type="number" min="0" step="1024" placeholder="如 128000" data-model="' + esc(model) + '" data-meta-field="context_window" value="' + esc(meta.context_window || "") + '"></div>' +
+            '<div class="field"><label>质量 0-5</label><input class="input mono" type="number" min="0" max="5" step="1" placeholder="0" data-model="' + esc(model) + '" data-meta-field="quality" value="' + esc(meta.quality || "") + '"></div>' +
+            '<div class="field"><label>成本 0-5</label><input class="input mono" type="number" min="0" max="5" step="1" placeholder="0" data-model="' + esc(model) + '" data-meta-field="cost" value="' + esc(meta.cost || "") + '"></div>' +
+            '<div class="field"><label>优先级 0-100</label><input class="input mono" type="number" min="0" max="100" step="1" placeholder="0" data-model="' + esc(model) + '" data-meta-field="priority" value="' + esc(meta.priority || "") + '"></div>' +
+          '</div>' +
+          '<div class="meta-caps"><span class="muted small">能力</span>' + capsHtml + '</div>' +
+        '</div>' +
+      '</details>';
+    }).join("");
+  }
+
+  function updateModelMeta(target) {
+    if (!target || !target.getAttribute) return;
+    var model = target.getAttribute("data-model");
+    if (!model || modelState.selected.indexOf(model) === -1) return;
+    var meta = Object.assign({}, modelState.meta[model] || {});
+    if (target.hasAttribute("data-cap")) {
+      var cap = target.getAttribute("data-cap");
+      var caps = Array.isArray(meta.capabilities) ? meta.capabilities.slice() : [];
+      if (target.checked) {
+        if (caps.indexOf(cap) === -1) caps.push(cap);
+      } else {
+        caps = caps.filter(function (item) { return item !== cap; });
+      }
+      caps = CAPABILITIES.map(function (item) { return item.value; }).filter(function (value) {
+        return caps.indexOf(value) !== -1;
+      });
+      if (caps.length) meta.capabilities = caps;
+      else delete meta.capabilities;
+    } else {
+      var field = target.getAttribute("data-meta-field");
+      if (!field) return;
+      if (field === "billing") {
+        if (target.value) meta.billing = target.value;
+        else delete meta.billing;
+      } else {
+        var n = parseInt(target.value, 10);
+        if (!isNaN(n) && n > 0) meta[field] = n;
+        else delete meta[field];
+      }
+    }
+    if (Object.keys(meta).length) modelState.meta[model] = meta;
+    else delete modelState.meta[model];
+    var details = target.closest ? target.closest(".model-meta") : null;
+    if (details) {
+      var summaryEl = details.querySelector(".meta-summary");
+      if (summaryEl) summaryEl.textContent = metaSummary(meta) || "未标记";
+    }
+  }
+
+  function payloadModelMeta(models) {
+    var out = {};
+    models.forEach(function (model) {
+      var meta = modelState.meta[model];
+      if (!meta) return;
+      var clean = {};
+      if (meta.billing) clean.billing = meta.billing;
+      if (Array.isArray(meta.capabilities) && meta.capabilities.length) {
+        clean.capabilities = CAPABILITIES.map(function (item) { return item.value; }).filter(function (value) {
+          return meta.capabilities.indexOf(value) !== -1;
+        });
+      }
+      ["context_window", "quality", "cost", "priority"].forEach(function (key) {
+        var n = Number(meta[key]);
+        if (n > 0) clean[key] = Math.floor(n);
+      });
+      if (Object.keys(clean).length) out[model] = clean;
+    });
+    return out;
   }
 
   function renderModelPicker() {
@@ -896,6 +1109,7 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
       isBailianTokenPlanURL(base);
     bar.hidden = !detected;
     if (!detected) return;
+    if (!$("p-billing").value) $("p-billing").value = "postpaid";
     $("token-plan-fill").hidden = base === BAILIAN_TOKEN_PLAN_URL;
     $("token-plan-console-modal").href = BAILIAN_CONSOLE_URL;
   }
@@ -918,6 +1132,7 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
     $("p-api-type").value = editing ? (provider.api_type || "openai") : "openai";
     $("p-base-url").value = editing ? (provider.base_url || "") : "";
     $("p-vendor").value = editing ? (provider.vendor || "auto") : "auto";
+    $("p-billing").value = editing ? (provider.billing || "") : "";
     $("p-api-key").value = "";
     $("p-api-key").placeholder = editing
       ? (provider.has_api_key ? "留空保持当前 Key" : "未设置；填写以添加")
@@ -932,6 +1147,7 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
     modelState.selected = editing && Array.isArray(provider.models) ? normalizeModels(provider.models) : [];
     modelState.options = modelState.selected.slice();
     modelState.vendors = editing && provider.model_vendors ? Object.assign({}, provider.model_vendors) : {};
+    modelState.meta = editing && provider.model_meta ? cloneModelMeta(provider.model_meta) : {};
     $("fetch-models").disabled = false;
     $("fetch-models").textContent = "获取模型";
     $("p-model-manual").value = "";
@@ -1009,6 +1225,12 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
   $("p-vendor").addEventListener("change", function () {
     renderModelSelection();
   });
+  $("model-meta-editor").addEventListener("input", function (ev) {
+    updateModelMeta(ev.target);
+  });
+  $("model-meta-editor").addEventListener("change", function (ev) {
+    updateModelMeta(ev.target);
+  });
   $("model-picker-toggle").addEventListener("click", function () {
     setPickerOpen($("model-picker-menu").hidden);
   });
@@ -1020,6 +1242,7 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
       if (modelState.selected.indexOf(model) === -1) modelState.selected.push(model);
     } else {
       modelState.selected = modelState.selected.filter(function (m) { return m !== model; });
+      delete modelState.meta[model];
     }
     renderModelSelection();
   });
@@ -1061,8 +1284,10 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
       base_url: baseURL,
       api_type: $("p-api-type").value,
       vendor: $("p-vendor").value,
+      billing: $("p-billing").value,
       model_vendors: modelVendors,
-      models: models
+      models: models,
+      model_meta: payloadModelMeta(models)
     };
     var apiKey = $("p-api-key").value.trim();
     if (apiKey) payload.api_key = apiKey;
@@ -1111,6 +1336,26 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
     } finally {
       btn.disabled = false;
       btn.textContent = "保存";
+    }
+  });
+
+  $("auto-route").addEventListener("change", async function (ev) {
+    var input = ev.target;
+    var next = input.checked;
+    input.disabled = true;
+    try {
+      var data = await api("/api/auto-route", {
+        method: "PUT",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({auto_route: next})
+      });
+      applyData(data);
+      toast(next ? "已开启智能路由" : "已关闭智能路由", "ok");
+    } catch (err) {
+      input.checked = !next;
+      toast(err.message, "error");
+    } finally {
+      input.disabled = false;
     }
   });
 

@@ -101,6 +101,7 @@ func (s *Server) usageRetentionLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			s.pruneUsageHistory(ctx)
+			s.pruneRouteEventHistory(ctx)
 		}
 	}
 }

@@ -44,8 +44,13 @@ func listGatewayProviders() error {
 		if p.APIKey != "" {
 			key = "set"
 		}
-		fmt.Printf("%-16s %-9s %-44s vendor=%s models=%s key=%s\n", p.Name, p.APIType, p.BaseURL, p.Vendor, models, key)
+		billing := p.Billing
+		if billing == "" {
+			billing = "-"
+		}
+		fmt.Printf("%-16s %-9s %-44s vendor=%s billing=%s models=%s key=%s\n", p.Name, p.APIType, p.BaseURL, p.Vendor, billing, models, key)
 	}
+	fmt.Printf("auto_route=%t\n", cfg.Gateway.AutoRoute)
 	return nil
 }
 
@@ -58,6 +63,7 @@ func setGatewayProvider(args []string) error {
 	vendor := fs.String("vendor", "", "provider vendor (auto, bailian, deepseek, volcengine, minimax, moonshot, gemini, zhipu, openai, anthropic, generic)")
 	modelVendorsRaw := fs.String("model-vendors", "", "per-model vendor overrides, e.g. m1=bailian,m2=deepseek")
 	modelsRaw := fs.String("models", "", "comma-separated model names")
+	billing := fs.String("billing", "", "default billing type (coding_plan, postpaid; legacy token_plan/payg alias postpaid)")
 
 	var name string
 	var flagArgs []string
@@ -72,7 +78,7 @@ func setGatewayProvider(args []string) error {
 	}
 	if name == "" {
 		if fs.NArg() != 1 {
-			return fmt.Errorf("usage: silphium gateway providers set [--base-url URL] [--api-key KEY] [--api-type openai|anthropic] [--vendor auto|bailian|...] [--model-vendors m1=vendor,m2=vendor] [--models m1,m2] <name>")
+			return fmt.Errorf("usage: silphium gateway providers set [--base-url URL] [--api-key KEY] [--api-type openai|anthropic] [--vendor auto|bailian|...] [--billing coding_plan|postpaid] [--model-vendors m1=vendor,m2=vendor] [--models m1,m2] <name>")
 		}
 		name = strings.TrimSpace(fs.Arg(0))
 	} else if fs.NArg() > 0 {
@@ -82,7 +88,7 @@ func setGatewayProvider(args []string) error {
 		return fmt.Errorf("provider name is required")
 	}
 
-	apiKeySet, modelsSet, vendorSet, modelVendorsSet := false, false, false, false
+	apiKeySet, modelsSet, vendorSet, modelVendorsSet, billingSet := false, false, false, false, false
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "api-key":
@@ -93,6 +99,8 @@ func setGatewayProvider(args []string) error {
 			vendorSet = true
 		case "model-vendors":
 			modelVendorsSet = true
+		case "billing":
+			billingSet = true
 		}
 	})
 
@@ -134,9 +142,26 @@ func setGatewayProvider(args []string) error {
 	}
 	if modelsSet {
 		p.Models = splitProviderModels(*modelsRaw)
+		if len(p.ModelMeta) > 0 {
+			kept := make(map[string]bool, len(p.Models))
+			for _, model := range p.Models {
+				kept[model] = true
+			}
+			for model := range p.ModelMeta {
+				if !kept[model] {
+					delete(p.ModelMeta, model)
+				}
+			}
+		}
+	}
+	if billingSet {
+		p.Billing = strings.TrimSpace(*billing)
 	}
 	if p.BaseURL == "" && service.IsBailianTokenPlanKey(p.APIKey) {
 		p.BaseURL = service.BailianTokenPlanBaseURL
+		if p.Billing == "" {
+			p.Billing = service.BillingPostpaid
+		}
 	}
 	p = p.Normalized()
 
@@ -151,7 +176,7 @@ func setGatewayProvider(args []string) error {
 	if err := service.SaveConfig(service.ConfigPath(), cfg); err != nil {
 		return fmt.Errorf("save config: %w", err)
 	}
-	fmt.Printf("✓ provider %s -> %s (api_type=%s, vendor=%s, models=%s)\n", p.Name, p.BaseURL, p.APIType, p.Vendor, strings.Join(p.Models, ","))
+	fmt.Printf("✓ provider %s -> %s (api_type=%s, vendor=%s, billing=%s, models=%s)\n", p.Name, p.BaseURL, p.APIType, p.Vendor, p.Billing, strings.Join(p.Models, ","))
 	fmt.Println("Run `silphium gateway reload` to apply changes to a running gateway")
 	return nil
 }

@@ -23,34 +23,43 @@ const (
 )
 
 type providerAPIView struct {
-	Name         string            `json:"name"`
-	BaseURL      string            `json:"base_url"`
-	APIType      string            `json:"api_type"`
-	Vendor       string            `json:"vendor"`
-	ModelVendors map[string]string `json:"model_vendors,omitempty"`
-	Models       []string          `json:"models"`
-	HasAPIKey    bool              `json:"has_api_key"`
-	TokenPlan    bool              `json:"token_plan"`
-	ConsoleURL   string            `json:"console_url,omitempty"`
+	Name         string                           `json:"name"`
+	BaseURL      string                           `json:"base_url"`
+	APIType      string                           `json:"api_type"`
+	Vendor       string                           `json:"vendor"`
+	ModelVendors map[string]string                `json:"model_vendors,omitempty"`
+	Models       []string                         `json:"models"`
+	Billing      string                           `json:"billing,omitempty"`
+	ModelMeta    map[string]service.ModelMetadata `json:"model_meta,omitempty"`
+	HasAPIKey    bool                             `json:"has_api_key"`
+	TokenPlan    bool                             `json:"token_plan"`
+	ConsoleURL   string                           `json:"console_url,omitempty"`
 }
 
 type providerAPIResponse struct {
 	DefaultModel string            `json:"default_model"`
+	AutoRoute    bool              `json:"auto_route"`
 	Providers    []providerAPIView `json:"providers"`
 }
 
 type providerAPIRequest struct {
-	Name         string            `json:"name"`
-	BaseURL      string            `json:"base_url"`
-	APIKey       *string           `json:"api_key"`
-	APIType      string            `json:"api_type"`
-	Vendor       string            `json:"vendor"`
-	ModelVendors map[string]string `json:"model_vendors"`
-	Models       []string          `json:"models"`
+	Name         string                           `json:"name"`
+	BaseURL      string                           `json:"base_url"`
+	APIKey       *string                          `json:"api_key"`
+	APIType      string                           `json:"api_type"`
+	Vendor       string                           `json:"vendor"`
+	ModelVendors map[string]string                `json:"model_vendors"`
+	Models       []string                         `json:"models"`
+	Billing      string                           `json:"billing"`
+	ModelMeta    map[string]service.ModelMetadata `json:"model_meta"`
 }
 
 type defaultModelAPIRequest struct {
 	DefaultModel string `json:"default_model"`
+}
+
+type autoRouteAPIRequest struct {
+	AutoRoute bool `json:"auto_route"`
 }
 
 type fetchProviderModelsAPIRequest struct {
@@ -75,6 +84,8 @@ func newProviderAPIResponse(gw service.GatewayConfig) providerAPIResponse {
 			Vendor:       p.Vendor,
 			ModelVendors: p.ModelVendors,
 			Models:       p.Models,
+			Billing:      p.Billing,
+			ModelMeta:    p.ModelMeta,
 			HasAPIKey:    p.APIKey != "",
 		}
 		if service.IsBailianTokenPlanProvider(p) {
@@ -85,6 +96,7 @@ func newProviderAPIResponse(gw service.GatewayConfig) providerAPIResponse {
 	}
 	return providerAPIResponse{
 		DefaultModel: strings.TrimSpace(gw.DefaultModel),
+		AutoRoute:    gw.AutoRoute,
 		Providers:    views,
 	}
 }
@@ -122,6 +134,8 @@ func (s *Server) handleCreateProvider(w http.ResponseWriter, r *http.Request) {
 		Vendor:       req.Vendor,
 		ModelVendors: req.ModelVendors,
 		Models:       req.Models,
+		Billing:      req.Billing,
+		ModelMeta:    req.ModelMeta,
 	}
 	if req.APIKey != nil {
 		p.APIKey = *req.APIKey
@@ -173,6 +187,8 @@ func (s *Server) handleUpdateProvider(w http.ResponseWriter, r *http.Request) {
 		Vendor:       req.Vendor,
 		ModelVendors: req.ModelVendors,
 		Models:       req.Models,
+		Billing:      req.Billing,
+		ModelMeta:    req.ModelMeta,
 		APIKey:       existing.APIKey,
 	}
 	if req.APIKey != nil {
@@ -433,6 +449,34 @@ func redactProviderSecret(text, secret string) string {
 	return strings.ReplaceAll(text, secret, "[redacted]")
 }
 
+func (s *Server) handleAutoRoute(w http.ResponseWriter, r *http.Request) {
+	if !requireSameOrigin(w, r) {
+		return
+	}
+	var req autoRouteAPIRequest
+	if !decodeAPIJSON(w, r, &req) {
+		return
+	}
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	cfg, err := service.LoadConfig(s.configPath)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("load config: %v", err))
+		return
+	}
+	cfg.Gateway.AutoRoute = req.AutoRoute
+	if err := cfg.Gateway.Validate(); err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := service.SaveConfig(s.configPath, cfg); err != nil {
+		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("save config: %v", err))
+		return
+	}
+	s.applyAutoRoute(cfg.Gateway.AutoRoute)
+	writeAPIJSON(w, http.StatusOK, newProviderAPIResponse(cfg.Gateway))
+}
+
 func (s *Server) applyProviderRoutes(providers []service.ProviderConfig) {
 	next := *s.rt.Load()
 	next.providers = buildProviderRoutes(providers)
@@ -442,6 +486,12 @@ func (s *Server) applyProviderRoutes(providers []service.ProviderConfig) {
 func (s *Server) applyDefaultModel(model string) {
 	next := *s.rt.Load()
 	next.defaultModel = strings.TrimSpace(model)
+	s.rt.Store(&next)
+}
+
+func (s *Server) applyAutoRoute(enabled bool) {
+	next := *s.rt.Load()
+	next.autoRoute = enabled
 	s.rt.Store(&next)
 }
 
