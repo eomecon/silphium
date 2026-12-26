@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.9 - 2026-12-26
+
+这一版补齐多家厂商的推理与缓存适配，新增 Google Gemini 支持，并把 token/cache 命中统计持久化到 SurrealDB。
+
+- **多厂商推理与缓存适配**：为百炼、DeepSeek、火山引擎、MiniMax、Kimi 3 / Moonshot 适配推理参数、缓存标记与稳定压缩边界；新增 Google Gemini 适配器，自动识别 Gemini 端点并规范化 `/v1beta/openai` 路径，Gemini 3/4 映射 `thinking_level`（受模型限制且无法关闭思考），Gemini 2.5 映射思考预算并支持 `none`，同步规范化 `google.thinking_config`、清理缓存标记、降级 `developer` 角色与规范化 `service_tier`。Kimi K3 始终开启推理（`low|high|max`，默认 `max`），K2 使用 `thinking` 参数。
+- **显式厂商标记**：新增 `vendor` 字段与 `model_vendors` 单模型覆盖，显式标记优先于 Base URL 自动识别，`generic` 可关闭厂商适配；Gateway 仪表盘与 `silphium gateway providers` 支持选择厂商（含 Google Gemini）并展示覆盖标记。
+- **Token 与缓存命中统计**：Gateway 统计输入/输出 Token、缓存命中与写入、命中率，支持按端点、按厂商、按模型汇总，并覆盖普通响应、SSE 流式响应与协议桥接响应；仪表盘新增总量卡片及按厂商/模型统计表。
+- **用量统计持久化**：新增 SurrealDB `gateway_usage` 表（schema `0014`），请求完成后尽力同步写入，30 天 TTL；Gateway 启动时自动应用 schema、回填统计，并在启动与每小时清理过期记录；数据库不可用时自动回退到内存统计。
+- **上下文与测试**：调整上下文顺序以固定缓存前缀并合并召回记忆到末尾用户消息；补充各厂商适配器、Gemini 路径与参数映射、Gateway 路由与稳定压缩、用量统计及持久化等测试。
+
 ## 0.5.8 - 2026-12-26
 
 这一版为 Gateway 增加自动协议转发，修复 Claude Code 请求 OpenAI 兼容厂商时的 `400 url error`，并统一文档与版本号来源。
