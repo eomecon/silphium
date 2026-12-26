@@ -10,7 +10,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/eomecon/silphium/internal/driver"
+	"github.com/eomecon/silphium/internal/driver/qodercn"
 	"github.com/eomecon/silphium/internal/gateway"
+	"github.com/eomecon/silphium/internal/orchestrator"
 	"github.com/eomecon/silphium/internal/service"
 	"github.com/eomecon/silphium/internal/store"
 )
@@ -141,6 +144,15 @@ func runGatewayServer(args []string) error {
 	if db := attachUsageStore(ctx, srv, cfg); db != nil {
 		chatCore := srv.BuildChatCore()
 		srv.SetChatDeps(db, chatCore, nil)
+		if engine := attachSDLC(ctx, srv, db); engine != nil {
+			defer func() {
+				sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := engine.Shutdown(sctx); err != nil {
+					fmt.Printf("gateway: SDLC shutdown: %v\n", err)
+				}
+			}()
+		}
 		defer func() {
 			cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
@@ -192,6 +204,27 @@ func attachUsageStore(ctx context.Context, srv *gateway.Server, cfg *service.Con
 		fmt.Printf("gateway: route event history disabled (prune: %v)\n", err)
 	}
 	return db
+}
+
+// attachSDLC wires the SDLC orchestrator with the built-in Qoder CN driver.
+// Failure is non-fatal: the rest of the gateway keeps serving.
+func attachSDLC(ctx context.Context, srv *gateway.Server, db *store.Store) *orchestrator.Engine {
+	registry := driver.NewRegistry()
+	if err := registry.Register(qodercn.New("")); err != nil {
+		fmt.Printf("gateway: SDLC disabled (register driver: %v)\n", err)
+		return nil
+	}
+	engine := orchestrator.New(db, registry)
+	recovered, err := engine.Init(ctx)
+	if err != nil {
+		fmt.Printf("gateway: SDLC disabled (init: %v)\n", err)
+		return nil
+	}
+	if recovered > 0 {
+		fmt.Printf("gateway: SDLC recovered %d interrupted work item(s) (blocked, retryable)\n", recovered)
+	}
+	srv.SetSDLCEngine(engine)
+	return engine
 }
 
 // applyGatewayStartFlags parses the start/restart overrides. Flags apply to this

@@ -70,6 +70,9 @@ type Server struct {
 	store  ChatStore
 	core   core.Core
 	memory ChatMemory
+
+	// SDLC orchestration (M1)
+	sdlc SDLCService
 }
 
 // ChatStore is the subset of store.Store that chat handlers need.
@@ -682,6 +685,21 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/chat/cli-profiles", s.handleChatCLIProfiles)
 	mux.HandleFunc("POST /api/chat/switch-cli", s.handleChatSwitchCLI)
 	mux.HandleFunc("GET /api/chat/directories", s.listDirectory)
+
+	// SDLC control plane API.
+	mux.HandleFunc("GET /api/sdlc/work-items", s.handleSDLCWorkItems)
+	mux.HandleFunc("POST /api/sdlc/work-items", s.handleSDLCWorkItems)
+	mux.HandleFunc("GET /api/sdlc/work-items/{id}", s.handleSDLCWorkItem)
+	mux.HandleFunc("POST /api/sdlc/work-items/{id}/{action}", s.handleSDLCWorkItemAction)
+	mux.HandleFunc("POST /api/sdlc/gates/{id}/decide", s.handleSDLCGateDecide)
+	mux.HandleFunc("GET /api/sdlc/events", s.handleSDLCEvents)
+	mux.HandleFunc("GET /api/sdlc/dispatches/{id}/events", s.handleSDLCDispatchEvents)
+	mux.HandleFunc("GET /api/sdlc/templates", s.handleSDLCTemplates)
+	mux.HandleFunc("GET /api/sdlc/bots", s.handleSDLCBots)
+	mux.HandleFunc("GET /api/sdlc/drivers", s.handleSDLCDrivers)
+	mux.HandleFunc("POST /api/sdlc/intent", s.handleSDLCIntent)
+	mux.HandleFunc("GET /api/sdlc/prompts", s.handleSDLCPromptList)
+	mux.HandleFunc("GET /api/sdlc/prompts/{id}", s.handleSDLCPromptVersions)
 
 	// Bare root serves the dashboard; other unmatched paths 404 instead of
 	// silently returning HTML 200 to an API client with a wrong endpoint.

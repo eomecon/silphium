@@ -56,11 +56,11 @@ func newFakeRelease(t *testing.T, asset []byte, checks string) *fakeRelease {
 	})
 	mux.HandleFunc("/releases/download/v"+testVersion+"/checksums.txt", func(w http.ResponseWriter, _ *http.Request) {
 		r.served["checksums"]++
-		fmt.Fprint(w, r.checks)
+		_, _ = fmt.Fprint(w, r.checks)
 	})
 	mux.HandleFunc("/releases/download/v"+testVersion+"/"+releaseAsset(), func(w http.ResponseWriter, _ *http.Request) {
 		r.served["asset"]++
-		w.Write(r.asset)
+		_, _ = w.Write(r.asset)
 	})
 	r.server = httptest.NewServer(mux)
 	t.Cleanup(r.server.Close)
@@ -81,9 +81,9 @@ func releaseTarball(t *testing.T, content string) []byte {
 	}); err != nil {
 		t.Fatalf("write tar header: %v", err)
 	}
-	tw.Write(body)
-	tw.Close()
-	gz.Close()
+	_, _ = tw.Write(body)
+	_ = tw.Close()
+	_ = gz.Close()
 	return buf.Bytes()
 }
 

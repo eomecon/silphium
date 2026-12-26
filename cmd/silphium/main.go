@@ -41,7 +41,7 @@ func main() {
 		if errors.Is(err, cli.ErrInterrupted) {
 			os.Exit(130)
 		}
-		fmt.Fprintf(os.Stderr, "错误: %v\n", err)
+		_, _ = fmt.Fprintf(os.Stderr, "错误: %v\n", err)
 		os.Exit(1)
 	}
 }
@@ -84,7 +84,7 @@ func run(args []string) error {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `silphium 用法:
+	_, _ = fmt.Fprint(os.Stderr, `silphium 用法:
 
   silphium doctor   检查数据库连通性与 schema 是否已应用
   silphium chat     交互式对话：真终端进 TUI，管道或重定向走行模式
@@ -294,7 +294,7 @@ func runPrune(args []string) error {
 		return errors.New("--older-than 不能是负数（0 表示关闭回收）")
 	}
 	if *olderThan == 0 {
-		fmt.Fprintln(os.Stdout, "回收已关闭（--older-than 0）。")
+		_, _ = fmt.Fprintln(os.Stdout, "回收已关闭（--older-than 0）。")
 		return nil
 	}
 
@@ -368,17 +368,17 @@ func autoPrune(ctx context.Context, s pruneStore, after time.Duration, summarize
 	}
 	preview, err := s.PruneSessions(ctx, after, false, false, nil)
 	if err != nil {
-		fmt.Fprintf(out, "自动回收失败：%v（对话照常开始）\n", err)
+		_, _ = fmt.Fprintf(out, "自动回收失败：%v（对话照常开始）\n", err)
 		return
 	}
 	if len(preview) == 0 {
 		return
 	}
-	fmt.Fprintf(out, "正在释放 %d 个 %s未使用的会话…\n", len(preview), humanWindow(after))
+	_, _ = fmt.Fprintf(out, "正在释放 %d 个 %s未使用的会话…\n", len(preview), humanWindow(after))
 
 	results, err := s.PruneSessions(ctx, after, true, true, summarizer)
 	if err != nil {
-		fmt.Fprintf(out, "自动回收失败：%v（对话照常开始）\n", err)
+		_, _ = fmt.Fprintf(out, "自动回收失败：%v（对话照常开始）\n", err)
 		return
 	}
 
@@ -398,10 +398,10 @@ func autoPrune(ctx context.Context, s pruneStore, after time.Duration, summarize
 		}
 		candidates += result.Candidates
 	}
-	fmt.Fprintf(out, "已释放 %d 个会话（导出在 %s/，摘要 %d 条，候选 %d 条）\n",
+	_, _ = fmt.Fprintf(out, "已释放 %d 个会话（导出在 %s/，摘要 %d 条，候选 %d 条）\n",
 		released, "var/archive", summaries, candidates)
 	if skipped > 0 {
-		fmt.Fprintf(out, "有 %d 个会话没释放：%s\n", skipped, firstErr)
+		_, _ = fmt.Fprintf(out, "有 %d 个会话没释放：%s\n", skipped, firstErr)
 	}
 }
 
@@ -559,7 +559,7 @@ func runChat(args []string) error {
 	if !*plain {
 		// Say why the plain interface was chosen: a piped stdin otherwise
 		// reads as the TUI having failed to start.
-		fmt.Fprintf(os.Stdout, "检测到 %s 不是终端，使用行模式（--plain 可强制行模式）。\n", nonTerminalSides(stdinTTY, stdoutTTY))
+		_, _ = fmt.Fprintf(os.Stdout, "检测到 %s 不是终端，使用行模式（--plain 可强制行模式）。\n", nonTerminalSides(stdinTTY, stdoutTTY))
 	}
 	return app.Chat(ctx, opts)
 }
@@ -612,12 +612,12 @@ func runTUI(ctx context.Context, s *store.Store, memories *memory.Memory, opts c
 	// The banner goes straight to stdout: the program has not drawn yet, so
 	// this is exactly where the first line of scrollback belongs.
 	if resumed {
-		fmt.Fprintf(os.Stdout, "续会话 %s「%s」，已存 %d 轮\n",
+		_, _ = fmt.Fprintf(os.Stdout, "续会话 %s「%s」，已存 %d 轮\n",
 			session.ID, cli.DisplayTitle(session.Title), turnCount(ctx, s, session.ID))
 	} else {
-		fmt.Fprintf(os.Stdout, "新会话 %s\n", session.ID)
+		_, _ = fmt.Fprintf(os.Stdout, "新会话 %s\n", session.ID)
 	}
-	fmt.Fprintf(os.Stdout, "模型 %s @ %s · Enter 发送 · Ctrl+J 换行 · Ctrl+C 中断/退出 · /exit 退出\n\n", cfg.Model, cfg.BaseURL)
+	_, _ = fmt.Fprintf(os.Stdout, "模型 %s @ %s · Enter 发送 · Ctrl+J 换行 · Ctrl+C 中断/退出 · /exit 退出\n\n", cfg.Model, cfg.BaseURL)
 
 	// No AltScreen: this is what keeps finished turns in the terminal's own
 	// scrollback instead of a screen the program has to paint and scroll.
@@ -709,7 +709,7 @@ func wireModel(app *cli.App, s *store.Store, memories *memory.Memory, approve fu
 	}
 	if os.Getenv("SILPHIUM_COMPACT_DEBUG") != "" {
 		compactor.Logf = func(format string, args ...any) {
-			fmt.Fprintf(os.Stderr, format+"\n", args...)
+			_, _ = fmt.Fprintf(os.Stderr, format+"\n", args...)
 		}
 	}
 	app.Compactor = compactor
@@ -833,7 +833,7 @@ func newFlagSet(name string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	fs.Usage = func() {
-		fmt.Fprintf(os.Stderr, "用法: silphium %s [参数]\n\n参数:\n", name)
+		_, _ = fmt.Fprintf(os.Stderr, "用法: silphium %s [参数]\n\n参数:\n", name)
 		fs.PrintDefaults()
 	}
 	return fs

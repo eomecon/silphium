@@ -14,6 +14,9 @@ import (
 var requiredTables = []string{
 	"session", "turn", "attach", "run_event", "memory", "doc",
 	"derived_from", "cites", "about", "task_run", "gateway_usage", "gateway_route_event",
+	"project", "bot", "agent_driver_profile", "workflow_template", "work_item",
+	"stage_run", "task", "gate", "artifact", "dispatch", "dispatch_event",
+	"inbox_message", "prompt_template", "prompt_version",
 }
 
 // requiredAnalyzers are the analyzers fulltext indexes depend on.
@@ -34,6 +37,21 @@ var requiredIndexes = map[string][]string{
 	"gateway_usage": {"gateway_usage_created_at"},
 	// 0015: route switch/decision history filters and prunes by created_at.
 	"gateway_route_event": {"gateway_route_event_created_at"},
+	// 0018: SDLC control plane.
+	"project":              {"project_key"},
+	"bot":                  {"bot_key"},
+	"agent_driver_profile": {"agent_driver_profile_key"},
+	"workflow_template":    {"workflow_template_key"},
+	"work_item":            {"work_item_created_at", "work_item_status"},
+	"stage_run":            {"stage_run_work_item", "stage_run_attempt"},
+	"task":                 {"task_work_item", "task_stage_run"},
+	"gate":                 {"gate_work_item", "gate_status"},
+	"artifact":             {"artifact_work_item", "artifact_stage_run"},
+	"dispatch":             {"dispatch_work_item", "dispatch_stage_run", "dispatch_status"},
+	"dispatch_event":       {"dispatch_event_dispatch_seq", "dispatch_event_work_item"},
+	"inbox_message":        {"inbox_message_work_item"},
+	"prompt_template":      {"prompt_template_key"},
+	"prompt_version":       {"prompt_version_version", "prompt_version_hash"},
 }
 
 // requiredFields maps a table to fields doctor expects on it. Fields added by a
@@ -69,6 +87,22 @@ var requiredFields = map[string][]string{
 		"billing", "billing_class", "billing_fallback", "switched", "switch_kind",
 		"previous_provider", "previous_model", "previous_billing_class", "score",
 		"latency_ms", "status", "upstream_error", "breakdown_json", "rejected_json"},
+	// 0018 SDLC control plane. Each row is written with all of these fields;
+	// SCHEMAFULL rejects an insert that names an undefined field.
+	"project":              {"key", "name", "path", "created_at", "updated_at"},
+	"bot":                  {"key", "name", "role", "description", "system_prompt", "driver_profile_key", "allowed_tools", "enabled"},
+	"agent_driver_profile": {"key", "name", "driver", "model", "permission_mode", "timeout_seconds"},
+	"workflow_template":    {"key", "name", "description", "type", "version", "workflow"},
+	"work_item":            {"project", "title", "description", "type", "workflow_key", "workspace", "status", "current_stage", "intent", "intent_confidence", "summary", "error", "completed_at"},
+	"stage_run":            {"work_item", "stage", "attempt", "role", "status", "outcome", "summary", "output", "error", "started_at", "completed_at"},
+	"task":                 {"work_item", "stage_run", "title", "role", "status", "summary"},
+	"gate":                 {"work_item", "stage_run", "stage", "kind", "status", "title", "description", "decision_note", "decided_by", "decided_at"},
+	"artifact":             {"work_item", "stage_run", "kind", "name", "content", "data"},
+	"dispatch":             {"work_item", "stage_run", "task", "bot", "bot_key", "bot_role", "driver_key", "workflow_key", "stage", "status", "session_id", "model", "permission_mode", "cwd", "prompt_version", "prompt_hash", "prompt_text", "error", "usage", "started_at", "completed_at"},
+	"dispatch_event":       {"dispatch", "work_item", "seq", "type", "payload"},
+	"inbox_message":        {"work_item", "sender", "recipient", "kind", "content", "data"},
+	"prompt_template":      {"key", "name", "description"},
+	"prompt_version":       {"template", "template_key", "version", "hash", "text", "layers"},
 }
 
 // SchemaStatus reports what the database is missing.

@@ -546,7 +546,7 @@ func (r updateRunner) line(format string, args ...any) {
 	if r.JSON && r.Err != nil {
 		w = r.Err
 	}
-	fmt.Fprintf(w, format+"\n", args...)
+	_, _ = fmt.Fprintf(w, format+"\n", args...)
 }
 
 // dbEnv spells the resolved connection settings as the environment variables the
@@ -666,5 +666,5 @@ func warnInsecureBaseURL(w io.Writer, base string) {
 	if host == "localhost" || host == "127.0.0.1" || host == "::1" || strings.HasSuffix(host, ".localhost") {
 		return
 	}
-	fmt.Fprintf(w, "silphium update: warning: 发布源 %s 使用明文 http；checksums.txt 与安装包同源，可被一起替换\n", base)
+	_, _ = fmt.Fprintf(w, "silphium update: warning: 发布源 %s 使用明文 http；checksums.txt 与安装包同源，可被一起替换\n", base)
 }

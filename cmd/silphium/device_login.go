@@ -58,7 +58,7 @@ func probeGatewayAuth(ctx context.Context, gatewayBase string) (gatewayAuthStatu
 	if err != nil {
 		return status, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
 	if resp.StatusCode == http.StatusNotFound {
 		return status, errAuthStatusUnsupported
@@ -86,7 +86,7 @@ func postDeviceJSON(ctx context.Context, client *http.Client, url string, payloa
 	if err != nil {
 		return 0, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if err != nil {
 		return resp.StatusCode, err
@@ -148,10 +148,10 @@ func deviceLogin(ctx context.Context, gatewayBase, deviceName string, out io.Wri
 	if verifyURL == "" {
 		verifyURL = base + "/auth/device"
 	}
-	fmt.Fprintln(out, "需要浏览器批准登录（device_code）：")
-	fmt.Fprintf(out, "  1. 打开: %s\n", verifyURL)
-	fmt.Fprintf(out, "  2. 确认验证码: %s\n", start.UserCode)
-	fmt.Fprintln(out, "等待浏览器批准...")
+	_, _ = fmt.Fprintln(out, "需要浏览器批准登录（device_code）：")
+	_, _ = fmt.Fprintf(out, "  1. 打开: %s\n", verifyURL)
+	_, _ = fmt.Fprintf(out, "  2. 确认验证码: %s\n", start.UserCode)
+	_, _ = fmt.Fprintln(out, "等待浏览器批准...")
 
 	expiresIn := start.ExpiresIn
 	if expiresIn <= 0 {
@@ -179,7 +179,7 @@ func deviceLogin(ctx context.Context, gatewayBase, deviceName string, out io.Wri
 			return "", fmt.Errorf("轮询登录结果失败: %w", err)
 		}
 		if status == http.StatusOK && poll.AccessToken != "" {
-			fmt.Fprintln(out, "✓ 登录成功，已获取访问 token")
+			_, _ = fmt.Fprintln(out, "✓ 登录成功，已获取访问 token")
 			return poll.AccessToken, nil
 		}
 		if status == http.StatusOK {
@@ -229,7 +229,7 @@ func probeGatewayToken(ctx context.Context, gatewayBase, token string) (bool, er
 	if err != nil {
 		return false, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8<<10))
 	switch {
 	case resp.StatusCode >= 200 && resp.StatusCode < 300:
@@ -249,7 +249,7 @@ func probeGatewayToken(ctx context.Context, gatewayBase, token string) (bool, er
 func resolveRemoteGatewayToken(ctx context.Context, cfg *service.Config, gatewayURL, deviceName string, out io.Writer) (bool, error) {
 	status, err := probeGatewayAuth(ctx, gatewayURL)
 	if errors.Is(err, errAuthStatusUnsupported) {
-		fmt.Fprintln(out, "- gateway: 远程网关不支持 device_code 探测；如需要鉴权请用 --gateway-token 指定")
+		_, _ = fmt.Fprintln(out, "- gateway: 远程网关不支持 device_code 探测；如需要鉴权请用 --gateway-token 指定")
 		return false, nil
 	}
 	if err != nil {

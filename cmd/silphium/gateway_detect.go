@@ -40,7 +40,7 @@ func llmFromEnv() (llm.Config, error) {
 	if err != nil {
 		return cfg, nil // gateway not running: use configured base URL directly
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return cfg, nil
 	}
@@ -51,6 +51,6 @@ func llmFromEnv() (llm.Config, error) {
 		// strips it before forwarding upstream.
 		cfg.APIKey = gwCfg.Gateway.Token
 	}
-	fmt.Fprintf(os.Stderr, "检测到 Silphium Gateway，已连接 %s\n", cfg.BaseURL)
+	_, _ = fmt.Fprintf(os.Stderr, "检测到 Silphium Gateway，已连接 %s\n", cfg.BaseURL)
 	return cfg, nil
 }

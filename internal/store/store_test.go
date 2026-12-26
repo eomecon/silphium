@@ -94,6 +94,15 @@ func TestSchemaDefinesWhatPlanRequires(t *testing.T) {
 		// same turn. Missing here would mean the record was never wired.
 		"DEFINE FIELD IF NOT EXISTS memories ON turn TYPE array<record<memory>>",
 		"DEFINE FIELD IF NOT EXISTS memories ON task_run TYPE array<record<memory>>",
+		// 0018: SDLC control plane tables and their key fields/indexes.
+		"DEFINE TABLE IF NOT EXISTS work_item SCHEMAFULL",
+		"DEFINE TABLE IF NOT EXISTS stage_run SCHEMAFULL",
+		"DEFINE TABLE IF NOT EXISTS dispatch SCHEMAFULL",
+		"DEFINE TABLE IF NOT EXISTS dispatch_event SCHEMAFULL",
+		"DEFINE TABLE IF NOT EXISTS prompt_version SCHEMAFULL",
+		"DEFINE FIELD IF NOT EXISTS prompt_text ON dispatch TYPE string",
+		"DEFINE INDEX IF NOT EXISTS dispatch_event_dispatch_seq ON dispatch_event FIELDS dispatch, seq UNIQUE",
+		"DEFINE INDEX IF NOT EXISTS prompt_version_hash ON prompt_version FIELDS template, hash UNIQUE",
 	}
 	for _, want := range required {
 		if !strings.Contains(all, want) {
