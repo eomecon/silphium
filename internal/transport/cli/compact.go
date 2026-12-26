@@ -66,13 +66,13 @@ func (a *App) reportCompact(res compact.Result) {
 	case res.Skipped:
 		return
 	case res.Truncated:
-		fmt.Fprintf(a.Out, "\033[2m%s\033[0m\n", res.Note)
+		_, _ = fmt.Fprintf(a.Out, "\033[2m%s\033[0m\n", res.Note)
 	case res.Turns > 0:
-		fmt.Fprintf(a.Out, "\033[2m上下文压缩：seq %d–%d（本次 %d 轮）→ 摘要 %d 字符，发送估算 %d → %d tokens（预算 %d），切点 seq %d%s\033[0m\n",
+		_, _ = fmt.Fprintf(a.Out, "\033[2m上下文压缩：seq %d–%d（本次 %d 轮）→ 摘要 %d 字符，发送估算 %d → %d tokens（预算 %d），切点 seq %d%s\033[0m\n",
 			res.FromSeq, res.ToSeq, res.Turns, len([]rune(res.Summary.Content)),
 			res.Before, res.After, a.Compactor.TokenBudget(), res.CutSeq, noteSuffix(res))
 	case res.Trimmed > 0:
-		fmt.Fprintf(a.Out, "\033[2m上下文压缩：剪掉 %d 段工具输出，发送估算 %d → %d tokens（预算 %d）\033[0m\n",
+		_, _ = fmt.Fprintf(a.Out, "\033[2m上下文压缩：剪掉 %d 段工具输出，发送估算 %d → %d tokens（预算 %d）\033[0m\n",
 			res.Trimmed, res.Before, res.After, a.Compactor.TokenBudget())
 	}
 }
@@ -82,14 +82,14 @@ func (a *App) reportCompact(res compact.Result) {
 // and before -> after estimate.
 func (a *App) reportCompactEvent(res compact.Result) {
 	if res.Conflict {
-		fmt.Fprintf(a.Out, "\033[2m另一终端已完成压缩（版本 v%d→v%d），本轮跳过\033[0m\n", res.ConflictFrom, res.ConflictTo)
+		_, _ = fmt.Fprintf(a.Out, "\033[2m另一终端已完成压缩（版本 v%d→v%d），本轮跳过\033[0m\n", res.ConflictFrom, res.ConflictTo)
 		return
 	}
 	if res.Skipped {
 		return
 	}
 	if res.Truncated {
-		fmt.Fprintf(a.Out, "\033[2m%s\033[0m\n", res.Note)
+		_, _ = fmt.Fprintf(a.Out, "\033[2m%s\033[0m\n", res.Note)
 		return
 	}
 	budget := a.Compactor.TokenBudget()
@@ -98,18 +98,18 @@ func (a *App) reportCompactEvent(res compact.Result) {
 		watermark = a.Compactor.WatermarkPercentResolved()
 	}
 	if res.Kind == "stub" || (res.Locked && res.Stubbed > 0 && res.Turns == 0) {
-		fmt.Fprintf(a.Out, "\033[2m上下文压缩：v%d 锁定（工具占位），%d 段工具输出 → stub，发送估算 %d → %d tokens（预算 %d，水位 %d%%）%s\033[0m\n",
+		_, _ = fmt.Fprintf(a.Out, "\033[2m上下文压缩：v%d 锁定（工具占位），%d 段工具输出 → stub，发送估算 %d → %d tokens（预算 %d，水位 %d%%）%s\033[0m\n",
 			res.LockedRowVersion, res.Stubbed, res.Before, res.After, budget, watermark, noteSuffix(res))
 		return
 	}
 	if res.Locked && (res.Turns > 0 || res.After != res.Before) {
-		fmt.Fprintf(a.Out, "\033[2m上下文压缩：v%d 锁定，seq %d–%d（本次 %d 轮）→ 摘要 %d 字符，发送估算 %d → %d tokens（预算 %d，水位 %d%%），切点 seq %d%s\033[0m\n",
+		_, _ = fmt.Fprintf(a.Out, "\033[2m上下文压缩：v%d 锁定，seq %d–%d（本次 %d 轮）→ 摘要 %d 字符，发送估算 %d → %d tokens（预算 %d，水位 %d%%），切点 seq %d%s\033[0m\n",
 			res.LockedRowVersion, res.FromSeq, res.ToSeq, res.Turns, len([]rune(res.Summary.Content)),
 			res.Before, res.After, budget, watermark, res.CutSeq, noteSuffix(res))
 		return
 	}
 	if res.Note != "" {
-		fmt.Fprintf(a.Out, "\033[2m上下文压缩：%s\033[0m\n", res.Note)
+		_, _ = fmt.Fprintf(a.Out, "\033[2m上下文压缩：%s\033[0m\n", res.Note)
 	}
 }
 
@@ -137,20 +137,20 @@ func noteSuffix(res compact.Result) string {
 func (a *App) forceCompact(ctx context.Context, line string) {
 	fresh, _, focus := parseCompactArgs(line)
 	if a.Compactor == nil {
-		fmt.Fprintln(a.Out, "压缩未启用（echo 模式或没有配置模型）。")
+		_, _ = fmt.Fprintln(a.Out, "压缩未启用（echo 模式或没有配置模型）。")
 		return
 	}
 	if a.sessionID == "" {
-		fmt.Fprintln(a.Out, "没有进行中的会话，先 chat 再 /compact。")
+		_, _ = fmt.Fprintln(a.Out, "没有进行中的会话，先 chat 再 /compact。")
 		return
 	}
 	if fresh && a.Compactor.IsLegacy() {
-		fmt.Fprintln(a.Out, "legacy 模式不支持 --fresh，已按普通 /compact 处理。")
+		_, _ = fmt.Fprintln(a.Out, "legacy 模式不支持 --fresh，已按普通 /compact 处理。")
 		fresh = false
 	}
 	turns, err := a.Store.ReplayTurns(ctx, a.sessionID)
 	if err != nil {
-		fmt.Fprintf(a.Out, "读取会话失败: %v\n", err)
+		_, _ = fmt.Fprintf(a.Out, "读取会话失败: %v\n", err)
 		return
 	}
 
@@ -161,50 +161,50 @@ func (a *App) forceCompact(ctx context.Context, line string) {
 		res, err = a.Compactor.Prepare(ctx, a.sessionID, compactTurns(turns), true, focus)
 	}
 	if err != nil {
-		fmt.Fprintf(a.Out, "压缩失败: %v\n", err)
+		_, _ = fmt.Fprintf(a.Out, "压缩失败: %v\n", err)
 		return
 	}
 	a.lastVersion = res.Version
 
-	fmt.Fprintf(a.Out, "压缩前发送估算: %d tokens（预算 %d，共 %d 轮可回放）\n",
+	_, _ = fmt.Fprintf(a.Out, "压缩前发送估算: %d tokens（预算 %d，共 %d 轮可回放）\n",
 		res.Before, a.Compactor.TokenBudget(), len(turns))
 	if res.Conflict {
-		fmt.Fprintf(a.Out, "另一终端已完成压缩（版本 v%d→v%d），本轮跳过\n", res.ConflictFrom, res.ConflictTo)
+		_, _ = fmt.Fprintf(a.Out, "另一终端已完成压缩（版本 v%d→v%d），本轮跳过\n", res.ConflictFrom, res.ConflictTo)
 		return
 	}
 	if res.Truncated {
-		fmt.Fprintf(a.Out, "%s\n", res.Note)
+		_, _ = fmt.Fprintf(a.Out, "%s\n", res.Note)
 		return
 	}
 	if res.Turns == 0 {
-		fmt.Fprintf(a.Out, "没有可压缩的中间段：%s\n", res.Note)
+		_, _ = fmt.Fprintf(a.Out, "没有可压缩的中间段：%s\n", res.Note)
 		return
 	}
 	if !a.Compactor.IsLegacy() {
 		if res.Kind == "stub" {
-			fmt.Fprintf(a.Out, "已锁定 v%d（工具占位，本次 %d 轮）：%d 段工具输出 → stub，保留 seq %d 之后原文，水位 %d%%\n",
+			_, _ = fmt.Fprintf(a.Out, "已锁定 v%d（工具占位，本次 %d 轮）：%d 段工具输出 → stub，保留 seq %d 之后原文，水位 %d%%\n",
 				res.LockedRowVersion, res.Turns, res.Stubbed, res.CutSeq, res.Watermark)
 		} else {
-			fmt.Fprintf(a.Out, "已锁定 v%d：seq %d–%d（本次 %d 轮）→ 摘要 %d 字符，模型 %s，保留 seq %d 之后原文，水位 %d%%\n",
+			_, _ = fmt.Fprintf(a.Out, "已锁定 v%d：seq %d–%d（本次 %d 轮）→ 摘要 %d 字符，模型 %s，保留 seq %d 之后原文，水位 %d%%\n",
 				res.LockedRowVersion, res.FromSeq, res.ToSeq, res.Turns, len([]rune(res.Summary.Content)), summaryModel(res), res.CutSeq, res.Watermark)
 		}
-		fmt.Fprintf(a.Out, "压缩后发送估算: %d tokens%s\n", res.After, truncationMark(res))
+		_, _ = fmt.Fprintf(a.Out, "压缩后发送估算: %d tokens%s\n", res.After, truncationMark(res))
 		if res.Summary.Focus != "" {
-			fmt.Fprintf(a.Out, "焦点: %s\n", res.Summary.Focus)
+			_, _ = fmt.Fprintf(a.Out, "焦点: %s\n", res.Summary.Focus)
 		}
 		if res.Fallback {
-			fmt.Fprintln(a.Out, "这次是兜底摘要：摘要模型失败，原文仍可用 /history 查看。")
+			_, _ = fmt.Fprintln(a.Out, "这次是兜底摘要：摘要模型失败，原文仍可用 /history 查看。")
 		}
 		return
 	}
-	fmt.Fprintf(a.Out, "已压缩 seq %d–%d（本次 %d 轮）→ 摘要 %d 字符，模型 %s，保留 seq %d 之后原文\n",
+	_, _ = fmt.Fprintf(a.Out, "已压缩 seq %d–%d（本次 %d 轮）→ 摘要 %d 字符，模型 %s，保留 seq %d 之后原文\n",
 		res.FromSeq, res.ToSeq, res.Turns, len([]rune(res.Summary.Content)), summaryModel(res), res.CutSeq)
-	fmt.Fprintf(a.Out, "压缩后发送估算: %d tokens%s\n", res.After, truncationMark(res))
+	_, _ = fmt.Fprintf(a.Out, "压缩后发送估算: %d tokens%s\n", res.After, truncationMark(res))
 	if res.Summary.Focus != "" {
-		fmt.Fprintf(a.Out, "焦点: %s\n", res.Summary.Focus)
+		_, _ = fmt.Fprintf(a.Out, "焦点: %s\n", res.Summary.Focus)
 	}
 	if res.Fallback {
-		fmt.Fprintln(a.Out, "这次是兜底摘要：摘要模型失败，原文仍可用 /history 查看。")
+		_, _ = fmt.Fprintln(a.Out, "这次是兜底摘要：摘要模型失败，原文仍可用 /history 查看。")
 	}
 }
 
@@ -248,7 +248,7 @@ func (a *App) printSummaryBanner(ctx context.Context) {
 	if summary.Focus != "" {
 		focus = summary.Focus
 	}
-	fmt.Fprintf(a.Out, "已有摘要: seq %d–%d（%d 轮，焦点: %s，模型 %s）\n",
+	_, _ = fmt.Fprintf(a.Out, "已有摘要: seq %d–%d（%d 轮，焦点: %s，模型 %s）\n",
 		summary.FromSeq, summary.ToSeq, summary.Turns, focus, summary.Model)
 }
 
@@ -275,7 +275,7 @@ func (a *App) printLockedBanner(ctx context.Context) {
 		}
 	}
 	line += fmt.Sprintf(" · 模型 %s · 焦点: %s", summaryModelFromRow(summary), focus)
-	fmt.Fprintln(a.Out, line)
+	_, _ = fmt.Fprintln(a.Out, line)
 }
 
 func summaryModelFromRow(s compact.Summary) string {

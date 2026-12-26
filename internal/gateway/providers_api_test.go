@@ -53,7 +53,7 @@ func doProviderAPITestRequest(t *testing.T, method, url, body, contentType, orig
 
 func readProviderAPIResponse(t *testing.T, resp *http.Response) []byte {
 	t.Helper()
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatalf("read response: %v", err)

@@ -210,7 +210,7 @@ func printSummary(results []result, elapsed time.Duration, calls, chars int) err
 
 	commit := gitCommit()
 	date := time.Now().Format("2006-01-02")
-	fmt.Fprintf(os.Stdout, "基线（%s，%s）：正例 %d/%d（用上了 %d，召回没用 %d，没召回 %d），反例 %d/%d，平均注入 %.0f 字符/轮，平均候选 %.1f 条/轮。\n",
+	_, _ = fmt.Fprintf(os.Stdout, "基线（%s，%s）：正例 %d/%d（用上了 %d，召回没用 %d，没召回 %d），反例 %d/%d，平均注入 %.0f 字符/轮，平均候选 %.1f 条/轮。\n",
 		date, commit, posPass, posTotal, posPass, recalledUnused, notRecalled, negPass, negTotal, avgInj, avgCand)
 	if gitDirty() {
 		fmt.Fprintln(os.Stderr, "注意：工作区有未提交改动，基线 commit 是近似值。")

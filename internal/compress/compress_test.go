@@ -181,8 +181,8 @@ func TestCompressContent(t *testing.T) {
 	// Test small content (should not compress)
 	smallContent := "small"
 	result = compressor.CompressContent(smallContent)
-	if result == smallContent {
-		// Small content might not be compressed, which is fine
+	if result != smallContent {
+		t.Errorf("Small content should not be compressed, got %q", result)
 	}
 }
 
@@ -253,7 +253,7 @@ func TestCompressCode_EdgeCases(t *testing.T) {
 	// 正好 50 行
 	var exactly50Lines strings.Builder
 	for i := 0; i < 50; i++ {
-		exactly50Lines.WriteString(fmt.Sprintf("line %d\n", i))
+		_, _ = fmt.Fprintf(&exactly50Lines, "line %d\n", i)
 	}
 	result = CompressCode(exactly50Lines.String(), nil)
 	if result == exactly50Lines.String() {
@@ -278,7 +278,7 @@ func TestCompressLog_EdgeCases(t *testing.T) {
 	// 正好 50 行
 	var exactly50Lines strings.Builder
 	for i := 0; i < 50; i++ {
-		exactly50Lines.WriteString(fmt.Sprintf("2024-01-15 10:30:%02d INFO Line %d\n", i%60, i))
+		_, _ = fmt.Fprintf(&exactly50Lines, "2024-01-15 10:30:%02d INFO Line %d\n", i%60, i)
 	}
 	result = CompressLog(exactly50Lines.String(), nil)
 	if result == exactly50Lines.String() {
@@ -303,7 +303,7 @@ func TestCompressProse_EdgeCases(t *testing.T) {
 	// 正好 20 个句子
 	var exactly20Sentences strings.Builder
 	for i := 0; i < 20; i++ {
-		exactly20Sentences.WriteString(fmt.Sprintf("Sentence %d. ", i))
+		_, _ = fmt.Fprintf(&exactly20Sentences, "Sentence %d. ", i)
 	}
 	result = CompressProse(exactly20Sentences.String(), nil)
 	if result == exactly20Sentences.String() {
@@ -327,8 +327,8 @@ func TestCompressContent_Fallback(t *testing.T) {
 	// 测试小内容不压缩
 	smallContent := "small"
 	result = compressor.CompressContent(smallContent)
-	if result == smallContent {
-		// 小内容不应该被压缩
+	if result != smallContent {
+		t.Errorf("小内容不应该被压缩，得到 %q", result)
 	}
 }
 

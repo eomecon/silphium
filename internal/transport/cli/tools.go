@@ -25,7 +25,7 @@ func (a *App) DispatchPrompt() func(context.Context, tools.Approval) (tools.Deci
 }
 
 func (a *App) approveDispatch(ctx context.Context, ap tools.Approval) (tools.Decision, error) {
-	fmt.Fprintf(a.Out, "派发任务：\n  指令：%s\n  目录：%s\n  步数上限：%d\n执行这次任务？[y/N/理由] > ",
+	_, _ = fmt.Fprintf(a.Out, "派发任务：\n  指令：%s\n  目录：%s\n  步数上限：%d\n执行这次任务？[y/N/理由] > ",
 		ap.Instruction, ap.Workdir, ap.MaxSteps)
 	select {
 	case <-ctx.Done():
@@ -58,22 +58,22 @@ func ToolEventPrinter(out io.Writer) func(tools.Event) {
 			for _, line := range lines {
 				if strings.HasPrefix(line, "$ ") {
 					// Command line: highlight it.
-					fmt.Fprintf(out, "\n\033[1;36m%s\033[0m\n", line)
+					_, _ = fmt.Fprintf(out, "\n\033[1;36m%s\033[0m\n", line)
 				} else if strings.TrimSpace(line) != "" {
 					// Assistant text: dim it.
-					fmt.Fprintf(out, "\033[2m%s\033[0m\n", line)
+					_, _ = fmt.Fprintf(out, "\033[2m%s\033[0m\n", line)
 				}
 			}
 		case "tool":
 			// Command output.
 			output := tools.TruncateLines(e.Detail, 20)
-			fmt.Fprintln(out, output)
+			_, _ = fmt.Fprintln(out, output)
 		case "exit":
 			// Exit status.
-			fmt.Fprintf(out, "\033[2m[退出: %s]\033[0m\n", e.Detail)
+			_, _ = fmt.Fprintf(out, "\033[2m[退出: %s]\033[0m\n", e.Detail)
 		case "done":
 			// Final summary.
-			fmt.Fprintf(out, "\033[2m[完成: %s]\033[0m\n", e.Detail)
+			_, _ = fmt.Fprintf(out, "\033[2m[完成: %s]\033[0m\n", e.Detail)
 		}
 	}
 }

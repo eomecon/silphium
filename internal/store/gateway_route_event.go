@@ -131,32 +131,7 @@ func (s *Store) GatewayRouteEventsSince(ctx context.Context, since time.Time) ([
 	}
 	out := make([]GatewayRouteEvent, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, GatewayRouteEvent{
-			CreatedAt:            row.CreatedAt,
-			EventID:              row.EventID,
-			Endpoint:             row.Endpoint,
-			RequestedModel:       row.RequestedModel,
-			Intent:               row.Intent,
-			IntentReason:         row.IntentReason,
-			EstimatedTokens:      row.EstimatedTokens,
-			HasTools:             row.HasTools,
-			Provider:             row.Provider,
-			Model:                row.Model,
-			Billing:              row.Billing,
-			BillingClass:         row.BillingClass,
-			BillingFallback:      row.BillingFallback,
-			Switched:             row.Switched,
-			SwitchKind:           row.SwitchKind,
-			PreviousProvider:     row.PreviousProvider,
-			PreviousModel:        row.PreviousModel,
-			PreviousBillingClass: row.PreviousBillingClass,
-			Score:                row.Score,
-			LatencyMs:            row.LatencyMs,
-			Status:               row.Status,
-			UpstreamError:        row.UpstreamError,
-			BreakdownJSON:        row.BreakdownJSON,
-			RejectedJSON:         row.RejectedJSON,
-		})
+		out = append(out, GatewayRouteEvent(row))
 	}
 	return out, nil
 }

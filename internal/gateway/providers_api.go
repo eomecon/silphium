@@ -531,7 +531,7 @@ func (s *Server) fetchProviderModels(ctx context.Context, baseURL, apiType, apiK
 	if err != nil {
 		return nil, fmt.Errorf("request upstream: %v", redactProviderSecret(err.Error(), apiKey))
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxProviderModelsBytes+1))
 	if err != nil {

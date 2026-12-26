@@ -75,17 +75,7 @@ func (s *Store) GatewayUsageSince(ctx context.Context, since time.Time) ([]Gatew
 	}
 	out := make([]GatewayUsage, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, GatewayUsage{
-			CreatedAt:        row.CreatedAt,
-			Endpoint:         row.Endpoint,
-			Vendor:           row.Vendor,
-			Model:            row.Model,
-			PromptTokens:     row.PromptTokens,
-			CompletionTokens: row.CompletionTokens,
-			TotalTokens:      row.TotalTokens,
-			CachedTokens:     row.CachedTokens,
-			CacheWriteTokens: row.CacheWriteTokens,
-		})
+		out = append(out, GatewayUsage(row))
 	}
 	return out, nil
 }

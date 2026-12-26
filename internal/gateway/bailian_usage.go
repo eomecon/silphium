@@ -325,7 +325,7 @@ func (f *bailianUsageFetcher) generateAccessToken(ctx context.Context, creds bai
 	if err != nil {
 		return "", fmt.Errorf("获取百炼控制台令牌失败：%w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBailianResponseBytes))
 	if err != nil {
 		return "", fmt.Errorf("读取百炼令牌响应失败：%w", err)
@@ -407,7 +407,7 @@ func (f *bailianUsageFetcher) callConsoleUsage(ctx context.Context, token string
 	if err != nil {
 		return nil, fmt.Errorf("获取百炼用量失败：%w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBailianResponseBytes))
 	if err != nil {
 		return nil, fmt.Errorf("读取百炼用量响应失败：%w", err)

@@ -84,7 +84,7 @@ func TestWriterEmptyFlushSendsNothing(t *testing.T) {
 	w.Attach(rec.send)
 	defer w.Close()
 
-	w.Write([]byte("a"))
+	_, _ = w.Write([]byte("a"))
 	w.Flush()
 	w.Flush()
 
@@ -103,7 +103,7 @@ func TestWriterScrollbackMode(t *testing.T) {
 	defer w.Close()
 
 	w.Scrollback(true)
-	w.Write([]byte("/mem 编号 3 条\n"))
+	_, _ = w.Write([]byte("/mem 编号 3 条\n"))
 	w.Flush()
 
 	msgs := rec.take(t)

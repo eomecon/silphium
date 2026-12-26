@@ -31,8 +31,6 @@ const (
 	// MinClusterRunes is the smallest total text worth rewriting: below it the
 	// members are short notes that merging would flatten.
 	MinClusterRunes = 200
-	// maxClusterScan bounds one tidy pass over each status.
-	maxClusterScan = 200
 )
 
 // Cluster is one group of memories that say nearly the same thing.

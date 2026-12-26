@@ -24,12 +24,6 @@ const memoryUsage = "记忆: /memo 看候选，/adopt <n> 入册，/drop <n> 作
 	"/mem --search <词> 检索，/mem stale-suggest 看长期没用过的，/mem tidy 合并近义条目\n" +
 	"历史: /history [n] 看最近 n 轮原文（默认 10），标注哪些区间已被摘要覆盖"
 
-// tidyUsage explains the two modes. Tidy retires rows, so the destructive form
-// is opt-in and the default only reports.
-const tidyUsage = "用法: /mem tidy [--apply]\n" +
-	"  默认只列出可以合并的近义簇（dry-run，不调模型、不写库）；\n" +
-	"  --apply 才真正合并：每簇改写成一条候选，旧条目置为 stale 并记住出处。"
-
 // wantsApply reads the tidy flags. Only --apply changes the database.
 func wantsApply(args []string) bool {
 	for _, arg := range args {
@@ -73,43 +67,43 @@ func (a *App) command(ctx context.Context, line string) {
 			a.showAll(ctx)
 		case "show":
 			if len(fields) < 3 {
-				fmt.Fprintln(a.Out, "用法: /mem show <id>")
+				_, _ = fmt.Fprintln(a.Out, "用法: /mem show <id>")
 				return
 			}
 			a.showMemory(ctx, fields[2])
 		case "edit":
 			if len(fields) < 4 {
-				fmt.Fprintln(a.Out, "用法: /mem edit <id> <新正文>")
+				_, _ = fmt.Fprintln(a.Out, "用法: /mem edit <id> <新正文>")
 				return
 			}
 			a.editMemory(ctx, fields[2], strings.Join(fields[3:], " "))
 		case "merge":
 			if len(fields) < 3 {
-				fmt.Fprintln(a.Out, "用法: /mem merge <id> <id> [...]")
+				_, _ = fmt.Fprintln(a.Out, "用法: /mem merge <id> <id> [...]")
 				return
 			}
 			a.mergeMemories(ctx, fields[2:])
 		case "forget":
 			if len(fields) < 3 {
-				fmt.Fprintln(a.Out, "用法: /mem forget <id>")
+				_, _ = fmt.Fprintln(a.Out, "用法: /mem forget <id>")
 				return
 			}
 			a.forgetMemory(ctx, fields[2])
 		case "restore":
 			if len(fields) < 3 {
-				fmt.Fprintln(a.Out, "用法: /mem restore <id>")
+				_, _ = fmt.Fprintln(a.Out, "用法: /mem restore <id>")
 				return
 			}
 			a.restoreMemory(ctx, fields[2])
 		case "pin":
 			if len(fields) < 3 {
-				fmt.Fprintln(a.Out, "用法: /mem pin <id>")
+				_, _ = fmt.Fprintln(a.Out, "用法: /mem pin <id>")
 				return
 			}
 			a.pinMemory(ctx, fields[2], true)
 		case "unpin":
 			if len(fields) < 3 {
-				fmt.Fprintln(a.Out, "用法: /mem unpin <id>")
+				_, _ = fmt.Fprintln(a.Out, "用法: /mem unpin <id>")
 				return
 			}
 			a.pinMemory(ctx, fields[2], false)
@@ -118,10 +112,10 @@ func (a *App) command(ctx context.Context, line string) {
 		case "tidy":
 			a.tidy(ctx, wantsApply(fields[2:]))
 		default:
-			fmt.Fprintln(a.Out, memoryUsage)
+			_, _ = fmt.Fprintln(a.Out, memoryUsage)
 		}
 	default:
-		fmt.Fprintln(a.Out, memoryUsage)
+		_, _ = fmt.Fprintln(a.Out, memoryUsage)
 	}
 }
 
@@ -136,50 +130,50 @@ func (a *App) showCandidates(ctx context.Context) {
 	}
 	a.lastCandidates = items
 	if len(items) == 0 {
-		fmt.Fprintln(a.Out, "没有候选。一轮完整对话结束后会自动抽取，可以再说点什么。")
+		_, _ = fmt.Fprintln(a.Out, "没有候选。一轮完整对话结束后会自动抽取，可以再说点什么。")
 		return
 	}
-	fmt.Fprintf(a.Out, "候选（%d）：\n", len(items))
+	_, _ = fmt.Fprintf(a.Out, "候选（%d）：\n", len(items))
 	for i, item := range items {
-		fmt.Fprintf(a.Out, "  %d. [%s/%s] %s\n     %s\n", i+1, item.Scope, item.Type,
+		_, _ = fmt.Fprintf(a.Out, "  %d. [%s/%s] %s\n     %s\n", i+1, item.Scope, item.Type,
 			ellipsis(item.Content, 100), provenance(item))
 	}
-	fmt.Fprintln(a.Out, "用 /adopt <编号> 入册，/drop <编号> 作废。")
+	_, _ = fmt.Fprintln(a.Out, "用 /adopt <编号> 入册，/drop <编号> 作废。")
 }
 
 // confirmCandidate adopts or retires the nth row of the last /memo list.
 func (a *App) confirmCandidate(ctx context.Context, fields []string, adopt bool) {
 	if a.Memories == nil {
-		fmt.Fprintln(a.Out, "记忆未启用。")
+		_, _ = fmt.Fprintln(a.Out, "记忆未启用。")
 		return
 	}
 	if len(a.lastCandidates) == 0 {
-		fmt.Fprintln(a.Out, "先 /memo 看一遍候选，再用编号操作。")
+		_, _ = fmt.Fprintln(a.Out, "先 /memo 看一遍候选，再用编号操作。")
 		return
 	}
 	if len(fields) != 2 {
-		fmt.Fprintln(a.Out, "用法: /adopt <编号> 或 /drop <编号>")
+		_, _ = fmt.Fprintln(a.Out, "用法: /adopt <编号> 或 /drop <编号>")
 		return
 	}
 	n, err := strconv.Atoi(fields[1])
 	if err != nil || n < 1 || n > len(a.lastCandidates) {
-		fmt.Fprintf(a.Out, "编号要在 1 到 %d 之间。\n", len(a.lastCandidates))
+		_, _ = fmt.Fprintf(a.Out, "编号要在 1 到 %d 之间。\n", len(a.lastCandidates))
 		return
 	}
 	item := a.lastCandidates[n-1]
 
 	if adopt {
 		if err := a.Memories.Adopt(ctx, item.ID); err != nil {
-			fmt.Fprintf(a.Out, "入册失败: %v\n", err)
+			_, _ = fmt.Fprintf(a.Out, "入册失败: %v\n", err)
 			return
 		}
-		fmt.Fprintf(a.Out, "已入册 %s。同 scope 下相近的旧条目会置为 stale。\n", item.ID)
+		_, _ = fmt.Fprintf(a.Out, "已入册 %s。同 scope 下相近的旧条目会置为 stale。\n", item.ID)
 	} else {
 		if err := a.Memories.Drop(ctx, item.ID); err != nil {
-			fmt.Fprintf(a.Out, "作废失败: %v\n", err)
+			_, _ = fmt.Fprintf(a.Out, "作废失败: %v\n", err)
 			return
 		}
-		fmt.Fprintf(a.Out, "已作废 %s（保留在库里，不再参与召回）。\n", item.ID)
+		_, _ = fmt.Fprintf(a.Out, "已作废 %s（保留在库里，不再参与召回）。\n", item.ID)
 	}
 	// The list is stale after an action; ask for a fresh one.
 	a.lastCandidates = nil
@@ -194,12 +188,12 @@ func (a *App) showAdopted(ctx context.Context) {
 		return
 	}
 	if len(items) == 0 {
-		fmt.Fprintln(a.Out, "还没有已入册的记忆。用 /memo 看候选。")
+		_, _ = fmt.Fprintln(a.Out, "还没有已入册的记忆。用 /memo 看候选。")
 		return
 	}
-	fmt.Fprintf(a.Out, "已入册（%d）：\n", len(items))
+	_, _ = fmt.Fprintf(a.Out, "已入册（%d）：\n", len(items))
 	for _, item := range items {
-		fmt.Fprintf(a.Out, "  [%s] %s/%s %s\n     %s\n", item.ID, item.Scope, item.Type,
+		_, _ = fmt.Fprintf(a.Out, "  [%s] %s/%s %s\n     %s\n", item.ID, item.Scope, item.Type,
 			ellipsis(item.Content, 100), provenance(item))
 	}
 }
@@ -208,7 +202,7 @@ func (a *App) showAdopted(ctx context.Context) {
 func (a *App) searchMemories(ctx context.Context, term string) {
 	term = strings.TrimSpace(term)
 	if term == "" {
-		fmt.Fprintln(a.Out, "用法: /mem --search <词>")
+		_, _ = fmt.Fprintln(a.Out, "用法: /mem --search <词>")
 		return
 	}
 	items, ok := a.queryMemories(ctx, func() ([]core.Item, error) {
@@ -218,12 +212,12 @@ func (a *App) searchMemories(ctx context.Context, term string) {
 		return
 	}
 	if len(items) == 0 {
-		fmt.Fprintf(a.Out, "「%s」没有命中已入册的记忆。\n", term)
+		_, _ = fmt.Fprintf(a.Out, "「%s」没有命中已入册的记忆。\n", term)
 		return
 	}
-	fmt.Fprintf(a.Out, "「%s」命中 %d 条：\n", term, len(items))
+	_, _ = fmt.Fprintf(a.Out, "「%s」命中 %d 条：\n", term, len(items))
 	for _, item := range items {
-		fmt.Fprintf(a.Out, "  [%s] %s/%s %s\n     %s\n", item.ID, item.Scope, item.Type,
+		_, _ = fmt.Fprintf(a.Out, "  [%s] %s/%s %s\n     %s\n", item.ID, item.Scope, item.Type,
 			ellipsis(item.Content, 100), provenance(item))
 	}
 }
@@ -231,12 +225,12 @@ func (a *App) searchMemories(ctx context.Context, term string) {
 // queryMemories guards the memory-less case and reports failures once.
 func (a *App) queryMemories(ctx context.Context, run func() ([]core.Item, error)) ([]core.Item, bool) {
 	if a.Memories == nil {
-		fmt.Fprintln(a.Out, "记忆未启用。")
+		_, _ = fmt.Fprintln(a.Out, "记忆未启用。")
 		return nil, false
 	}
 	items, err := run()
 	if err != nil {
-		fmt.Fprintf(a.Out, "查询记忆失败: %v\n", err)
+		_, _ = fmt.Fprintf(a.Out, "查询记忆失败: %v\n", err)
 		return nil, false
 	}
 	return items, true
@@ -286,7 +280,7 @@ func (a *App) extractInBackground(ctx context.Context, userText, reply, sourceTu
 // showAll lists every memory, including stale and deleted.
 func (a *App) showAll(ctx context.Context) {
 	if a.Memories == nil {
-		fmt.Fprintln(a.Out, "记忆未启用。")
+		_, _ = fmt.Fprintln(a.Out, "记忆未启用。")
 		return
 	}
 	// For now, just list adopted + candidates. A full --all would need a new
@@ -297,101 +291,101 @@ func (a *App) showAll(ctx context.Context) {
 // showMemory displays the full details of one memory.
 func (a *App) showMemory(ctx context.Context, id string) {
 	if a.Memories == nil {
-		fmt.Fprintln(a.Out, "记忆未启用。")
+		_, _ = fmt.Fprintln(a.Out, "记忆未启用。")
 		return
 	}
 	item, err := a.Memories.Get(ctx, id)
 	if err != nil {
-		fmt.Fprintf(a.Out, "查询失败: %v\n", err)
+		_, _ = fmt.Fprintf(a.Out, "查询失败: %v\n", err)
 		return
 	}
-	fmt.Fprintf(a.Out, "[%s] %s/%s\n", item.ID, item.Scope, item.Type)
-	fmt.Fprintf(a.Out, "状态: %s\n", item.Status)
-	fmt.Fprintf(a.Out, "正文: %s\n", item.Content)
-	fmt.Fprintf(a.Out, "出处: %s\n", provenance(item))
+	_, _ = fmt.Fprintf(a.Out, "[%s] %s/%s\n", item.ID, item.Scope, item.Type)
+	_, _ = fmt.Fprintf(a.Out, "状态: %s\n", item.Status)
+	_, _ = fmt.Fprintf(a.Out, "正文: %s\n", item.Content)
+	_, _ = fmt.Fprintf(a.Out, "出处: %s\n", provenance(item))
 	// A pinned memory is injected every turn whether or not it matches, so its
 	// absence from stale-suggest and its usage count are worth showing.
-	fmt.Fprintf(a.Out, "Pinned: %v\n", item.Pinned)
-	fmt.Fprintf(a.Out, "Importance: %.2f\n", item.Importance)
-	fmt.Fprintf(a.Out, "被召回次数: %d\n", item.UseCount)
+	_, _ = fmt.Fprintf(a.Out, "Pinned: %v\n", item.Pinned)
+	_, _ = fmt.Fprintf(a.Out, "Importance: %.2f\n", item.Importance)
+	_, _ = fmt.Fprintf(a.Out, "被召回次数: %d\n", item.UseCount)
 	if item.LastUsedAt != nil {
-		fmt.Fprintf(a.Out, "最近召回: %s\n", item.LastUsedAt.Format(time.RFC3339))
+		_, _ = fmt.Fprintf(a.Out, "最近召回: %s\n", item.LastUsedAt.Format(time.RFC3339))
 	}
 	if len(item.Tags) > 0 {
-		fmt.Fprintf(a.Out, "Tags: %s\n", strings.Join(item.Tags, ", "))
+		_, _ = fmt.Fprintf(a.Out, "Tags: %s\n", strings.Join(item.Tags, ", "))
 	}
 	if item.ValidFrom != nil {
-		fmt.Fprintf(a.Out, "Valid from: %s\n", item.ValidFrom.Format(time.RFC3339))
+		_, _ = fmt.Fprintf(a.Out, "Valid from: %s\n", item.ValidFrom.Format(time.RFC3339))
 	}
 	if item.ValidUntil != nil {
-		fmt.Fprintf(a.Out, "Valid until: %s\n", item.ValidUntil.Format(time.RFC3339))
+		_, _ = fmt.Fprintf(a.Out, "Valid until: %s\n", item.ValidUntil.Format(time.RFC3339))
 	}
 	if item.DeletedAt != nil {
-		fmt.Fprintf(a.Out, "Deleted at: %s\n", item.DeletedAt.Format(time.RFC3339))
+		_, _ = fmt.Fprintf(a.Out, "Deleted at: %s\n", item.DeletedAt.Format(time.RFC3339))
 	}
-	fmt.Fprintf(a.Out, "Created at: %s\n", item.CreatedAt.Format(time.RFC3339))
+	_, _ = fmt.Fprintf(a.Out, "Created at: %s\n", item.CreatedAt.Format(time.RFC3339))
 }
 
 // editMemory replaces the content of an adopted memory.
 func (a *App) editMemory(ctx context.Context, id, newContent string) {
 	if a.Memories == nil {
-		fmt.Fprintln(a.Out, "记忆未启用。")
+		_, _ = fmt.Fprintln(a.Out, "记忆未启用。")
 		return
 	}
 	newID, err := a.Memories.Edit(ctx, id, newContent)
 	if err != nil {
-		fmt.Fprintf(a.Out, "编辑失败: %v\n", err)
+		_, _ = fmt.Fprintf(a.Out, "编辑失败: %v\n", err)
 		return
 	}
-	fmt.Fprintf(a.Out, "已编辑 %s → %s。旧行置为 stale。\n", id, newID)
+	_, _ = fmt.Fprintf(a.Out, "已编辑 %s → %s。旧行置为 stale。\n", id, newID)
 }
 
 // mergeMemories combines multiple memories into one.
 func (a *App) mergeMemories(ctx context.Context, ids []string) {
 	if a.Memories == nil {
-		fmt.Fprintln(a.Out, "记忆未启用。")
+		_, _ = fmt.Fprintln(a.Out, "记忆未启用。")
 		return
 	}
 	// For now, require the user to provide the merged content as the last argument.
 	// A future version could use a small model to generate it.
 	if len(ids) < 3 {
-		fmt.Fprintln(a.Out, "用法: /mem merge <id> <id> [...] <合并后的正文>")
+		_, _ = fmt.Fprintln(a.Out, "用法: /mem merge <id> <id> [...] <合并后的正文>")
 		return
 	}
 	mergedContent := ids[len(ids)-1]
 	ids = ids[:len(ids)-1]
 	newID, err := a.Memories.Merge(ctx, ids, mergedContent)
 	if err != nil {
-		fmt.Fprintf(a.Out, "合并失败: %v\n", err)
+		_, _ = fmt.Fprintf(a.Out, "合并失败: %v\n", err)
 		return
 	}
-	fmt.Fprintf(a.Out, "已合并 %d 条记忆 → %s。旧行置为 stale。\n", len(ids), newID)
+	_, _ = fmt.Fprintf(a.Out, "已合并 %d 条记忆 → %s。旧行置为 stale。\n", len(ids), newID)
 }
 
 // forgetMemory soft-deletes a memory.
 func (a *App) forgetMemory(ctx context.Context, id string) {
 	if a.Memories == nil {
-		fmt.Fprintln(a.Out, "记忆未启用。")
+		_, _ = fmt.Fprintln(a.Out, "记忆未启用。")
 		return
 	}
 	if err := a.Memories.Forget(ctx, id); err != nil {
-		fmt.Fprintf(a.Out, "软删失败: %v\n", err)
+		_, _ = fmt.Fprintf(a.Out, "软删失败: %v\n", err)
 		return
 	}
-	fmt.Fprintf(a.Out, "已软删 %s（可用 /mem restore 恢复）。\n", id)
+	_, _ = fmt.Fprintf(a.Out, "已软删 %s（可用 /mem restore 恢复）。\n", id)
 }
 
 // restoreMemory undoes a soft-delete.
 func (a *App) restoreMemory(ctx context.Context, id string) {
 	if a.Memories == nil {
-		fmt.Fprintln(a.Out, "记忆未启用。")
+		_, _ = fmt.Fprintln(a.Out, "记忆未启用。")
 		return
 	}
 	if err := a.Memories.Restore(ctx, id); err != nil {
-		fmt.Fprintf(a.Out, "恢复失败: %v\n", err)
+		_, _ = fmt.Fprintf(a.Out, "恢复失败: %v\n", err)
 		return
 	}
-	fmt.Fprintf(a.Out, "已恢复 %s。\n", id)
+	_, _ = fmt.Fprintf(a.Out, "已恢复 %s。\n", id)
 }
 
 // tidy merges near-duplicate memories that the per-turn gates let through.
@@ -406,7 +400,7 @@ func (a *App) restoreMemory(ctx context.Context, id string) {
 // can confirm that.
 func (a *App) tidy(ctx context.Context, apply bool) {
 	if a.Memories == nil {
-		fmt.Fprintln(a.Out, "记忆未启用。")
+		_, _ = fmt.Fprintln(a.Out, "记忆未启用。")
 		return
 	}
 	candidates, ok := a.queryMemories(ctx, func() ([]core.Item, error) {
@@ -424,30 +418,30 @@ func (a *App) tidy(ctx context.Context, apply bool) {
 	clusters := append(memory.Clusters(candidates), memory.Clusters(adopted)...)
 
 	if len(clusters) == 0 {
-		fmt.Fprintf(a.Out, "没有可合并的近义簇（阈值：同状态、同 scope/type、≥%d 条、合计 ≥%d 字符，rule 不合并）。\n",
+		_, _ = fmt.Fprintf(a.Out, "没有可合并的近义簇（阈值：同状态、同 scope/type、≥%d 条、合计 ≥%d 字符，rule 不合并）。\n",
 			memory.MinClusterSize, memory.MinClusterRunes)
 		return
 	}
 
-	fmt.Fprintf(a.Out, "发现 %d 个近义簇（%s）：\n\n", len(clusters), tidyMode(apply))
+	_, _ = fmt.Fprintf(a.Out, "发现 %d 个近义簇（%s）：\n\n", len(clusters), tidyMode(apply))
 	for i, cluster := range clusters {
-		fmt.Fprintf(a.Out, "%d. [%s] %s/%s，%d 条，合计 %d 字符\n", i+1, cluster.Status,
+		_, _ = fmt.Fprintf(a.Out, "%d. [%s] %s/%s，%d 条，合计 %d 字符\n", i+1, cluster.Status,
 			cluster.Scope, cluster.Type, len(cluster.Items), cluster.Runes())
 		for _, item := range cluster.Items {
-			fmt.Fprintf(a.Out, "   - [%s] %s\n", item.ID, ellipsis(item.Content, 100))
+			_, _ = fmt.Fprintf(a.Out, "   - [%s] %s\n", item.ID, ellipsis(item.Content, 100))
 		}
 	}
 
 	if !apply {
-		fmt.Fprintln(a.Out, "\n这是 dry-run：没有调用模型，也没有改库。确认要合并就再跑 /mem tidy --apply。")
+		_, _ = fmt.Fprintln(a.Out, "\n这是 dry-run：没有调用模型，也没有改库。确认要合并就再跑 /mem tidy --apply。")
 		return
 	}
 	if a.Merger == nil {
-		fmt.Fprintln(a.Out, "\n合并需要小模型改写，但当前没有配置模型（echo 模式），已跳过。")
+		_, _ = fmt.Fprintln(a.Out, "\n合并需要小模型改写，但当前没有配置模型（echo 模式），已跳过。")
 		return
 	}
 
-	fmt.Fprintln(a.Out, "\n开始合并（每簇一次模型调用）：")
+	_, _ = fmt.Fprintln(a.Out, "\n开始合并（每簇一次模型调用）：")
 	merged := 0
 	for i, cluster := range clusters {
 		contents := make([]string, 0, len(cluster.Items))
@@ -456,12 +450,12 @@ func (a *App) tidy(ctx context.Context, apply bool) {
 		}
 		content, ok := a.Merger.Merge(ctx, contents, cluster.Scope, cluster.Type)
 		if !ok {
-			fmt.Fprintf(a.Out, "\n%d. [%s] %s/%s：改写失败，这一簇保持原样。\n", i+1, cluster.Status, cluster.Scope, cluster.Type)
+			_, _ = fmt.Fprintf(a.Out, "\n%d. [%s] %s/%s：改写失败，这一簇保持原样。\n", i+1, cluster.Status, cluster.Scope, cluster.Type)
 			continue
 		}
 		newID, err := a.Memories.Tidy(ctx, cluster.Ids(), cluster.Scope, cluster.Type, content)
 		if err != nil {
-			fmt.Fprintf(a.Out, "\n%d. [%s] %s/%s：写入失败: %v\n", i+1, cluster.Status, cluster.Scope, cluster.Type, err)
+			_, _ = fmt.Fprintf(a.Out, "\n%d. [%s] %s/%s：写入失败: %v\n", i+1, cluster.Status, cluster.Scope, cluster.Type, err)
 			continue
 		}
 		merged++
@@ -469,10 +463,10 @@ func (a *App) tidy(ctx context.Context, apply bool) {
 	}
 
 	if merged == 0 {
-		fmt.Fprintln(a.Out, "\n没有簇被合并。")
+		_, _ = fmt.Fprintln(a.Out, "\n没有簇被合并。")
 		return
 	}
-	fmt.Fprintf(a.Out, "\n已合并 %d 簇，旧条目全部置为 stale（仍可 /mem show 查），合并结果都是候选："+
+	_, _ = fmt.Fprintf(a.Out, "\n已合并 %d 簇，旧条目全部置为 stale（仍可 /mem show 查），合并结果都是候选："+
 		"用 /memo 查看，/adopt <n> 入册后才生效。\n", merged)
 }
 
@@ -488,12 +482,12 @@ func tidyMode(apply bool) string {
 // printMerge is the side-by-side the design insists on: without the old text
 // next to the new one, nobody can judge whether the rewrite kept the meaning.
 func printMerge(out io.Writer, index int, cluster memory.Cluster, newID, content string) {
-	fmt.Fprintf(out, "\n%d. [%s] %s/%s：旧 %d 条 → 新 1 条 [%s]\n",
+	_, _ = fmt.Fprintf(out, "\n%d. [%s] %s/%s：旧 %d 条 → 新 1 条 [%s]\n",
 		index, cluster.Status, cluster.Scope, cluster.Type, len(cluster.Items), newID)
 	for _, item := range cluster.Items {
-		fmt.Fprintf(out, "旧 [%s] %s\n", item.ID, item.Content)
+		_, _ = fmt.Fprintf(out, "旧 [%s] %s\n", item.ID, item.Content)
 	}
-	fmt.Fprintf(out, "新 [%s] %s\n", newID, content)
+	_, _ = fmt.Fprintf(out, "新 [%s] %s\n", newID, content)
 }
 
 // tidyScanLimit bounds one tidy pass over each status: a screenful of rows is
@@ -512,22 +506,22 @@ func (a *App) showStaleSuggest(ctx context.Context) {
 		return
 	}
 	if len(items) == 0 {
-		fmt.Fprintf(a.Out, "没有 %d 天以上从未被召回过的已入册记忆。\n", int(staleSuggestAge.Hours()/24))
+		_, _ = fmt.Fprintf(a.Out, "没有 %d 天以上从未被召回过的已入册记忆。\n", int(staleSuggestAge.Hours()/24))
 		return
 	}
-	fmt.Fprintf(a.Out, "以下 %d 条已入册后从未被召回，且入册超过 %d 天（只列不删）：\n",
+	_, _ = fmt.Fprintf(a.Out, "以下 %d 条已入册后从未被召回，且入册超过 %d 天（只列不删）：\n",
 		len(items), int(staleSuggestAge.Hours()/24))
 	for _, item := range items {
-		fmt.Fprintf(a.Out, "  [%s] %s/%s %s\n     %s\n", item.ID, item.Scope, item.Type,
+		_, _ = fmt.Fprintf(a.Out, "  [%s] %s/%s %s\n     %s\n", item.ID, item.Scope, item.Type,
 			ellipsis(item.Content, 100), provenance(item))
 	}
-	fmt.Fprintln(a.Out, "确认没用就 /mem forget <id>；不确定就留着，它不影响每轮上下文。")
+	_, _ = fmt.Fprintln(a.Out, "确认没用就 /mem forget <id>；不确定就留着，它不影响每轮上下文。")
 }
 
 // pinMemory toggles the pinned flag.
 func (a *App) pinMemory(ctx context.Context, id string, pin bool) {
 	if a.Memories == nil {
-		fmt.Fprintln(a.Out, "记忆未启用。")
+		_, _ = fmt.Fprintln(a.Out, "记忆未启用。")
 		return
 	}
 	var err error
@@ -537,13 +531,13 @@ func (a *App) pinMemory(ctx context.Context, id string, pin bool) {
 		err = a.Memories.Unpin(ctx, id)
 	}
 	if err != nil {
-		fmt.Fprintf(a.Out, "操作失败: %v\n", err)
+		_, _ = fmt.Fprintf(a.Out, "操作失败: %v\n", err)
 		return
 	}
 	if pin {
-		fmt.Fprintf(a.Out, "已 pin %s（每轮都会注入）。\n", id)
+		_, _ = fmt.Fprintf(a.Out, "已 pin %s（每轮都会注入）。\n", id)
 	} else {
-		fmt.Fprintf(a.Out, "已 unpin %s。\n", id)
+		_, _ = fmt.Fprintf(a.Out, "已 unpin %s。\n", id)
 	}
 }
 
@@ -551,7 +545,7 @@ func (a *App) pinMemory(ctx context.Context, id string, pin bool) {
 // ranges are covered by summaries. Default is 10 turns.
 func (a *App) showHistory(ctx context.Context, fields []string) {
 	if a.sessionID == "" {
-		fmt.Fprintln(a.Out, "没有进行中的会话，先 chat 再 /history。")
+		_, _ = fmt.Fprintln(a.Out, "没有进行中的会话，先 chat 再 /history。")
 		return
 	}
 
@@ -559,7 +553,7 @@ func (a *App) showHistory(ctx context.Context, fields []string) {
 	if len(fields) > 1 {
 		parsed, err := strconv.Atoi(fields[1])
 		if err != nil || parsed <= 0 {
-			fmt.Fprintln(a.Out, "用法: /history [n]，n 必须是正整数。")
+			_, _ = fmt.Fprintln(a.Out, "用法: /history [n]，n 必须是正整数。")
 			return
 		}
 		n = parsed
@@ -567,11 +561,11 @@ func (a *App) showHistory(ctx context.Context, fields []string) {
 
 	turns, err := a.Store.ContextTurns(ctx, a.sessionID, n)
 	if err != nil {
-		fmt.Fprintf(a.Out, "读取历史失败: %v\n", err)
+		_, _ = fmt.Fprintf(a.Out, "读取历史失败: %v\n", err)
 		return
 	}
 	if len(turns) == 0 {
-		fmt.Fprintln(a.Out, "这个会话还没有任何轮次。")
+		_, _ = fmt.Fprintln(a.Out, "这个会话还没有任何轮次。")
 		return
 	}
 
@@ -596,7 +590,7 @@ func (a *App) showHistory(ctx context.Context, fields []string) {
 		}
 	}
 
-	fmt.Fprintf(a.Out, "最近 %d 轮（会话 %s）：\n", len(turns), a.sessionID)
+	_, _ = fmt.Fprintf(a.Out, "最近 %d 轮（会话 %s）：\n", len(turns), a.sessionID)
 	for _, turn := range turns {
 		role := roleLabel(turn.Role)
 		content := ellipsis(turn.Content, 80)
@@ -604,18 +598,18 @@ func (a *App) showHistory(ctx context.Context, fields []string) {
 		if turn.Seq <= summaryToSeq {
 			marker = " [已摘要]"
 		}
-		fmt.Fprintf(a.Out, "  %d  %s  %s%s\n", turn.Seq, role, content, marker)
+		_, _ = fmt.Fprintf(a.Out, "  %d  %s  %s%s\n", turn.Seq, role, content, marker)
 	}
 	if summaryToSeq > 0 && a.Compactor != nil && !a.Compactor.IsLegacy() {
 		if lockedKinds == "stub" {
-			fmt.Fprintf(a.Out, "\nseq ≤ %d 的轮次已锁定（工具占位），原文仍可用 search_turns 检索。\n", summaryToSeq)
+			_, _ = fmt.Fprintf(a.Out, "\nseq ≤ %d 的轮次已锁定（工具占位），原文仍可用 search_turns 检索。\n", summaryToSeq)
 		} else {
-			fmt.Fprintf(a.Out, "\nseq ≤ %d 的轮次已被锁定版本 v%d 覆盖，原文仍可用 search_turns 检索。\n", summaryToSeq, lockedVersion)
+			_, _ = fmt.Fprintf(a.Out, "\nseq ≤ %d 的轮次已被锁定版本 v%d 覆盖，原文仍可用 search_turns 检索。\n", summaryToSeq, lockedVersion)
 		}
 		return
 	}
 	if summaryToSeq > 0 {
-		fmt.Fprintf(a.Out, "\nseq ≤ %d 的轮次已被压缩进摘要，原文仍可用 search_turns 检索。\n", summaryToSeq)
+		_, _ = fmt.Fprintf(a.Out, "\nseq ≤ %d 的轮次已被压缩进摘要，原文仍可用 search_turns 检索。\n", summaryToSeq)
 	}
 }
 
@@ -623,7 +617,7 @@ func (a *App) showHistory(ctx context.Context, fields []string) {
 func (a *App) listSessions(ctx context.Context) {
 	sessions, err := a.Store.Sessions(ctx, 20)
 	if err != nil {
-		fmt.Fprintf(a.Out, "查询会话列表失败: %v\n", err)
+		_, _ = fmt.Fprintf(a.Out, "查询会话列表失败: %v\n", err)
 		return
 	}
 	PrintSessions(a.Out, sessions)
@@ -632,11 +626,11 @@ func (a *App) listSessions(ctx context.Context) {
 // PrintSessions formats and prints the session list to the given writer.
 func PrintSessions(out io.Writer, sessions []store.SessionSummary) {
 	if len(sessions) == 0 {
-		fmt.Fprintln(out, "还没有任何会话。")
+		_, _ = fmt.Fprintln(out, "还没有任何会话。")
 		return
 	}
 
-	fmt.Fprintln(out, " #  会话                            轮数  最后活动      状态")
+	_, _ = fmt.Fprintln(out, " #  会话                            轮数  最后活动      状态")
 	for i, s := range sessions {
 		title := truncateDisplay(s.Title, 20)
 		sessionCol := fmt.Sprintf("%s %s", s.ID, title)
@@ -656,7 +650,7 @@ func PrintSessions(out io.Writer, sessions []store.SessionSummary) {
 		if s.Archived {
 			status = "已归档"
 		}
-		fmt.Fprintf(out, "%2d  %s  %s  %s  %s\n", i+1, sessionCol, turns, activity, status)
+		_, _ = fmt.Fprintf(out, "%2d  %s  %s  %s  %s\n", i+1, sessionCol, turns, activity, status)
 	}
 }
 
@@ -701,39 +695,39 @@ func relativeTime(t time.Time) string {
 // reader has to be able to tell what already happened from what is about to.
 func PrintPruneResults(out io.Writer, results []store.PruneResult, apply bool) {
 	if len(results) == 0 {
-		fmt.Fprintln(out, "没有需要释放的会话。")
+		_, _ = fmt.Fprintln(out, "没有需要释放的会话。")
 		return
 	}
 	if apply {
-		fmt.Fprintf(out, "释放 %d 个会话：\n", len(results))
+		_, _ = fmt.Fprintf(out, "释放 %d 个会话：\n", len(results))
 	} else {
-		fmt.Fprintf(out, "准备释放 %d 个会话（dry-run：只看不改，加 --apply 才执行）：\n", len(results))
+		_, _ = fmt.Fprintf(out, "准备释放 %d 个会话（dry-run：只看不改，加 --apply 才执行）：\n", len(results))
 	}
 
 	for i, result := range results {
-		fmt.Fprintf(out, "  %d  %s「%s」· %d 轮\n", i+1, result.SessionID, DisplayTitle(result.Title), result.Turns)
+		_, _ = fmt.Fprintf(out, "  %d  %s「%s」· %d 轮\n", i+1, result.SessionID, DisplayTitle(result.Title), result.Turns)
 		if result.Error != "" {
-			fmt.Fprintf(out, "     跳过: %s\n", result.Error)
+			_, _ = fmt.Fprintf(out, "     跳过: %s\n", result.Error)
 			continue
 		}
 		if result.Exported != "" {
-			fmt.Fprintf(out, "     导出: %s\n", result.Exported)
+			_, _ = fmt.Fprintf(out, "     导出: %s\n", result.Exported)
 		}
 		if result.SummaryLen > 0 || result.Candidates > 0 {
-			fmt.Fprintf(out, "     摘要: %d 字 · 候选 %d 条（标签 %s）\n",
+			_, _ = fmt.Fprintf(out, "     摘要: %d 字 · 候选 %d 条（标签 %s）\n",
 				result.SummaryLen, result.Candidates, "archived-session")
 		}
 		switch {
 		case result.Archived:
-			fmt.Fprintln(out, "     状态: 已释放（正文换成占位符，会话标记归档）")
+			_, _ = fmt.Fprintln(out, "     状态: 已释放（正文换成占位符，会话标记归档）")
 		case apply:
-			fmt.Fprintln(out, "     状态: 未释放")
+			_, _ = fmt.Fprintln(out, "     状态: 未释放")
 		default:
-			fmt.Fprintln(out, "     状态: 会释放")
+			_, _ = fmt.Fprintln(out, "     状态: 会释放")
 		}
 	}
 
 	if !apply {
-		fmt.Fprintln(out, "没有改库，也没有写文件。")
+		_, _ = fmt.Fprintln(out, "没有改库，也没有写文件。")
 	}
 }
