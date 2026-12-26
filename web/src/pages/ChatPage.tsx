@@ -101,6 +101,22 @@ export function ChatPage() {
     setDraft("");
     setError(null);
     const placeholderId = "pending-" + Date.now();
+    const userTurnId = "pending-user-" + Date.now();
+    queryClient.setQueryData<ChatTurn[]>(
+      ["chat-turns", sessionId],
+      (old) => [
+        ...(old ?? []),
+        {
+          id: userTurnId,
+          session_id: sessionId,
+          seq: (old?.length ?? 0) + 1,
+          role: "user" as const,
+          content,
+          interrupted: false,
+          created_at: new Date().toISOString(),
+        },
+      ],
+    );
     setStreaming({ id: placeholderId, content: "", done: false });
 
     const cancel = streamChatTurn(sessionId, content, {
@@ -119,7 +135,7 @@ export function ChatPage() {
         setError(message);
       },
       onDone: () => {
-        setStreaming((prev) => (prev ? { ...prev, done: true } : prev));
+        setStreaming(null);
         queryClient.invalidateQueries({ queryKey: ["chat-turns", sessionId] });
         queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
         cancelRef.current = null;
