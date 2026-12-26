@@ -7,6 +7,12 @@ import { LiveStatusProvider, type LiveStatus } from "./LiveStatus";
 import { useDocumentVisible } from "./Toasts";
 
 const SIDEBAR_KEY = "silphium.gateway.sidebar";
+const THEME_KEY = "silphium.theme";
+type Theme = "dark" | "light";
+
+function readTheme(): Theme {
+  return document.documentElement.dataset.theme === "light" ? "light" : "dark";
+}
 
 function readSidebarExpanded(): boolean {
   try {
@@ -19,6 +25,17 @@ function readSidebarExpanded(): boolean {
 export function AppShell() {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const [expanded, setExpanded] = useState(readSidebarExpanded);
+  const [theme, setTheme] = useState<Theme>(readTheme);
+  const toggleTheme = () => {
+    const next: Theme = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem(THEME_KEY, next);
+    } catch {
+      // ignore storage failures
+    }
+  };
   const visible = useDocumentVisible();
   const scrollPositions = useRef<Record<string, number>>({});
   const previousPath = useRef<string | null>(null);
@@ -92,6 +109,12 @@ export function AppShell() {
   return (
     <LiveStatusProvider value={liveStatus}>
       <div className={"app" + (expanded ? " sidebar-expanded" : "")}>
+        <div className="sky" aria-hidden="true">
+          <span className="sky-stars s1" />
+          <span className="sky-stars s2" />
+          <span className="sky-stars s3" />
+          <span className="meteor" />
+        </div>
         <aside className="sidebar" id="sidebar" aria-label="全局导航">
           <div className="sidebar-head">
             <div className="brand-mark" aria-hidden="true">
@@ -178,6 +201,25 @@ export function AppShell() {
               </svg>
               <span className="side-nav-label">设置</span>
             </Link>
+            <button
+              type="button"
+              className="side-nav-item theme-toggle"
+              aria-label={theme === "dark" ? "切换到亮色主题" : "切换到暗色主题"}
+              title={theme === "dark" ? "切换到亮色主题" : "切换到暗色主题"}
+              onClick={toggleTheme}
+            >
+              {theme === "dark" ? (
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <circle cx="8" cy="8" r="3" />
+                  <path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M13.2 9.8A5.4 5.4 0 0 1 6.2 2.8a5.6 5.6 0 1 0 7 7z" />
+                </svg>
+              )}
+              <span className="side-nav-label">{theme === "dark" ? "亮色" : "暗色"}</span>
+            </button>
             <div className="live" aria-live="polite">
               <span className={"dot " + liveClass}></span>
               <span className="live-text">{liveText}</span>

@@ -57,14 +57,19 @@ export async function createChatSession(
   title: string,
   cliProfile?: string,
   model?: string,
+  path?: string,
 ): Promise<ChatSession> {
   return api<ChatSession>(
     "/api/chat/sessions",
-    jsonBody({
-      title,
-      cli_profile: cliProfile ?? null,
-      model: model ?? null,
-    }),
+    {
+      method: "POST",
+      ...jsonBody({
+        title,
+        cli_profile: cliProfile ?? null,
+        model: model ?? null,
+        path: path ?? null,
+      }),
+    },
   );
 }
 
@@ -98,6 +103,30 @@ export async function switchChatCLI(
     "/api/chat/switch-cli",
     jsonBody({ session_id: sessionId, cli_profile: cliProfile }),
   );
+}
+
+export async function updateSessionPath(
+  sessionId: string,
+  path: string,
+): Promise<ChatSession> {
+  return api<ChatSession>(
+    `/api/chat/sessions/${encodeURIComponent(sessionId)}`,
+    {
+      method: "PATCH",
+      ...jsonBody({ path }),
+    },
+  );
+}
+
+export interface DirEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+}
+
+export async function listDirectory(path?: string): Promise<{ path: string; entries: DirEntry[] }> {
+  const query = path ? `?path=${encodeURIComponent(path)}` : "";
+  return api<{ path: string; entries: DirEntry[] }>(`/api/chat/directories${query}`);
 }
 
 export function streamChatTurn(

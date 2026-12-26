@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useLiveStatus } from "../components/LiveStatus";
 import {
   ChatTurn,
   createChatSession,
@@ -7,8 +8,11 @@ import {
   listChatCLIProfiles,
   listChatSessions,
   listChatTurns,
+  listDirectory,
   streamChatTurn,
   switchChatCLI,
+  updateSessionPath,
+  DirEntry,
 } from "../api/chat";
 
 interface StreamingTurn {
@@ -24,8 +28,19 @@ export function ChatPage() {
   const [draft, setDraft] = useState("");
   const [streaming, setStreaming] = useState<StreamingTurn | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [showCreateDialog, setShowCreateDialog] = useState(false);
+  const [newTitle, setNewTitle] = useState("");
+  const [newPath, setNewPath] = useState("");
+  const [showDirPicker, setShowDirPicker] = useState(false);
+  const [editingSessionPath, setEditingSessionPath] = useState(false);
+  const [dirInput, setDirInput] = useState("");
+  const [browsePath, setBrowsePath] = useState("");
+  const [dirEntries, setDirEntries] = useState<DirEntry[]>([]);
+  const [dirError, setDirError] = useState<string | null>(null);
   const cancelRef = useRef<(() => void) | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const dirLoadSeq = useRef(0);
+  const live = useLiveStatus();
 
   const sessionsQuery = useQuery({
     queryKey: ["chat-sessions"],
@@ -70,12 +85,62 @@ export function ChatPage() {
     el.scrollTop = el.scrollHeight;
   }, [turnsQuery.data, streaming?.content]);
 
+  const loadDirectory = async (path?: string) => {
+    const seq = ++dirLoadSeq.current;
+    setDirError(null);
+    try {
+      const res = await listDirectory(path);
+      if (seq !== dirLoadSeq.current) return;
+      setDirInput(res.path);
+      setBrowsePath(res.path);
+      setDirEntries(res.entries);
+    } catch (err) {
+      if (seq !== dirLoadSeq.current) return;
+      setDirError(err instanceof Error ? err.message : "无法读取目录");
+    }
+  };
+
+  const openDirPicker = (initialPath: string, editing: boolean) => {
+    setEditingSessionPath(editing);
+    setDirInput(initialPath);
+    setBrowsePath("");
+    setDirEntries([]);
+    setDirError(null);
+    setShowDirPicker(true);
+    void loadDirectory(initialPath || undefined);
+  };
+
+  const closeDirPicker = () => {
+    dirLoadSeq.current += 1;
+    setShowDirPicker(false);
+    setEditingSessionPath(false);
+    setDirError(null);
+  };
+
+  const isDirFilter = (value: string) => {
+    const trimmed = value.trim();
+    return trimmed !== "" && trimmed !== "~" && !/[\\/]/.test(trimmed);
+  };
+
+  const navigateDirectory = () => {
+    if (isDirFilter(dirInput)) return;
+    void loadDirectory(dirInput.trim() || undefined);
+  };
+
   const createSession = useMutation({
-    mutationFn: (title: string) =>
-      createChatSession(title || "新会话", defaultCLI(profilesQuery.data?.profiles)),
+    mutationFn: ({ title, path }: { title: string; path: string }) =>
+      createChatSession(
+        title || "新会话",
+        defaultCLI(profilesQuery.data?.profiles),
+        undefined,
+        path || undefined,
+      ),
     onSuccess: (session) => {
       queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
       setSessionId(session.id);
+      setShowCreateDialog(false);
+      setNewTitle("");
+      setNewPath("");
     },
     onError: (error) => {
       console.error("Failed to create session:", error);
@@ -96,6 +161,21 @@ export function ChatPage() {
       switchChatCLI(sessionId, cli),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
+    },
+    onError: (err) => {
+      setError(err instanceof Error ? err.message : "切换 CLI 失败");
+    },
+  });
+
+  const updatePath = useMutation({
+    mutationFn: ({ sessionId, path }: { sessionId: string; path: string }) =>
+      updateSessionPath(sessionId, path),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
+      closeDirPicker();
+    },
+    onError: (err) => {
+      setDirError(err instanceof Error ? err.message : "保存目录失败");
     },
   });
 
@@ -167,14 +247,17 @@ export function ChatPage() {
     <section className="chat-page">
       <aside className="chat-sidebar">
         <div className="chat-sidebar-head">
-          <h3>工作区</h3>
           <button
             type="button"
-            className="btn primary"
-            onClick={() => createSession.mutate("")}
+            className="icon-btn new-session-btn"
+            aria-label="新建工作区"
+            title="新建工作区"
+            onClick={() => setShowCreateDialog(true)}
             disabled={createSession.isPending}
           >
-            新建
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M8 3.2v9.6M3.2 8h9.6" />
+            </svg>
           </button>
         </div>
         <div className="chat-session-list">
@@ -227,6 +310,7 @@ export function ChatPage() {
       </aside>
 
       <div className="chat-main">
+        <div className="chat-thread">
         {!sessionId ? (
           <div className="chat-empty">
             <h3>选择或新建一个工作区</h3>
@@ -279,13 +363,17 @@ export function ChatPage() {
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={onKeyDown}
                   placeholder="输入消息，Enter 发送，Shift+Enter 换行"
-                  rows={3}
+                  rows={2}
                   disabled={!!streaming && !streaming.done}
                 />
                 <div className="chat-input-toolbar">
                   <label className="chat-cli-select">
                     <select
-                      value={currentSession?.cli_profile ?? ""}
+                      value={
+                        currentSession?.cli_profile ||
+                        defaultCLI(profilesQuery.data?.profiles) ||
+                        ""
+                      }
                       onChange={(e) =>
                         switchCLI.mutate({
                           sessionId: sessionId,
@@ -297,13 +385,19 @@ export function ChatPage() {
                       }
                     >
                       {profilesQuery.data?.profiles?.map((p) => (
-                        <option key={p.name} value={p.name}>
+                        <option key={p.id} value={p.id}>
                           {p.name}
                         </option>
                       ))}
                     </select>
                   </label>
-                  <span className="chat-dir-tag" title={currentSession?.path || ""}>
+                  <span
+                    className="chat-dir-tag clickable"
+                    title={currentSession?.path || "点击设置项目目录"}
+                    onClick={() =>
+                      openDirPicker(currentSession?.path || "", true)
+                    }
+                  >
                     {currentSession?.path ? basename(currentSession.path) : "未绑定目录"}
                   </span>
                   {error && <span className="chat-error">{error}</span>}
@@ -326,7 +420,214 @@ export function ChatPage() {
             </footer>
           </>
         )}
+        </div>
+        {currentSession && (
+          <aside className="chat-info" aria-label="会话信息">
+            <div className="chat-info-head" role="status">
+              <span
+                className={
+                  "dot " +
+                  (live.online === true ? "ok" : live.online === false ? "bad" : "")
+                }
+              />
+              <span>
+                {live.online === true
+                  ? "网关在线"
+                  : live.online === false
+                    ? "网关不可达"
+                    : "正在连接…"}
+              </span>
+            </div>
+            <div className="chat-info-rows">
+              <div className="chat-info-row">
+                <span className="chat-info-label">工作区</span>
+                <span className="chat-info-value">{currentSession.title}</span>
+              </div>
+              <div className="chat-info-row">
+                <span className="chat-info-label">CLI</span>
+                <span className="chat-info-value">
+                  {profilesQuery.data?.profiles?.find(
+                    (p) => p.id === currentSession.cli_profile,
+                  )?.name ||
+                    currentSession.cli_profile ||
+                    "默认 CLI"}
+                </span>
+              </div>
+              <div className="chat-info-row">
+                <span className="chat-info-label">项目目录</span>
+                <span
+                  className="chat-info-value"
+                  title={currentSession.path || "纯聊天模式"}
+                >
+                  {currentSession.path || "纯聊天"}
+                </span>
+              </div>
+              <div className="chat-info-row">
+                <span className="chat-info-label">对话轮数</span>
+                <span className="chat-info-value">
+                  {(turnsQuery.data?.length ?? currentSession.turn_count) + " 轮"}
+                </span>
+              </div>
+            </div>
+          </aside>
+        )}
       </div>
+
+      {showCreateDialog && (
+        <div className="modal-overlay" onClick={() => setShowCreateDialog(false)}>
+          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
+            <h3>新建工作区</h3>
+            <div className="modal-field">
+              <label>工作区名称</label>
+              <input
+                type="text"
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                placeholder="可选，默认「新会话」"
+                autoFocus
+              />
+            </div>
+            <div className="modal-field">
+              <label>项目目录</label>
+              <div className="modal-path-input">
+                <input
+                  type="text"
+                  value={newPath}
+                  onChange={(e) => setNewPath(e.target.value)}
+                  placeholder="可选，点击浏览选择目录"
+                />
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => openDirPicker(newPath, false)}
+                >
+                  浏览
+                </button>
+              </div>
+            </div>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setShowCreateDialog(false);
+                  setNewTitle("");
+                  setNewPath("");
+                }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => createSession.mutate({ title: newTitle, path: newPath })}
+                disabled={createSession.isPending}
+              >
+                创建
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showDirPicker && (
+        <div className="modal-overlay" onClick={closeDirPicker}>
+          <div className="modal-content dir-picker" onClick={(e) => e.stopPropagation()}>
+            <h3>选择目录</h3>
+            <div className="dir-picker-path">
+              <input
+                type="text"
+                value={dirInput}
+                onChange={(e) => setDirInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    navigateDirectory();
+                  }
+                }}
+                placeholder="输入路径，或输入关键字过滤当前目录"
+              />
+              <button
+                type="button"
+                className="btn"
+                onClick={navigateDirectory}
+                disabled={isDirFilter(dirInput)}
+              >
+                前往
+              </button>
+            </div>
+            {dirError && <div className="dir-picker-error">{dirError}</div>}
+            <div className="dir-picker-list">
+              {dirEntries
+                .filter((entry) => {
+                  if (!isDirFilter(dirInput)) return true;
+                  return entry.name
+                    .toLowerCase()
+                    .includes(dirInput.trim().toLowerCase());
+                })
+                .map((entry) => (
+                  <div
+                    key={entry.path}
+                    className={"dir-picker-item" + (entry.is_dir ? "" : " disabled")}
+                    onClick={() => {
+                      if (entry.is_dir) {
+                        void loadDirectory(entry.path);
+                      }
+                    }}
+                  >
+                    <span className="dir-icon">{entry.is_dir ? "📁" : "📄"}</span>
+                    <span>{entry.name}</span>
+                  </div>
+                ))}
+            </div>
+            <div className="modal-actions">
+              <button type="button" className="btn" onClick={closeDirPicker}>
+                取消
+              </button>
+              {editingSessionPath ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={updatePath.isPending}
+                    onClick={() => {
+                      if (sessionId) {
+                        updatePath.mutate({ sessionId, path: "" });
+                      }
+                    }}
+                  >
+                    清除绑定
+                  </button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={!browsePath || updatePath.isPending}
+                    onClick={() => {
+                      if (sessionId && browsePath) {
+                        updatePath.mutate({ sessionId, path: browsePath });
+                      }
+                    }}
+                  >
+                    选择此目录
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={!browsePath}
+                  onClick={() => {
+                    if (!browsePath) return;
+                    setNewPath(browsePath);
+                    closeDirPicker();
+                  }}
+                >
+                  选择此目录
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

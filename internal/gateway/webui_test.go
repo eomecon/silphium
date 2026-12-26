@@ -1,6 +1,9 @@
 package gateway
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -20,6 +23,31 @@ func firstUIAssetPath(t *testing.T, indexHTML string) string {
 		t.Fatalf("unterminated asset path:\n%s", indexHTML)
 	}
 	return rest[:end]
+}
+
+func TestIndexInlineScriptsAllowedByCSP(t *testing.T) {
+	data, err := fs.ReadFile(uiDistFS, "index.html")
+	if err != nil {
+		t.Fatalf("read index.html: %v", err)
+	}
+	rest := string(data)
+	for {
+		start := strings.Index(rest, "<script>")
+		if start < 0 {
+			break
+		}
+		rest = rest[start+len("<script>"):]
+		end := strings.Index(rest, "</script>")
+		if end < 0 {
+			t.Fatal("unterminated inline script in index.html")
+		}
+		sum := sha256.Sum256([]byte(rest[:end]))
+		hash := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+		if !strings.Contains(uiContentSecurityPolicy, hash) {
+			t.Errorf("inline script hash %s missing from CSP: %s", hash, uiContentSecurityPolicy)
+		}
+		rest = rest[end+len("</script>"):]
+	}
 }
 
 func TestUIPublicAssetsGuard(t *testing.T) {
