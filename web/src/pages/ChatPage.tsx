@@ -77,6 +77,10 @@ export function ChatPage() {
       queryClient.invalidateQueries({ queryKey: ["chat-sessions"] });
       setSessionId(session.id);
     },
+    onError: (error) => {
+      console.error("Failed to create session:", error);
+      setError(error instanceof Error ? error.message : "创建失败");
+    },
   });
 
   const removeSession = useMutation({
