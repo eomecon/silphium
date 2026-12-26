@@ -230,38 +230,6 @@ export function ChatPage() {
           </div>
         ) : (
           <>
-            <header className="chat-head">
-              <div className="chat-head-title">
-                {currentSession?.title || "新会话"}
-              </div>
-              <div className="chat-head-controls">
-                <label className="chat-cli-select">
-                  <span>CLI</span>
-                  <select
-                    value={currentSession?.cli_profile ?? ""}
-                    onChange={(e) =>
-                      switchCLI.mutate({
-                        sessionId: sessionId,
-                        cli: e.target.value,
-                      })
-                    }
-                    disabled={
-                      switchCLI.isPending || !profilesQuery.data?.profiles?.length
-                    }
-                  >
-                    {profilesQuery.data?.profiles?.map((p) => (
-                      <option key={p.name} value={p.name}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {currentSession?.model && (
-                  <span className="chat-model-tag">{currentSession.model}</span>
-                )}
-              </div>
-            </header>
-
             <div className="chat-messages" ref={scrollRef}>
               {turnsQuery.isLoading && (
                 <div className="chat-muted">加载对话…</div>
@@ -274,8 +242,9 @@ export function ChatPage() {
                 </div>
               )}
               {turnsQuery.data?.length === 0 && (
-                <div className="chat-muted">
-                  说点什么开始吧。Shift+Enter 换行，Enter 发送。
+                <div className="chat-empty-hint">
+                  <div className="chat-empty-title">{currentSession?.title || "新会话"}</div>
+                  <div>说点什么开始吧。Shift+Enter 换行，Enter 发送。</div>
                 </div>
               )}
               {turnsQuery.data?.map((turn) => (
@@ -283,7 +252,6 @@ export function ChatPage() {
               ))}
               {streaming && (
                 <div className={"chat-bubble assistant" + (streaming.error ? " error" : "")}>
-                  <div className="chat-role">助手</div>
                   <div className="chat-content">
                     {streaming.content || (
                       <span className="chat-cursor">思考中…</span>
@@ -300,30 +268,52 @@ export function ChatPage() {
             </div>
 
             <footer className="chat-input">
-              <textarea
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={onKeyDown}
-                placeholder="输入消息，Enter 发送，Shift+Enter 换行"
-                rows={3}
-                disabled={!!streaming && !streaming.done}
-              />
-              <div className="chat-input-actions">
-                {error && <span className="chat-error">{error}</span>}
-                {streaming && !streaming.done ? (
-                  <button type="button" className="btn" onClick={cancel}>
-                    停止
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn primary"
-                    onClick={send}
-                    disabled={!draft.trim() || !sessionId}
-                  >
-                    发送
-                  </button>
-                )}
+              <div className="chat-input-box">
+                <textarea
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={onKeyDown}
+                  placeholder="输入消息，Enter 发送，Shift+Enter 换行"
+                  rows={3}
+                  disabled={!!streaming && !streaming.done}
+                />
+                <div className="chat-input-toolbar">
+                  <label className="chat-cli-select">
+                    <select
+                      value={currentSession?.cli_profile ?? ""}
+                      onChange={(e) =>
+                        switchCLI.mutate({
+                          sessionId: sessionId,
+                          cli: e.target.value,
+                        })
+                      }
+                      disabled={
+                        switchCLI.isPending || !profilesQuery.data?.profiles?.length
+                      }
+                    >
+                      {profilesQuery.data?.profiles?.map((p) => (
+                        <option key={p.name} value={p.name}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {error && <span className="chat-error">{error}</span>}
+                  {streaming && !streaming.done ? (
+                    <button type="button" className="chat-send-btn" onClick={cancel}>
+                      停止
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="chat-send-btn primary"
+                      onClick={send}
+                      disabled={!draft.trim() || !sessionId}
+                    >
+                      发送
+                    </button>
+                  )}
+                </div>
               </div>
             </footer>
           </>
@@ -336,11 +326,10 @@ export function ChatPage() {
 function TurnBubble({ turn }: { turn: ChatTurn }) {
   return (
     <div className={"chat-bubble " + turn.role}>
-      <div className="chat-role">
-        {turn.role === "user" ? "你" : "助手"}
+      <div className="chat-content">
+        {renderContent(turn.content)}
         {turn.interrupted && <span className="chat-interrupted">（已中断）</span>}
       </div>
-      <div className="chat-content">{renderContent(turn.content)}</div>
     </div>
   );
 }
