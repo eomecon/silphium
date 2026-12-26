@@ -27,7 +27,7 @@ func newDeviceTestConfig(t *testing.T, upstream string) (*Server, string) {
 
 func decodeJSONBody(t *testing.T, resp *http.Response, out interface{}) {
 	t.Helper()
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatalf("read body: %v", err)
@@ -48,7 +48,7 @@ func requestDeviceCode(t *testing.T, base string) deviceCodeResponse {
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		t.Fatalf("device code status = %d body=%s", resp.StatusCode, body)
 	}
 	var start deviceCodeResponse
@@ -288,6 +288,7 @@ func TestDeviceCodeLoginFlow(t *testing.T) {
 	// Loopback remains trusted without a token.
 	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body))
 	req.RemoteAddr = "127.0.0.1:9999"
+	req.Host = "127.0.0.1:20188"
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
@@ -379,7 +380,7 @@ func TestDeviceCodeEndpointLimitsAndMethods(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("GET /auth/device/code status = %d, want 405", resp.StatusCode)
 	}
@@ -408,7 +409,7 @@ func TestDeviceCodeEndpointLimitsAndMethods(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusTooManyRequests {
 		t.Errorf("pending cap status = %d, want 429", resp.StatusCode)
 	}

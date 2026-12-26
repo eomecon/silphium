@@ -138,7 +138,7 @@ func TestStoreRoundTrip(t *testing.T) {
 		t.Fatalf("schema incomplete: %+v", status)
 	}
 
-	session, err := s.CreateSession(ctx, "测试会话")
+	session, err := s.CreateSession(ctx, "测试会话", "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
@@ -224,7 +224,7 @@ func TestAppendTurnConcurrent(t *testing.T) {
 	if _, err := s.ApplySchema(ctx); err != nil {
 		t.Fatalf("ApplySchema: %v", err)
 	}
-	session, err := s.CreateSession(ctx, "并发会话")
+	session, err := s.CreateSession(ctx, "并发会话", "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
@@ -366,7 +366,7 @@ func pruneTestStore(t *testing.T) (*Store, context.Context) {
 // activity, so prune sees it as abandoned without waiting a week.
 func oldSessionFixture(t *testing.T, s *Store, ctx context.Context, title string, turns int) Session {
 	t.Helper()
-	session, err := s.CreateSession(ctx, title)
+	session, err := s.CreateSession(ctx, title, "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}

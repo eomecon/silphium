@@ -13,24 +13,24 @@ type ContentType int
 var (
 	// Code patterns
 	codeRegexes = []*regexp.Regexp{
-		regexp.MustCompile(`func\s+\w+\s*\(`),           // Go function
-		regexp.MustCompile(`def\s+\w+\s*\(`),            // Python function
-		regexp.MustCompile(`class\s+\w+`),               // Class definition
-		regexp.MustCompile(`import\s+`),                 // Import statement
-		regexp.MustCompile(`package\s+`),                // Package declaration
-		regexp.MustCompile(`const\s+`),                  // Constant declaration
-		regexp.MustCompile(`var\s+`),                    // Variable declaration
-		regexp.MustCompile(`if\s+\(.+\)\s*\{`),         // If statement with braces
-		regexp.MustCompile(`for\s+\(.+;.+;.+\)\s*\{`),  // For loop with braces
-		regexp.MustCompile(`return\s+`),                 // Return statement
-		regexp.MustCompile(`=>\s*`),                     // Arrow function
-		regexp.MustCompile(`::\w+`),                     // Scope resolution
+		regexp.MustCompile(`func\s+\w+\s*\(`),         // Go function
+		regexp.MustCompile(`def\s+\w+\s*\(`),          // Python function
+		regexp.MustCompile(`class\s+\w+`),             // Class definition
+		regexp.MustCompile(`import\s+`),               // Import statement
+		regexp.MustCompile(`package\s+`),              // Package declaration
+		regexp.MustCompile(`const\s+`),                // Constant declaration
+		regexp.MustCompile(`var\s+`),                  // Variable declaration
+		regexp.MustCompile(`if\s+\(.+\)\s*\{`),        // If statement with braces
+		regexp.MustCompile(`for\s+\(.+;.+;.+\)\s*\{`), // For loop with braces
+		regexp.MustCompile(`return\s+`),               // Return statement
+		regexp.MustCompile(`=>\s*`),                   // Arrow function
+		regexp.MustCompile(`::\w+`),                   // Scope resolution
 	}
 
 	// Log patterns
 	logRegexes = []*regexp.Regexp{
-		regexp.MustCompile(`\d{4}-\d{2}-\d{2}`),                // Date
-		regexp.MustCompile(`\d{2}:\d{2}:\d{2}`),                // Time
+		regexp.MustCompile(`\d{4}-\d{2}-\d{2}`),                 // Date
+		regexp.MustCompile(`\d{2}:\d{2}:\d{2}`),                 // Time
 		regexp.MustCompile(`\[(INFO|WARN|ERROR|DEBUG|TRACE)\]`), // Log level
 		regexp.MustCompile(`level=(info|warn|error|debug)`),     // Log level alternative
 		regexp.MustCompile(`^\d{4}/\d{2}/\d{2}`),                // Date alternative

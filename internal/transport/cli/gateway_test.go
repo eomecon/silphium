@@ -249,7 +249,7 @@ func TestChatExitsWhenCancelledAtPrompt(t *testing.T) {
 // after a restart, the interrupted row is visible but marked as not replayed.
 func TestResumeBannerFlagsInterruptedTurn(t *testing.T) {
 	st := newFakeStore()
-	session, err := st.CreateSession(context.Background(), "会话")
+	session, err := st.CreateSession(context.Background(), "会话", "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}

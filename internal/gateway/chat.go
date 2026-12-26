@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -27,12 +30,12 @@ type chatSession struct {
 
 // chatTurn is the JSON shape for a single turn.
 type chatTurn struct {
-	ID         string    `json:"id"`
-	Seq        int       `json:"seq"`
-	Role       string    `json:"role"`
-	Content    string    `json:"content"`
-	CreatedAt  time.Time `json:"created_at"`
-	Memories   []string  `json:"memories,omitempty"`
+	ID        string    `json:"id"`
+	Seq       int       `json:"seq"`
+	Role      string    `json:"role"`
+	Content   string    `json:"content"`
+	CreatedAt time.Time `json:"created_at"`
+	Memories  []string  `json:"memories,omitempty"`
 }
 
 // createSessionRequest is the JSON body for POST /api/chat/sessions.
@@ -40,6 +43,7 @@ type createSessionRequest struct {
 	Title      string `json:"title,omitempty"`
 	CLIProfile string `json:"cli_profile,omitempty"`
 	Model      string `json:"model,omitempty"`
+	Path       string `json:"path,omitempty"`
 }
 
 // turnRequest is the JSON body for POST /api/chat/sessions/:id/turns.
@@ -52,6 +56,18 @@ type turnRequest struct {
 type switchCLIRequest struct {
 	SessionID  string `json:"session_id"`
 	CLIProfile string `json:"cli_profile"`
+}
+
+// updateSessionRequest is the JSON body for PATCH /api/chat/sessions/{id}.
+type updateSessionRequest struct {
+	Path string `json:"path"`
+}
+
+// dirEntry is one item in a directory listing.
+type dirEntry struct {
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	IsDir bool   `json:"is_dir"`
 }
 
 // cliProfile describes one available CLI integration.
@@ -119,6 +135,9 @@ func (s *Server) listChatSessions(w http.ResponseWriter, r *http.Request) {
 		result = append(result, chatSession{
 			ID:           sess.ID,
 			Title:        sess.Title,
+			CLIProfile:   sess.CLIProfile,
+			Model:        sess.Model,
+			Path:         sess.Path,
 			CreatedAt:    sess.CreatedAt,
 			LastActiveAt: sess.LastActiveAt,
 			TurnCount:    sess.Turns,
@@ -136,14 +155,31 @@ func (s *Server) listChatSessions(w http.ResponseWriter, r *http.Request) {
 
 // createChatSession creates a new session.
 func (s *Server) createChatSession(w http.ResponseWriter, r *http.Request) {
+	if !requireSameOrigin(w, r) {
+		return
+	}
 	var req createSessionRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 
+	path := strings.TrimSpace(req.Path)
+	if path != "" {
+		resolved, err := resolveDirectory(path)
+		if err != nil {
+			writeAPIError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		path = resolved
+	}
+	if req.CLIProfile != "" && !isKnownCLIProfile(req.CLIProfile) {
+		writeAPIError(w, http.StatusBadRequest, "unknown cli_profile")
+		return
+	}
+
 	ctx := r.Context()
-	sess, err := s.store.CreateSession(ctx, req.Title)
+	sess, err := s.store.CreateSession(ctx, req.Title, path)
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -187,6 +223,9 @@ func (s *Server) handleChatSession(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		s.getChatSession(w, r, id)
 	case http.MethodDelete:
+		if !requireSameOrigin(w, r) {
+			return
+		}
 		s.deleteChatSession(w, r, id)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -295,10 +334,7 @@ func (s *Server) listChatTurns(w http.ResponseWriter, r *http.Request, id string
 
 	result := make([]chatTurn, 0, len(turns))
 	for _, t := range turns {
-		memories := make([]string, 0, len(t.Memories))
-		for _, m := range t.Memories {
-			memories = append(memories, m)
-		}
+		memories := append(make([]string, 0, len(t.Memories)), t.Memories...)
 		result = append(result, chatTurn{
 			ID:        t.ID,
 			Seq:       t.Seq,
@@ -317,6 +353,9 @@ func (s *Server) listChatTurns(w http.ResponseWriter, r *http.Request, id string
 
 // createChatTurn sends a message and gets a response, optionally streaming via SSE.
 func (s *Server) createChatTurn(w http.ResponseWriter, r *http.Request, id string) {
+	if !requireSameOrigin(w, r) {
+		return
+	}
 	var req turnRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "invalid JSON")
@@ -565,7 +604,7 @@ func (s *Server) syncChatTurn(w http.ResponseWriter, r *http.Request, sess store
 // writeSSEEvent writes one SSE event.
 func (s *Server) writeSSEEvent(w http.ResponseWriter, flusher http.Flusher, event string, data any) {
 	jsonData, _ := json.Marshal(data)
-	fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, jsonData)
+	_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, jsonData)
 	flusher.Flush()
 }
 
@@ -599,10 +638,18 @@ func (s *Server) handleChatCLIProfiles(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// isKnownCLIProfile reports whether id is a supported CLI integration.
+func isKnownCLIProfile(id string) bool {
+	return id == "qodercn"
+}
+
 // handleChatSwitchCLI switches the CLI profile for a session.
 func (s *Server) handleChatSwitchCLI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !requireSameOrigin(w, r) {
 		return
 	}
 
@@ -613,6 +660,10 @@ func (s *Server) handleChatSwitchCLI(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.SessionID == "" || req.CLIProfile == "" {
 		writeAPIError(w, http.StatusBadRequest, "session_id and cli_profile are required")
+		return
+	}
+	if !isKnownCLIProfile(req.CLIProfile) {
+		writeAPIError(w, http.StatusBadRequest, "unknown cli_profile")
 		return
 	}
 
@@ -631,6 +682,70 @@ func (s *Server) handleChatSwitchCLI(w http.ResponseWriter, r *http.Request) {
 		"success":     true,
 		"session_id":  req.SessionID,
 		"cli_profile": req.CLIProfile,
+	})
+}
+
+// updateChatSession updates a session's fields (currently only path).
+func (s *Server) updateChatSession(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "" {
+		writeAPIError(w, http.StatusBadRequest, "missing session id")
+		return
+	}
+	if s.store == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "chat storage not configured")
+		return
+	}
+	if r.Method != http.MethodPatch {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !requireSameOrigin(w, r) {
+		return
+	}
+
+	var req updateSessionRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+
+	path := strings.TrimSpace(req.Path)
+	if path != "" {
+		resolved, err := resolveDirectory(path)
+		if err != nil {
+			writeAPIError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		path = resolved
+	}
+
+	ctx := r.Context()
+	sess, err := s.store.UpdateSessionPath(ctx, id, path)
+	if err != nil {
+		if errors.Is(err, store.ErrSessionNotFound) {
+			writeAPIError(w, http.StatusNotFound, "session not found")
+			return
+		}
+		writeAPIError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	turnCount := 0
+	if turns, err := s.store.Turns(ctx, id); err == nil {
+		turnCount = len(turns)
+	}
+
+	writeAPIJSON(w, http.StatusOK, chatSession{
+		ID:           sess.ID,
+		Title:        sess.Title,
+		CLIProfile:   sess.CLIProfile,
+		Model:        sess.Model,
+		Path:         sess.Path,
+		CreatedAt:    sess.CreatedAt,
+		LastActiveAt: sessionLastActive(sess),
+		TurnCount:    turnCount,
+		Archived:     sess.Archived,
 	})
 }
 
@@ -654,4 +769,83 @@ func sessionLastActive(sess store.Session) time.Time {
 		return *sess.LastActiveAt
 	}
 	return sess.CreatedAt
+}
+
+// resolveDirectory validates that path names an existing directory and returns
+// its cleaned absolute form. Errors are safe to show to the user.
+func resolveDirectory(path string) (string, error) {
+	path = strings.TrimSpace(path)
+	if path == "~" || strings.HasPrefix(path, "~/") || strings.HasPrefix(path, "~\\") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", errors.New("目录不存在或无法访问")
+		}
+		if path == "~" {
+			path = home
+		} else {
+			path = filepath.Join(home, path[2:])
+		}
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", errors.New("目录不存在或无法访问")
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return "", errors.New("目录不存在或无法访问")
+	}
+	if !info.IsDir() {
+		return "", errors.New("路径不是目录")
+	}
+	return filepath.Clean(abs), nil
+}
+
+// listDirectory lists the contents of a directory path.
+func (s *Server) listDirectory(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimSpace(r.URL.Query().Get("path"))
+	if path == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			writeAPIError(w, http.StatusBadRequest, "无法读取目录")
+			return
+		}
+		path = home
+	}
+
+	resolved, err := resolveDirectory(path)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	entries, err := os.ReadDir(resolved)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "无法读取目录")
+		return
+	}
+
+	result := make([]dirEntry, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		result = append(result, dirEntry{
+			Name:  name,
+			Path:  filepath.Join(resolved, name),
+			IsDir: entry.IsDir(),
+		})
+	}
+
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].IsDir != result[j].IsDir {
+			return result[i].IsDir
+		}
+		return strings.ToLower(result[i].Name) < strings.ToLower(result[j].Name)
+	})
+
+	writeAPIJSON(w, http.StatusOK, map[string]any{
+		"path":    resolved,
+		"entries": result,
+	})
 }

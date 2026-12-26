@@ -76,9 +76,10 @@ type Server struct {
 type ChatStore interface {
 	Sessions(ctx context.Context, limit int) ([]store.SessionSummary, error)
 	Session(ctx context.Context, id string) (store.Session, error)
-	CreateSession(ctx context.Context, title string) (store.Session, error)
+	CreateSession(ctx context.Context, title string, path string) (store.Session, error)
 	DeleteSession(ctx context.Context, id string) error
 	UpdateSessionChat(ctx context.Context, id, cliProfile, model string) (store.Session, error)
+	UpdateSessionPath(ctx context.Context, id, path string) (store.Session, error)
 	Turns(ctx context.Context, sessionID string) ([]store.Turn, error)
 	ContextTurns(ctx context.Context, sessionID string, limit int) ([]store.Turn, error)
 	AppendTurn(ctx context.Context, sessionID, role, content string, interrupted bool) (store.Turn, error)
@@ -422,7 +423,9 @@ const gatewayTokenHeader = "X-Silphium-Token"
 // guard enforces the gateway's access policy:
 //   - /health and the /auth/* login endpoints never require a token.
 //   - local (loopback) requests never require a token: this is a single-user
-//     machine, so processes on the gateway host are already trusted.
+//     machine, so processes on the gateway host are already trusted. The Host
+//     header must also be a loopback name so a DNS-rebound browser request
+//     cannot borrow loopback trust.
 //   - when auth is enabled (gateway.token set, or gateway.auth = "device"),
 //     remote requests to every other route — including /stats and /ui —
 //     require either the static token or a token issued by device_code login.
@@ -438,7 +441,8 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		}
 		rt := s.rt.Load()
 		authenticated := s.consumeGatewayCredential(r, rt.token)
-		if !rt.authRequired || r.URL.Path == "/health" || isLoopbackRequest(r) || authenticated {
+		localRequest := isLoopbackRequest(r) && isLoopbackHostHeader(r.Host)
+		if !rt.authRequired || r.URL.Path == "/health" || localRequest || authenticated {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -468,6 +472,21 @@ func isLoopbackRequest(r *http.Request) bool {
 	}
 	ip := net.ParseIP(strings.Trim(host, "[]"))
 	return ip != nil && ip.IsLoopback()
+}
+
+// isLoopbackHostHeader reports whether the request Host header names a
+// loopback host (with or without a port).
+func isLoopbackHostHeader(hostport string) bool {
+	host := strings.TrimSpace(hostport)
+	if host == "" {
+		return false
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	} else if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = strings.Trim(host, "[]")
+	}
+	return service.IsLoopbackHost(host)
 }
 
 // consumeGatewayCredential checks X-Silphium-Token, Authorization: Bearer and
@@ -656,11 +675,13 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/chat/sessions", s.handleChatSessions)
 	mux.HandleFunc("POST /api/chat/sessions", s.handleChatSessions)
 	mux.HandleFunc("GET /api/chat/sessions/{id}", s.handleChatSession)
+	mux.HandleFunc("PATCH /api/chat/sessions/{id}", s.updateChatSession)
 	mux.HandleFunc("DELETE /api/chat/sessions/{id}", s.handleChatSession)
 	mux.HandleFunc("GET /api/chat/sessions/{id}/turns", s.handleChatTurns)
 	mux.HandleFunc("POST /api/chat/sessions/{id}/turns", s.handleChatTurns)
 	mux.HandleFunc("GET /api/chat/cli-profiles", s.handleChatCLIProfiles)
 	mux.HandleFunc("POST /api/chat/switch-cli", s.handleChatSwitchCLI)
+	mux.HandleFunc("GET /api/chat/directories", s.listDirectory)
 
 	// Bare root serves the dashboard; other unmatched paths 404 instead of
 	// silently returning HTML 200 to an API client with a wrong endpoint.
@@ -872,7 +893,7 @@ func (s *Server) proxy(
 	}()
 
 	// Read request body with a cap so a runaway client cannot exhaust memory.
-	defer r.Body.Close()
+	defer func() { _ = r.Body.Close() }()
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.maxBodyBytes))
 	if err != nil {
 		var maxErr *http.MaxBytesError
@@ -1026,7 +1047,7 @@ func (s *Server) proxy(
 		http.Error(w, errMsg, status)
 		return
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	retryAfterHeader = resp.Header.Get("Retry-After")
 
 	// Decide how to forward before writing headers: an SSE response needs a

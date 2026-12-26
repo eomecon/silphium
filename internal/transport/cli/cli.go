@@ -80,7 +80,7 @@ type Store interface {
 	Health(ctx context.Context) error
 	Version(ctx context.Context) (string, error)
 	SchemaStatus(ctx context.Context) (store.SchemaStatus, error)
-	CreateSession(ctx context.Context, title string) (store.Session, error)
+	CreateSession(ctx context.Context, title string, path string) (store.Session, error)
 	LatestSession(ctx context.Context) (store.Session, error)
 	Turns(ctx context.Context, sessionID string) ([]store.Turn, error)
 	ContextTurns(ctx context.Context, sessionID string, n int) ([]store.Turn, error)
@@ -229,15 +229,15 @@ func (a *App) OpenSession(ctx context.Context, opts ChatOptions) (store.Session,
 // Doctor checks connectivity and whether the schema has been applied.
 func (a *App) Doctor(ctx context.Context) error {
 	cfg := a.Store.Config()
-	fmt.Fprintf(a.Out, "地址: %s (ns=%s db=%s)\n", cfg.Endpoint, cfg.Namespace, cfg.Database)
+	_, _ = fmt.Fprintf(a.Out, "地址: %s (ns=%s db=%s)\n", cfg.Endpoint, cfg.Namespace, cfg.Database)
 
 	if err := a.Store.Health(ctx); err != nil {
 		return fmt.Errorf("数据库未连通: %w", err)
 	}
-	fmt.Fprintln(a.Out, "连通性: OK")
+	_, _ = fmt.Fprintln(a.Out, "连通性: OK")
 
 	if version, err := a.Store.Version(ctx); err == nil {
-		fmt.Fprintf(a.Out, "服务端版本: %s\n", version)
+		_, _ = fmt.Fprintf(a.Out, "服务端版本: %s\n", version)
 	}
 
 	status, err := a.Store.SchemaStatus(ctx)
@@ -251,7 +251,7 @@ func (a *App) Doctor(ctx context.Context) error {
 		return NewSchemaMissingError(cfg, status)
 	}
 
-	fmt.Fprintln(a.Out, status.Describe(cfg.Endpoint, cfg.Namespace, cfg.Database))
+	_, _ = fmt.Fprintln(a.Out, status.Describe(cfg.Endpoint, cfg.Namespace, cfg.Database))
 	return nil
 }
 
@@ -297,24 +297,24 @@ func (a *App) Chat(ctx context.Context, opts ChatOptions) error {
 			return err
 		}
 		if len(turns) == 0 {
-			fmt.Fprintf(a.Out, "续会话 %s「%s」，还没有内容。\n", session.ID, DisplayTitle(session.Title))
+			_, _ = fmt.Fprintf(a.Out, "续会话 %s「%s」，还没有内容。\n", session.ID, DisplayTitle(session.Title))
 		} else {
-			fmt.Fprintf(a.Out, "续会话 %s「%s」，已存 %d 轮，最近几条：\n",
+			_, _ = fmt.Fprintf(a.Out, "续会话 %s「%s」，已存 %d 轮，最近几条：\n",
 				session.ID, DisplayTitle(session.Title), len(turns))
 			for _, turn := range tail(turns, 6) {
-				fmt.Fprintf(a.Out, "%s: %s%s\n", roleLabel(turn.Role), ellipsis(turn.Content, 200), interruptedMark(turn))
+				_, _ = fmt.Fprintf(a.Out, "%s: %s%s\n", roleLabel(turn.Role), ellipsis(turn.Content, 200), interruptedMark(turn))
 			}
 		}
 		a.printSummaryBanner(ctx)
 	} else {
-		fmt.Fprintf(a.Out, "新会话 %s\n", session.ID)
+		_, _ = fmt.Fprintf(a.Out, "新会话 %s\n", session.ID)
 	}
 	if a.Model != "" {
-		fmt.Fprintf(a.Out, "模型: %s @ %s\n", a.Model, a.Endpoint)
+		_, _ = fmt.Fprintf(a.Out, "模型: %s @ %s\n", a.Model, a.Endpoint)
 	}
-	fmt.Fprintln(a.Out, "输入内容回车发送，/exit 退出")
+	_, _ = fmt.Fprintln(a.Out, "输入内容回车发送，/exit 退出")
 	if a.Memories != nil {
-		fmt.Fprintln(a.Out, memoryUsage)
+		_, _ = fmt.Fprintln(a.Out, memoryUsage)
 	}
 
 	// Reading happens on its own goroutine so the prompt can also react to
@@ -324,17 +324,17 @@ func (a *App) Chat(ctx context.Context, opts ChatOptions) error {
 	a.lines = lines
 
 	for {
-		fmt.Fprint(a.Out, "你> ")
+		_, _ = fmt.Fprint(a.Out, "你> ")
 		select {
 		case <-ctx.Done():
-			fmt.Fprintln(a.Out)
+			_, _ = fmt.Fprintln(a.Out)
 			a.interruptedHint()
 			a.printFarewell(ctx)
 			return ErrInterrupted
 
 		case line, ok := <-lines:
 			if !ok {
-				fmt.Fprintln(a.Out)
+				_, _ = fmt.Fprintln(a.Out)
 				err := <-readErr
 				a.printFarewell(ctx)
 				if err != nil {
@@ -357,7 +357,7 @@ func (a *App) Chat(ctx context.Context, opts ChatOptions) error {
 			}
 
 			if err := a.turn(ctx, session.ID, line); err != nil {
-				fmt.Fprintf(a.Out, "出错: %v\n", err)
+				_, _ = fmt.Fprintf(a.Out, "出错: %v\n", err)
 				a.reachabilityHint(err)
 			}
 			if ctx.Err() != nil {
@@ -402,7 +402,7 @@ func (a *App) nameFromFirstTurn(ctx context.Context, sessionID, text string) {
 	}
 	// The turn this follows may already be running on a cancelled context.
 	if err := a.Store.SetSessionTitle(context.WithoutCancel(ctx), sessionID, title); err != nil {
-		fmt.Fprintf(a.Out, "警告: 会话标题没写入（%v），不影响对话。\n", err)
+		_, _ = fmt.Fprintf(a.Out, "警告: 会话标题没写入（%v），不影响对话。\n", err)
 		return
 	}
 	a.sessionTitle = title
@@ -463,14 +463,14 @@ func (a *App) Farewell(ctx context.Context) []string {
 // printFarewell writes the exit hint to this transport's output.
 func (a *App) printFarewell(ctx context.Context) {
 	for _, line := range a.Farewell(ctx) {
-		fmt.Fprintln(a.Out, line)
+		_, _ = fmt.Fprintln(a.Out, line)
 	}
 }
 
 // interruptedHint tells the user what happened to the half-saved reply; where to
 // continue from is the farewell's job, so the two lines never disagree.
 func (a *App) interruptedHint() {
-	fmt.Fprintln(a.Out, "已中断，退出。半截回复按中断态存下了。")
+	_, _ = fmt.Fprintln(a.Out, "已中断，退出。半截回复按中断态存下了。")
 }
 
 // reachabilityHint names the endpoint when a failure already mentions it, which
@@ -480,7 +480,7 @@ func (a *App) reachabilityHint(err error) {
 	if a.Endpoint == "" || !strings.Contains(err.Error(), a.Endpoint) {
 		return
 	}
-	fmt.Fprintf(a.Out, "提示: 模型网关 %s 连不上，先确认它在跑（SILPHIUM_BASE_URL）。\n", a.Endpoint)
+	_, _ = fmt.Fprintf(a.Out, "提示: 模型网关 %s 连不上，先确认它在跑（SILPHIUM_BASE_URL）。\n", a.Endpoint)
 }
 
 // readLines feeds input lines into a channel. The goroutine outlives a
@@ -515,12 +515,12 @@ func (a *App) openSession(ctx context.Context, opts ChatOptions) (store.Session,
 	if opts.Resume {
 		session, err := a.Store.LatestSession(ctx)
 		if errors.Is(err, store.ErrNoSession) {
-			session, err = a.Store.CreateSession(ctx, "")
+			session, err = a.Store.CreateSession(ctx, "", "")
 			return session, false, err
 		}
 		return session, err == nil, err
 	}
-	session, err := a.Store.CreateSession(ctx, "")
+	session, err := a.Store.CreateSession(ctx, "", "")
 	return session, false, err
 }
 
@@ -568,10 +568,10 @@ func (a *App) turn(ctx context.Context, sessionID, text string) error {
 		// this write exists precisely when the run may be cancelled; a failed
 		// write is a warning, not a failed turn.
 		if err := a.Store.SetTurnMemories(context.WithoutCancel(ctx), userTurn.ID, ids); err != nil {
-			fmt.Fprintf(a.Out, "警告: 本轮注入的记忆没记录下来（%v），不影响对话。\n", err)
+			_, _ = fmt.Fprintf(a.Out, "警告: 本轮注入的记忆没记录下来（%v），不影响对话。\n", err)
 		}
 	})
-	fmt.Fprintln(a.Out)
+	_, _ = fmt.Fprintln(a.Out)
 
 	// Persist on a context that outlives Ctrl-C: this write exists precisely
 	// because the run died, so it must not die with the same cancellation.
@@ -588,7 +588,7 @@ func (a *App) turn(ctx context.Context, sessionID, text string) error {
 			a.extractInBackground(ctx, text, reply.String(), assistant.ID)
 		}
 		if interrupted {
-			fmt.Fprintf(a.Out, "%s：%s。半截回复已存为中断态，不进下一轮上下文。\n",
+			_, _ = fmt.Fprintf(a.Out, "%s：%s。半截回复已存为中断态，不进下一轮上下文。\n",
 				summary.label(), summary.reason)
 		}
 		return nil
@@ -650,7 +650,7 @@ func (a *App) collect(ctx context.Context, events <-chan core.Event, reply *stri
 			switch ev.Type {
 			case core.EventTextDelta:
 				reply.WriteString(ev.Text)
-				fmt.Fprint(a.Out, ev.Text)
+				_, _ = fmt.Fprint(a.Out, ev.Text)
 			case core.EventMemoryInjected:
 				// Which memories were in the prompt is what the turn row and the
 				// evaluation read, so it is recorded; it is not printed — that
@@ -675,7 +675,7 @@ func (a *App) collect(ctx context.Context, events <-chan core.Event, reply *stri
 					Arguments string `json:"arguments"`
 				}
 				if json.Unmarshal(ev.Payload, &call) == nil && call.Name != "" && call.Name != "exec_task" {
-					fmt.Fprintf(a.Out, "\n\033[2m[工具 %s %s]\033[0m\n", call.Name, call.Arguments)
+					_, _ = fmt.Fprintf(a.Out, "\n\033[2m[工具 %s %s]\033[0m\n", call.Name, call.Arguments)
 				}
 			case core.EventToolResult:
 				var result struct {
@@ -684,7 +684,7 @@ func (a *App) collect(ctx context.Context, events <-chan core.Event, reply *stri
 				}
 				if json.Unmarshal(ev.Payload, &result) == nil && result.Name != "" && result.Name != "exec_task" {
 					if !result.OK {
-						fmt.Fprint(a.Out, "\033[2m[工具返回失败]\033[0m\n")
+						_, _ = fmt.Fprint(a.Out, "\033[2m[工具返回失败]\033[0m\n")
 					}
 				}
 			case core.EventPinnedSkipped:
@@ -700,11 +700,11 @@ func (a *App) collect(ctx context.Context, events <-chan core.Event, reply *stri
 				if json.Unmarshal(ev.Payload, &skipped) != nil || len(skipped.Items) == 0 {
 					break
 				}
-				fmt.Fprintf(a.Out, "\n以下 pinned 记忆因预算（%d 字符）未注入：\n", core.PinnedBudget())
+				_, _ = fmt.Fprintf(a.Out, "\n以下 pinned 记忆因预算（%d 字符）未注入：\n", core.PinnedBudget())
 				for _, item := range skipped.Items {
-					fmt.Fprintf(a.Out, "  [%s] %s\n", item.ID, item.Content)
+					_, _ = fmt.Fprintf(a.Out, "  [%s] %s\n", item.ID, item.Content)
 				}
-				fmt.Fprintln(a.Out, "用 /mem unpin <id> 解除某条常驻，或用 /mem edit <id> 缩短正文。")
+				_, _ = fmt.Fprintln(a.Out, "用 /mem unpin <id> 解除某条常驻，或用 /mem edit <id> 缩短正文。")
 			case core.EventError:
 				failed = true
 				code, message = ev.Code, ev.Message

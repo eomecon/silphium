@@ -62,7 +62,7 @@ func (e *applyError) Error() string { return e.Err.Error() }
 // SessionVersion read behaviour against a real database (B2).
 func TestLockedSummaryReadsLockedAndLegacyTail(t *testing.T) {
 	s, ctx := freshTestStore(t)
-	session, err := s.CreateSession(ctx, "锁定读取")
+	session, err := s.CreateSession(ctx, "锁定读取", "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
@@ -135,7 +135,7 @@ func TestLockedSummaryReadsLockedAndLegacyTail(t *testing.T) {
 // locked row for the same session.
 func TestLockedSummaryUnique(t *testing.T) {
 	s, ctx := freshTestStore(t)
-	session, err := s.CreateSession(ctx, "唯一锁定")
+	session, err := s.CreateSession(ctx, "唯一锁定", "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
@@ -331,7 +331,7 @@ func seedLocked(t *testing.T, s *Store, ctx context.Context, sessionID string, v
 // the B1 non-regression after two recycles, against the real database.
 func TestLockVersionTransaction(t *testing.T) {
 	s, ctx := freshTestStore(t)
-	session, err := s.CreateSession(ctx, "锁定事务")
+	session, err := s.CreateSession(ctx, "锁定事务", "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
@@ -446,7 +446,7 @@ func TestLockVersionTransaction(t *testing.T) {
 // v3 / 5. compact_version never goes backwards.
 func TestLockVersionAfterRecyclesDoesNotRegress(t *testing.T) {
 	s, ctx := freshTestStore(t)
-	session, err := s.CreateSession(ctx, "回收后版本")
+	session, err := s.CreateSession(ctx, "回收后版本", "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
@@ -482,7 +482,7 @@ func TestLockVersionAfterRecyclesDoesNotRegress(t *testing.T) {
 // is promoted; replaying returns adopted=false; CAS failures are rejected.
 func TestAdoptLegacyTailTransaction(t *testing.T) {
 	s, ctx := freshTestStore(t)
-	session, err := s.CreateSession(ctx, "补锁")
+	session, err := s.CreateSession(ctx, "补锁", "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
@@ -556,7 +556,7 @@ func TestAdoptLegacyTailTransaction(t *testing.T) {
 // call reports adopted=false and writes nothing.
 func TestAdoptLegacyTailNoTail(t *testing.T) {
 	s, ctx := freshTestStore(t)
-	session, err := s.CreateSession(ctx, "无尾行")
+	session, err := s.CreateSession(ctx, "无尾行", "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}

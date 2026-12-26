@@ -16,7 +16,7 @@ func newEventApp(t *testing.T, budget int, sum compact.Summarizer) (*App, *fakeS
 	t.Helper()
 	st := newFakeStore()
 	out := &strings.Builder{}
-	session, err := st.CreateSession(context.Background(), "事件压缩测试")
+	session, err := st.CreateSession(context.Background(), "事件压缩测试", "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}

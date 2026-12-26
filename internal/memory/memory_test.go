@@ -499,7 +499,7 @@ func dropMemories(t *testing.T, s *store.Store, ids ...string) {
 func sourceTurn(t *testing.T, s *store.Store) (turnID, sessionID string) {
 	t.Helper()
 	ctx := context.Background()
-	session, err := s.CreateSession(ctx, "memory 测试")
+	session, err := s.CreateSession(ctx, "memory 测试", "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}

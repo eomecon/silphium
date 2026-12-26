@@ -34,7 +34,7 @@ func TestSearchTurnsFullTextAndRange(t *testing.T) {
 		t.Fatalf("ApplySchema: %v", err)
 	}
 
-	session, err := s.CreateSession(ctx, "检索会话")
+	session, err := s.CreateSession(ctx, "检索会话", "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}

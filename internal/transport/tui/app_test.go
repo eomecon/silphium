@@ -36,7 +36,7 @@ func (s *fakeStore) SchemaStatus(context.Context) (store.SchemaStatus, error) {
 	return store.SchemaStatus{}, nil
 }
 
-func (s *fakeStore) CreateSession(context.Context, string) (store.Session, error) {
+func (s *fakeStore) CreateSession(context.Context, string, string) (store.Session, error) {
 	return store.Session{ID: "session:1"}, nil
 }
 

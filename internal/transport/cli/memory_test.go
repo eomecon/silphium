@@ -544,8 +544,8 @@ func TestTruncateDisplay(t *testing.T) {
 		{"short", 10, "short"},
 		{"exactly10c", 10, "exactly10c"},
 		{"this is longer than 10", 10, "this is l…"},
-		{"中文测试标题超过二十列", 10, "中文测试…"}, // 4 Chinese chars = 8 cols + "…" = 9 cols
-		{"混合 mixed 标题", 10, "混合 mixe…"},   // "混合 " = 4 cols + "mixed" = 5 cols = 9 cols + "…" = 10 cols
+		{"中文测试标题超过二十列", 10, "中文测试…"},    // 4 Chinese chars = 8 cols + "…" = 9 cols
+		{"混合 mixed 标题", 10, "混合 mixe…"}, // "混合 " = 4 cols + "mixed" = 5 cols = 9 cols + "…" = 10 cols
 	}
 
 	for _, tt := range tests {
@@ -580,12 +580,18 @@ func TestListSessionsCommand(t *testing.T) {
 	app, st, out, _ := newTestApp(t)
 
 	// Create a few sessions with turns
-	s1, _ := st.CreateSession(context.Background(), "会话一")
-	st.AppendTurn(context.Background(), s1.ID, "user", "问题一", false)
-	st.AppendTurn(context.Background(), s1.ID, "assistant", "回答一", false)
+	s1, _ := st.CreateSession(context.Background(), "会话一", "")
+	if _, err := st.AppendTurn(context.Background(), s1.ID, "user", "问题一", false); err != nil {
+		t.Fatalf("append turn: %v", err)
+	}
+	if _, err := st.AppendTurn(context.Background(), s1.ID, "assistant", "回答一", false); err != nil {
+		t.Fatalf("append turn: %v", err)
+	}
 
-	s2, _ := st.CreateSession(context.Background(), "会话二")
-	st.AppendTurn(context.Background(), s2.ID, "user", "问题二", false)
+	s2, _ := st.CreateSession(context.Background(), "会话二", "")
+	if _, err := st.AppendTurn(context.Background(), s2.ID, "user", "问题二", false); err != nil {
+		t.Fatalf("append turn: %v", err)
+	}
 
 	// Run /sessions command
 	app.Command(context.Background(), "/sessions")

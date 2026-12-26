@@ -31,7 +31,7 @@ func newCompactApp(t *testing.T, budget int, sum compact.Summarizer) (*App, *fak
 	t.Helper()
 	st := newFakeStore()
 	out := &strings.Builder{}
-	session, err := st.CreateSession(context.Background(), "压缩测试")
+	session, err := st.CreateSession(context.Background(), "压缩测试", "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
@@ -192,7 +192,7 @@ func TestNoCompactorKeepsTheOldWindow(t *testing.T) {
 	app, st, _, _ := newTestApp(t)
 	app.MaxTurns = 4
 	app.Core = answeringCore("ok")
-	session, err := st.CreateSession(context.Background(), "echo")
+	session, err := st.CreateSession(context.Background(), "echo", "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}

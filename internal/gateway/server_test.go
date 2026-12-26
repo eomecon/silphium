@@ -81,7 +81,9 @@ func TestHealthCountsRequests(t *testing.T) {
 	srv.handleHealth(w, httptest.NewRequest("GET", "/health", nil))
 
 	var health map[string]interface{}
-	json.Unmarshal(w.Body.Bytes(), &health)
+	if err := json.Unmarshal(w.Body.Bytes(), &health); err != nil {
+		t.Fatalf("decode health response: %v", err)
+	}
 	if health["requests"] != float64(5) {
 		t.Errorf("requests = %v, want 5", health["requests"])
 	}
@@ -127,7 +129,7 @@ func TestHandleChatCompletionsForwardsToUpstream(t *testing.T) {
 		receivedBody, _ = io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"id":"chatcmpl-1","choices":[]}`))
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-1","choices":[]}`))
 	}))
 	defer upstream.Close()
 
@@ -162,7 +164,7 @@ func TestHandleChatCompletionsCompressesToolOutput(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receivedBody, _ = io.ReadAll(r.Body)
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"ok":true}`))
+		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer upstream.Close()
 
@@ -199,7 +201,7 @@ func TestHandleAnthropicMessagesCompressesToolResults(t *testing.T) {
 		receivedPath = r.URL.Path
 		receivedBody, _ = io.ReadAll(r.Body)
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"ok":true}`))
+		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer upstream.Close()
 
@@ -272,7 +274,7 @@ func TestHandleAnthropicMessagesProxiesUntouchedWhenSmall(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receivedBody, _ = io.ReadAll(r.Body)
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"ok":true}`))
+		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer upstream.Close()
 
@@ -305,10 +307,10 @@ func TestHandleChatCompletionsSSEStreaming(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		flusher := w.(http.Flusher)
 		for i := 0; i < 3; i++ {
-			w.Write([]byte("data: {\"chunk\":" + string(rune('0'+i)) + "}\n\n"))
+			_, _ = w.Write([]byte("data: {\"chunk\":" + string(rune('0'+i)) + "}\n\n"))
 			flusher.Flush()
 		}
-		w.Write([]byte("data: [DONE]\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
 	}))
 	defer upstream.Close()
 
@@ -385,11 +387,11 @@ func TestSSEStreamLongerThanHeaderTimeoutStillFlows(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		flusher := w.(http.Flusher)
 		for i := 0; i < 3; i++ {
-			w.Write([]byte("data: {\"chunk\":1}\n\n"))
+			_, _ = w.Write([]byte("data: {\"chunk\":1}\n\n"))
 			flusher.Flush()
 			time.Sleep(30 * time.Millisecond)
 		}
-		w.Write([]byte("data: [DONE]\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
 	}))
 	defer upstream.Close()
 
@@ -453,7 +455,7 @@ func TestProxyDropsHopByHopHeaders(t *testing.T) {
 		w.Header().Set("Proxy-Authenticate", "Basic")
 		w.Header().Set("X-End-To-End", "kept")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"ok":true}`))
+		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer upstream.Close()
 
@@ -527,7 +529,7 @@ func TestReloadAppliesUpstreamAndCompression(t *testing.T) {
 			*counter++
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`{"ok":true}`))
+			_, _ = w.Write([]byte(`{"ok":true}`))
 		}))
 	}
 	upstreamA := okUpstream(&hitsA)
@@ -607,7 +609,7 @@ func TestProxyMetricsCountResponseBytes(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(body))
+		_, _ = w.Write([]byte(body))
 	}))
 	defer upstream.Close()
 
@@ -638,7 +640,7 @@ func TestHandleResponsesProxiesAndCompresses(t *testing.T) {
 		receivedBody, _ = io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"ok":true}`))
+		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer upstream.Close()
 
@@ -717,7 +719,7 @@ func TestSSEResponseWithoutFlusherFailsCleanly(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("data: {}\n\n"))
+		_, _ = w.Write([]byte("data: {}\n\n"))
 	}))
 	defer upstream.Close()
 
@@ -768,7 +770,7 @@ func TestStartReturnsListenError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 
 	cfg := newTestConfig("http://127.0.0.1:1")
 	cfg.Host = "127.0.0.1"
@@ -813,7 +815,7 @@ func TestGuardTokenAuth(t *testing.T) {
 		headers <- r.Header.Clone()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"ok":true}`))
+		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer upstream.Close()
 
@@ -910,6 +912,7 @@ func TestGuardTokenAuth(t *testing.T) {
 	for _, path := range []string{"/ui/", "/stats"} {
 		req := httptest.NewRequest("GET", path, nil)
 		req.RemoteAddr = "127.0.0.1:12345"
+		req.Host = "127.0.0.1:20188"
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
@@ -922,16 +925,26 @@ func TestGuardTokenAuth(t *testing.T) {
 	}{{"/", http.StatusFound}, {"/ui", http.StatusMovedPermanently}} {
 		req := httptest.NewRequest("GET", tc.path, nil)
 		req.RemoteAddr = "127.0.0.1:12345"
+		req.Host = "localhost:20188"
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
 		if w.Code != tc.code || w.Header().Get("Location") != "/ui/" {
 			t.Errorf("%s loopback = %d %q, want %d /ui/", tc.path, w.Code, w.Header().Get("Location"), tc.code)
 		}
 	}
+	rebound := httptest.NewRequest("GET", "/stats", nil)
+	rebound.RemoteAddr = "127.0.0.1:12345"
+	rebound.Host = "attacker.example:20188"
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, rebound)
+	if w.Code != http.StatusUnauthorized {
+		t.Errorf("rebound Host loopback status = %d, want 401", w.Code)
+	}
 	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"t","messages":[]}`))
 	req.RemoteAddr = "127.0.0.1:12345"
+	req.Host = "127.0.0.1:20188"
 	req.Header.Set("Authorization", "Bearer s3cret-token")
-	w := httptest.NewRecorder()
+	w = httptest.NewRecorder()
 	h.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("loopback API status = %d, want 200", w.Code)
@@ -944,7 +957,7 @@ func TestGuardTokenAuth(t *testing.T) {
 func TestGuardAdminEndpointsTokenGated(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"ok":true}`))
+		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer upstream.Close()
 
@@ -997,7 +1010,7 @@ func TestGuardAdminEndpointsTokenGated(t *testing.T) {
 func TestGuardNoTokenBackwardCompatible(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"ok":true}`))
+		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer upstream.Close()
 
@@ -1028,7 +1041,7 @@ func TestGuardNoTokenBackwardCompatible(t *testing.T) {
 func TestGuardReloadAppliesToken(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"ok":true}`))
+		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer upstream.Close()
 
@@ -1077,10 +1090,10 @@ func TestAnthropicMessagesBridgesSSEToOpenAIProvider(t *testing.T) {
 		_ = json.Unmarshal(body, &receivedBody)
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
-		io.WriteString(w, "data: {\"id\":\"chatcmpl-1\",\"model\":\"deepseek\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":null}]}\n\n")
-		io.WriteString(w, "data: {\"id\":\"chatcmpl-1\",\"model\":\"deepseek\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
-		io.WriteString(w, "data: {\"id\":\"chatcmpl-1\",\"model\":\"deepseek\",\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2,\"total_tokens\":7}}\n\n")
-		io.WriteString(w, "data: [DONE]\n\n")
+		_, _ = io.WriteString(w, "data: {\"id\":\"chatcmpl-1\",\"model\":\"deepseek\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":null}]}\n\n")
+		_, _ = io.WriteString(w, "data: {\"id\":\"chatcmpl-1\",\"model\":\"deepseek\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+		_, _ = io.WriteString(w, "data: {\"id\":\"chatcmpl-1\",\"model\":\"deepseek\",\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2,\"total_tokens\":7}}\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
 	}))
 	defer upstream.Close()
 
@@ -1142,11 +1155,11 @@ func TestAnthropicMessagesBridgesNonStreamAndErrors(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		if mode == "error" {
 			w.WriteHeader(http.StatusBadRequest)
-			io.WriteString(w, `{"error":{"message":"unknown model","type":"invalid_request_error","code":"model_not_found"}}`)
+			_, _ = io.WriteString(w, `{"error":{"message":"unknown model","type":"invalid_request_error","code":"model_not_found"}}`)
 			return
 		}
 		w.WriteHeader(http.StatusOK)
-		io.WriteString(w, `{"id":"chatcmpl-2","model":"deepseek","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}`)
+		_, _ = io.WriteString(w, `{"id":"chatcmpl-2","model":"deepseek","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}`)
 	}))
 	defer upstream.Close()
 
@@ -1205,7 +1218,7 @@ func TestChatCompletionsBridgesToAnthropicProvider(t *testing.T) {
 		body, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(body, &receivedBody)
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"id":"msg_1","model":"claude","content":[{"type":"text","text":"hi back"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":2}}`)
+		_, _ = io.WriteString(w, `{"id":"msg_1","model":"claude","content":[{"type":"text","text":"hi back"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":2}}`)
 	}))
 	defer upstream.Close()
 
@@ -1265,7 +1278,7 @@ func (w *noFlushResponseWriter) WriteHeader(status int)      { w.status = status
 func TestAnthropicMessagesStreamsJSONFallbackToSSE(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"id":"chatcmpl-3","model":"deepseek","choices":[{"index":0,"message":{"role":"assistant","content":"fallback","tool_calls":[{"id":"call_1","type":"function","function":{"name":"ls","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}`)
+		_, _ = io.WriteString(w, `{"id":"chatcmpl-3","model":"deepseek","choices":[{"index":0,"message":{"role":"assistant","content":"fallback","tool_calls":[{"id":"call_1","type":"function","function":{"name":"ls","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}`)
 	}))
 	defer upstream.Close()
 
@@ -1297,7 +1310,7 @@ func TestAnthropicMessagesStreamsJSONFallbackToSSE(t *testing.T) {
 func TestBridgeStreamWritesErrorEventOnUpstreamStreamError(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		io.WriteString(w, "data: {\"error\":{\"message\":\"quota exceeded\",\"type\":\"insufficient_quota\"}}\n\n")
+		_, _ = io.WriteString(w, "data: {\"error\":{\"message\":\"quota exceeded\",\"type\":\"insufficient_quota\"}}\n\n")
 	}))
 	defer upstream.Close()
 
@@ -1325,7 +1338,7 @@ func TestBridgeStreamWritesErrorEventOnUpstreamStreamError(t *testing.T) {
 func TestBridgeNonStreamReturnsConvertedErrorForInvalidUpstreamJSON(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, "not json")
+		_, _ = io.WriteString(w, "not json")
 	}))
 	defer upstream.Close()
 
@@ -1398,7 +1411,7 @@ func TestBridgeHandlesUpstreamBodyReadErrors(t *testing.T) {
 func TestBridgeStreamJSONFallbackInvalidBody(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, "not json")
+		_, _ = io.WriteString(w, "not json")
 	}))
 	defer upstream.Close()
 

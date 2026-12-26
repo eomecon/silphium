@@ -131,7 +131,7 @@ func (c *recordingClient) Stream(_ context.Context, req llm.Request) (<-chan llm
 func runReplay(sc replayScenario, outDir string) (replayMetrics, error) {
 	ctx := context.Background()
 	st := newFakeStore()
-	session, err := st.CreateSession(ctx, "回放 "+sc.Name)
+	session, err := st.CreateSession(ctx, "回放 "+sc.Name, "")
 	if err != nil {
 		return replayMetrics{}, err
 	}

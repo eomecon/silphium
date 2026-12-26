@@ -34,7 +34,7 @@ func TestTurnMemoriesRoundTrip(t *testing.T) {
 		t.Fatalf("ApplySchema: %v", err)
 	}
 
-	session, err := s.CreateSession(ctx, "注入记录测试会话")
+	session, err := s.CreateSession(ctx, "注入记录测试会话", "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
@@ -135,7 +135,7 @@ func TestTaskRunRoundTrip(t *testing.T) {
 		t.Fatalf("ApplySchema: %v", err)
 	}
 
-	session, err := s.CreateSession(ctx, "task_run 测试会话")
+	session, err := s.CreateSession(ctx, "task_run 测试会话", "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}

@@ -116,6 +116,9 @@ type Workspace struct {
 type SessionSummary struct {
 	ID           string
 	Title        string
+	CLIProfile   string
+	Model        string
+	Path         string
 	CreatedAt    time.Time
 	LastActiveAt time.Time
 	Turns        int
@@ -197,13 +200,18 @@ func (s *Store) Version(ctx context.Context) (string, error) {
 }
 
 // CreateSession creates a session and returns it.
-func (s *Store) CreateSession(ctx context.Context, title string) (Session, error) {
+func (s *Store) CreateSession(ctx context.Context, title string, path string) (Session, error) {
 	if title == "" {
 		title = "新会话"
 	}
-	rows, err := list[sessionRow](ctx, s.db,
-		`CREATE session SET title = $title, created_at = time::now(), last_active_at = time::now(), archived = false;`,
-		map[string]any{"title": title})
+	params := map[string]any{"title": title}
+	query := `CREATE session SET title = $title, created_at = time::now(), last_active_at = time::now(), archived = false`
+	if path != "" {
+		query += `, path = $path`
+		params["path"] = path
+	}
+	query += `;`
+	rows, err := list[sessionRow](ctx, s.db, query, params)
 	if err != nil {
 		return Session{}, err
 	}
@@ -319,6 +327,21 @@ func (s *Store) UpdateSessionChat(ctx context.Context, id, cliProfile, model str
 	return rows[0].session(), nil
 }
 
+// UpdateSessionPath updates the project directory for a session.
+// An empty path clears the binding (chat-only mode).
+func (s *Store) UpdateSessionPath(ctx context.Context, id, path string) (Session, error) {
+	params := map[string]any{"sid": id, "path": path}
+	query := `UPDATE type::record($sid) SET path = $path RETURN AFTER;`
+	rows, err := list[sessionRow](ctx, s.db, query, params)
+	if err != nil {
+		return Session{}, err
+	}
+	if len(rows) == 0 {
+		return Session{}, ErrSessionNotFound
+	}
+	return rows[0].session(), nil
+}
+
 // DeleteSession removes one session row. Turns are not touched: the only caller
 // deletes a session that never had a turn, and history is append-only on
 // purpose.
@@ -365,7 +388,7 @@ func (s *Store) Sessions(ctx context.Context, limit int) ([]SessionSummary, erro
 		limit = DefaultSessionListLimit
 	}
 	rows, err := list[sessionListRow](ctx, s.db, `
-		SELECT id, title, created_at, last_active_at, archived,
+		SELECT id, title, cli_profile, model, path, created_at, last_active_at, archived,
 		       (SELECT count() FROM turn WHERE session = $parent.id GROUP ALL)[0].count AS turns
 		FROM session ORDER BY last_active_at DESC LIMIT $limit;`,
 		map[string]any{"limit": limit})
@@ -830,6 +853,9 @@ func (r sessionRow) session() Session {
 type sessionListRow struct {
 	ID           *models.RecordID `json:"id,omitempty"`
 	Title        string           `json:"title"`
+	CLIProfile   string           `json:"cli_profile"`
+	Model        string           `json:"model"`
+	Path         string           `json:"path"`
 	CreatedAt    time.Time        `json:"created_at"`
 	LastActiveAt *time.Time       `json:"last_active_at"`
 	Archived     bool             `json:"archived"`
@@ -840,10 +866,13 @@ type sessionListRow struct {
 
 func (r sessionListRow) summary() SessionSummary {
 	summary := SessionSummary{
-		ID:        recordID(r.ID),
-		Title:     r.Title,
-		CreatedAt: r.CreatedAt,
-		Archived:  r.Archived,
+		ID:         recordID(r.ID),
+		Title:      r.Title,
+		CLIProfile: r.CLIProfile,
+		Model:      r.Model,
+		Path:       r.Path,
+		CreatedAt:  r.CreatedAt,
+		Archived:   r.Archived,
 	}
 	// A row that predates last_active_at still belongs in the list; its creation
 	// time is the honest fallback, matching the schema backfill.

@@ -45,13 +45,13 @@ func (s *fakeStore) SchemaStatus(context.Context) (store.SchemaStatus, error) {
 	return s.status, nil
 }
 
-func (s *fakeStore) CreateSession(_ context.Context, title string) (store.Session, error) {
+func (s *fakeStore) CreateSession(_ context.Context, title string, path string) (store.Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if title == "" {
 		title = "新会话"
 	}
-	session := store.Session{ID: fmt.Sprintf("session:%d", len(s.sessions)), Title: title}
+	session := store.Session{ID: fmt.Sprintf("session:%d", len(s.sessions)), Title: title, Path: path}
 	s.sessions = append(s.sessions, session)
 	return session, nil
 }
@@ -437,7 +437,7 @@ func newTestApp(t *testing.T) (*App, *fakeStore, *bytes.Buffer, store.Session) {
 	t.Helper()
 	st := newFakeStore()
 	out := &bytes.Buffer{}
-	session, err := st.CreateSession(context.Background(), "测试会话")
+	session, err := st.CreateSession(context.Background(), "测试会话", "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}

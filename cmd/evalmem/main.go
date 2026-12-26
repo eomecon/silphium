@@ -143,7 +143,7 @@ func runCase(ctx context.Context, c Case, e *env) (result, error) {
 	if err := wipe(ctx, e.store); err != nil {
 		return result{}, err
 	}
-	session, err := e.store.CreateSession(ctx, "eval:"+c.Name)
+	session, err := e.store.CreateSession(ctx, "eval:"+c.Name, "")
 	if err != nil {
 		return result{}, fmt.Errorf("建会话失败: %w", err)
 	}
@@ -187,7 +187,7 @@ func runCase(ctx context.Context, c Case, e *env) (result, error) {
 		}
 	}
 
-	if _, err := e.store.CreateSession(ctx, "eval:"+c.Name+" 提问"); err != nil {
+	if _, err := e.store.CreateSession(ctx, "eval:"+c.Name+" 提问", ""); err != nil {
 		return result{}, fmt.Errorf("建提问会话失败: %w", err)
 	}
 	e.rec.clearStream()
