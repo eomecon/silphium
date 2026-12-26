@@ -1019,12 +1019,18 @@ details.collapsible>.collapsible-body{padding:0 0 20px}
   align-self:flex-start;
 }
 .chat-bubble.user{
-  background:var(--accent);
-  color:#07101e;
+  background:var(--panel-2);
   align-self:flex-end;
 }
 .chat-bubble.assistant.error{
   border:1px solid var(--bad);
+}
+.chat-role{
+  font-size:11px;
+  color:var(--muted);
+  margin-bottom:4px;
+  text-transform:uppercase;
+  letter-spacing:.05em;
 }
 .chat-interrupted{
   margin-left:6px;

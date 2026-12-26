@@ -48,7 +48,7 @@ export function AppShell() {
     document.title = isObservability
       ? "观测 · Silphium Gateway"
       : isChat
-        ? "聊天 · Silphium Gateway"
+        ? "工作区 · Silphium Gateway"
         : isSettings
           ? "模型 · Silphium Gateway"
           : "Silphium Gateway";
@@ -150,9 +150,9 @@ export function AppShell() {
                 aria-current={isChat ? "page" : undefined}
               >
                 <svg viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="M2.5 3h11v7.5H7l-2.5 2V10.5H2.5V3z" />
+                  <path d="M2 3h12v2H2zM2 7h8v2H2zM2 11h10v2H2z" />
                 </svg>
-                <span className="side-nav-label">聊天</span>
+                <span className="side-nav-label">工作区</span>
               </Link>
             </nav>
           )}

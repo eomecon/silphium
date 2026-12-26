@@ -163,7 +163,7 @@ export function ChatPage() {
     <section className="chat-page">
       <aside className="chat-sidebar">
         <div className="chat-sidebar-head">
-          <h3>会话</h3>
+          <h3>工作区</h3>
           <button
             type="button"
             className="btn primary"
@@ -191,9 +191,9 @@ export function ChatPage() {
               }
               onClick={() => setSessionId(s.id)}
             >
-              <div className="chat-session-title">{s.title || "新会话"}</div>
+              <div className="chat-session-title">{s.title || "新工作区"}</div>
               <div className="chat-session-meta">
-                <span>{s.cli_profile || "默认"}</span>
+                <span>{s.path ? basename(s.path) : "纯聊天"}</span>
                 <span>·</span>
                 <span>{s.turn_count} 轮</span>
               </div>
@@ -203,12 +203,12 @@ export function ChatPage() {
                 className="chat-session-delete"
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (confirm("删除这个会话？")) removeSession.mutate(s.id);
+                  if (confirm("删除这个工作区？")) removeSession.mutate(s.id);
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.stopPropagation();
-                    if (confirm("删除这个会话？")) removeSession.mutate(s.id);
+                    if (confirm("删除这个工作区？")) removeSession.mutate(s.id);
                   }
                 }}
               >
@@ -217,7 +217,7 @@ export function ChatPage() {
             </button>
           ))}
           {sessionsQuery.data?.length === 0 && (
-            <div className="chat-muted">还没有会话，新建一个吧。</div>
+            <div className="chat-muted">还没有工作区，新建一个吧。</div>
           )}
         </div>
       </aside>
@@ -225,8 +225,8 @@ export function ChatPage() {
       <div className="chat-main">
         {!sessionId ? (
           <div className="chat-empty">
-            <h3>选择或新建一个会话</h3>
-            <p>左侧列出最近的会话，也可以直接新建。</p>
+            <h3>选择或新建一个工作区</h3>
+            <p>左侧列出最近的工作区，也可以直接新建。</p>
           </div>
         ) : (
           <>
@@ -243,7 +243,8 @@ export function ChatPage() {
               )}
               {turnsQuery.data?.length === 0 && (
                 <div className="chat-empty-hint">
-                  <div className="chat-empty-title">{currentSession?.title || "新会话"}</div>
+                  <div className="chat-empty-title">{currentSession?.title || "新工作区"}</div>
+                  <div>{currentSession?.path ? `项目目录：${basename(currentSession.path)}` : "纯聊天模式，未绑定项目目录"}</div>
                   <div>说点什么开始吧。Shift+Enter 换行，Enter 发送。</div>
                 </div>
               )}
@@ -329,6 +330,7 @@ export function ChatPage() {
 function TurnBubble({ turn }: { turn: ChatTurn }) {
   return (
     <div className={"chat-bubble " + turn.role}>
+      <div className="chat-role">{turn.role === "user" ? "你" : "助手"}</div>
       <div className="chat-content">
         {renderContent(turn.content)}
         {turn.interrupted && <span className="chat-interrupted">（已中断）</span>}
