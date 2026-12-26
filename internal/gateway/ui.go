@@ -353,22 +353,12 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
         </div>
       </div>
       <div class="panel">
-        <h2>按厂商统计</h2>
-        <p>按实际路由厂商汇总的 Token 与缓存命中情况。</p>
+        <h2>按厂商 / 模型统计</h2>
+        <p>按实际转发的 &lt;厂商&gt;/&lt;模型&gt; 汇总的 Token 与缓存命中情况。</p>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>厂商</th><th>请求</th><th>输入 Token</th><th>输出 Token</th><th>缓存命中</th><th>缓存写入</th><th>命中率</th></tr></thead>
-            <tbody id="vendors"><tr><td colspan="7" class="muted">暂无数据</td></tr></tbody>
-          </table>
-        </div>
-      </div>
-      <div class="panel">
-        <h2>按模型统计</h2>
-        <p>按实际转发的模型汇总的 Token 与缓存命中情况。</p>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>模型</th><th>请求</th><th>输入 Token</th><th>输出 Token</th><th>缓存命中</th><th>缓存写入</th><th>命中率</th></tr></thead>
-            <tbody id="models"><tr><td colspan="7" class="muted">暂无数据</td></tr></tbody>
+            <thead><tr><th>&lt;厂商&gt;/&lt;模型&gt;</th><th>请求</th><th>输入 Token</th><th>输出 Token</th><th>缓存命中</th><th>缓存写入</th><th>命中率</th></tr></thead>
+            <tbody id="vendor-models"><tr><td colspan="7" class="muted">暂无数据</td></tr></tbody>
           </table>
         </div>
       </div>
@@ -1428,8 +1418,7 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
           '</tr>';
         }).join("") : '<tr><td colspan="7" class="muted">暂无数据</td></tr>';
       }
-      renderTokenStats("vendors", s.by_vendor);
-      renderTokenStats("models", s.by_model);
+      renderTokenStats("vendor-models", s.by_vendor_model);
 
       var recent = Array.isArray(s.recent) ? s.recent.slice().reverse() : [];
       $("recent").innerHTML = recent.length ? recent.map(function (r) {

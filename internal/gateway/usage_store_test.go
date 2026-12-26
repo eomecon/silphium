@@ -127,16 +127,16 @@ func TestSetUsageStorePrunesOldRowsAndSeedsMetrics(t *testing.T) {
 	if s.CacheHitRate < 0.46 || s.CacheHitRate > 0.47 {
 		t.Fatalf("seeded hit rate = %v, want 70/150", s.CacheHitRate)
 	}
-	if s.ByVendor["old"] != nil {
-		t.Fatalf("expired vendor leaked into stats: %+v", s.ByVendor["old"])
+	if s.ByVendorModel["old/old-model"] != nil {
+		t.Fatalf("expired row leaked into stats: %+v", s.ByVendorModel["old/old-model"])
 	}
-	ds := s.ByVendor["deepseek"]
+	ds := s.ByVendorModel["deepseek/deepseek-chat"]
 	if ds == nil || ds.Requests != 1 || ds.PromptTokens != 100 || ds.CachedTokens != 60 {
-		t.Fatalf("deepseek stats = %+v", ds)
+		t.Fatalf("deepseek/deepseek-chat stats = %+v", ds)
 	}
-	model := s.ByModel["claude-sonnet"]
-	if model == nil || model.Requests != 1 || model.PromptTokens != 50 || model.CacheWriteTokens != 4 {
-		t.Fatalf("claude-sonnet stats = %+v", model)
+	claude := s.ByVendorModel["anthropic/claude-sonnet"]
+	if claude == nil || claude.Requests != 1 || claude.PromptTokens != 50 || claude.CacheWriteTokens != 4 {
+		t.Fatalf("anthropic/claude-sonnet stats = %+v", claude)
 	}
 }
 
@@ -220,11 +220,8 @@ func TestProxyPersistsUsageAndRestoresAfterRestart(t *testing.T) {
 	if s.PromptTokens != 100 || s.CompletionTokens != 20 || s.CachedTokens != 60 || s.CacheHitRate != 0.6 {
 		t.Fatalf("restored totals = %+v", s)
 	}
-	if ds := s.ByVendor["deepseek"]; ds == nil || ds.Requests != 1 || ds.PromptTokens != 100 {
-		t.Fatalf("restored vendor = %+v", ds)
-	}
-	if m := s.ByModel["deepseek-chat"]; m == nil || m.Requests != 1 || m.CachedTokens != 60 {
-		t.Fatalf("restored model = %+v", m)
+	if route := s.ByVendorModel["deepseek/deepseek-chat"]; route == nil || route.Requests != 1 || route.PromptTokens != 100 || route.CachedTokens != 60 {
+		t.Fatalf("restored vendor/model = %+v", route)
 	}
 }
 

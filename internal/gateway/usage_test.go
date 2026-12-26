@@ -12,7 +12,7 @@ import (
 	"github.com/eomecon/silphium/internal/service"
 )
 
-func TestMetricsTokenStatsByVendorAndModel(t *testing.T) {
+func TestMetricsTokenStatsByVendorModel(t *testing.T) {
 	m := NewMetrics(10)
 	m.RecordRequest(RequestRecord{
 		Endpoint: "/v1/chat/completions",
@@ -58,30 +58,25 @@ func TestMetricsTokenStatsByVendorAndModel(t *testing.T) {
 		t.Fatalf("global hit rate = %v, want %v", s.CacheHitRate, 150.0/350.0)
 	}
 
-	ds := s.ByVendor["deepseek"]
+	ds := s.ByVendorModel["deepseek/deepseek-chat"]
 	if ds == nil || ds.Requests != 2 || ds.PromptTokens != 150 || ds.CompletionTokens != 25 ||
 		ds.CachedTokens != 50 || ds.CacheWriteTokens != 10 {
-		t.Fatalf("deepseek stats = %+v", ds)
+		t.Fatalf("deepseek/deepseek-chat stats = %+v", ds)
 	}
 	if ds.CacheHitRate != 50.0/150.0 {
-		t.Fatalf("deepseek hit rate = %v", ds.CacheHitRate)
+		t.Fatalf("deepseek/deepseek-chat hit rate = %v", ds.CacheHitRate)
 	}
-	if s.ByVendor["unknown"] == nil || s.ByVendor["unknown"].Requests != 1 {
-		t.Fatalf("unknown vendor stats = %+v", s.ByVendor["unknown"])
+	if unknown := s.ByVendorModel["unknown/kimi-k3"]; unknown == nil || unknown.Requests != 1 || unknown.CachedTokens != 100 {
+		t.Fatalf("unknown/kimi-k3 stats = %+v", unknown)
 	}
-
-	model := s.ByModel["deepseek-chat"]
-	if model == nil || model.Requests != 2 || model.PromptTokens != 150 || model.CachedTokens != 50 {
-		t.Fatalf("deepseek-chat stats = %+v", model)
-	}
-	if kimi := s.ByModel["kimi-k3"]; kimi == nil || kimi.Requests != 1 || kimi.CachedTokens != 100 {
-		t.Fatalf("kimi-k3 stats = %+v", kimi)
+	if len(s.ByVendorModel) != 2 {
+		t.Fatalf("vendor/model keys = %v, want 2", s.ByVendorModel)
 	}
 	// Mutating the snapshot must not affect subsequent snapshots.
 	ds.PromptTokens = 999
 	s2 := m.Snapshot()
-	if s2.ByVendor["deepseek"].PromptTokens != 150 {
-		t.Fatalf("snapshot mutation leaked into metrics: %d", s2.ByVendor["deepseek"].PromptTokens)
+	if s2.ByVendorModel["deepseek/deepseek-chat"].PromptTokens != 150 {
+		t.Fatalf("snapshot mutation leaked into metrics: %d", s2.ByVendorModel["deepseek/deepseek-chat"].PromptTokens)
 	}
 }
 
@@ -254,13 +249,9 @@ func TestProxyRecordsTokenUsageForRawResponses(t *testing.T) {
 			if s.CacheHitRate != 0.6 {
 				t.Fatalf("CacheHitRate = %v, want 0.6", s.CacheHitRate)
 			}
-			vendor := s.ByVendor["deepseek"]
-			if vendor == nil || vendor.Requests != 1 || vendor.PromptTokens != 100 || vendor.CachedTokens != 60 || vendor.CacheHitRate != 0.6 {
-				t.Fatalf("vendor stats = %+v", vendor)
-			}
-			model := s.ByModel["deepseek-chat"]
-			if model == nil || model.Requests != 1 || model.PromptTokens != 100 || model.CachedTokens != 60 || model.CacheHitRate != 0.6 {
-				t.Fatalf("model stats = %+v", model)
+			route := s.ByVendorModel["deepseek/deepseek-chat"]
+			if route == nil || route.Requests != 1 || route.PromptTokens != 100 || route.CachedTokens != 60 || route.CacheHitRate != 0.6 {
+				t.Fatalf("vendor/model stats = %+v", route)
 			}
 
 			statsRec := httptest.NewRecorder()
@@ -272,8 +263,8 @@ func TestProxyRecordsTokenUsageForRawResponses(t *testing.T) {
 			if payload["cached_tokens"] != float64(60) {
 				t.Fatalf("cached_tokens = %v, want 60", payload["cached_tokens"])
 			}
-			if payload["by_vendor"] == nil || payload["by_model"] == nil {
-				t.Fatalf("stats payload missing breakdowns: %v", payload)
+			if payload["by_vendor_model"] == nil || payload["by_vendor"] != nil || payload["by_model"] != nil {
+				t.Fatalf("stats payload breakdowns = %v", payload)
 			}
 		})
 	}

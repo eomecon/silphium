@@ -38,9 +38,8 @@ type Metrics struct {
 	// Per-endpoint breakdown
 	ByEndpoint map[string]*EndpointStats
 
-	// Per-vendor and per-model token/cache breakdowns
-	ByVendor map[string]*TokenStats
-	ByModel  map[string]*TokenStats
+	// Per-vendor/model token/cache breakdown, keyed by "<vendor>/<model>".
+	ByVendorModel map[string]*TokenStats
 
 	// Ring buffer of recent requests (newest last)
 	Recent    []RecentRequest
@@ -56,7 +55,7 @@ type EndpointStats struct {
 	BytesOut   int64 `json:"bytes_out"`
 }
 
-// TokenStats is the per-vendor or per-model token usage breakdown.
+// TokenStats is the per-route (<vendor>/<model>) token usage breakdown.
 type TokenStats struct {
 	Requests         int64   `json:"requests"`
 	PromptTokens     int64   `json:"prompt_tokens"`
@@ -103,12 +102,11 @@ func NewMetrics(maxRecent int) *Metrics {
 		maxRecent = 100
 	}
 	return &Metrics{
-		startTime:  time.Now(),
-		ByEndpoint: make(map[string]*EndpointStats),
-		ByVendor:   make(map[string]*TokenStats),
-		ByModel:    make(map[string]*TokenStats),
-		Recent:     make([]RecentRequest, 0, maxRecent),
-		maxRecent:  maxRecent,
+		startTime:     time.Now(),
+		ByEndpoint:    make(map[string]*EndpointStats),
+		ByVendorModel: make(map[string]*TokenStats),
+		Recent:        make([]RecentRequest, 0, maxRecent),
+		maxRecent:     maxRecent,
 	}
 }
 
@@ -191,8 +189,7 @@ func (m *Metrics) recordUsageLocked(vendor, model string, u protocol.Usage) {
 	if model == "" {
 		model = "unknown"
 	}
-	addTokenStats(m.ByVendor, vendor, u)
-	addTokenStats(m.ByModel, model, u)
+	addTokenStats(m.ByVendorModel, vendor+"/"+model, u)
 }
 
 // Snapshot is a point-in-time view for the /stats JSON and the UI.
@@ -214,8 +211,7 @@ type Snapshot struct {
 	CacheWriteTokens int64                     `json:"cache_write_tokens"`
 	CacheHitRate     float64                   `json:"cache_hit_rate"`
 	ByEndpoint       map[string]*EndpointStats `json:"by_endpoint"`
-	ByVendor         map[string]*TokenStats    `json:"by_vendor"`
-	ByModel          map[string]*TokenStats    `json:"by_model"`
+	ByVendorModel    map[string]*TokenStats    `json:"by_vendor_model"`
 	Recent           []RecentRequest           `json:"recent"`
 }
 
@@ -238,8 +234,7 @@ func (m *Metrics) Snapshot() Snapshot {
 		cp := *v
 		byEp[k] = &cp
 	}
-	byVendor := copyTokenStats(m.ByVendor)
-	byModel := copyTokenStats(m.ByModel)
+	byVendorModel := copyTokenStats(m.ByVendorModel)
 	recent := make([]RecentRequest, len(m.Recent))
 	copy(recent, m.Recent)
 
@@ -261,8 +256,7 @@ func (m *Metrics) Snapshot() Snapshot {
 		CacheWriteTokens: m.CacheWriteTokens,
 		CacheHitRate:     cacheHitRate(m.CachedTokens, m.PromptTokens),
 		ByEndpoint:       byEp,
-		ByVendor:         byVendor,
-		ByModel:          byModel,
+		ByVendorModel:    byVendorModel,
 		Recent:           recent,
 	}
 }
