@@ -93,6 +93,16 @@ func BotForRole(role sdlc.BotRole) (sdlc.Bot, bool) {
 	return sdlc.Bot{}, false
 }
 
+// IsBuiltinKey reports whether key belongs to a seeded built-in bot.
+func IsBuiltinKey(key string) bool {
+	for _, b := range BuiltinBots() {
+		if b.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
 // Intent is the deterministic classification result used before an LLM-based
 // classifier is introduced.
 type Intent struct {

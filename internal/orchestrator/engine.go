@@ -18,14 +18,27 @@ import (
 )
 
 var (
-	ErrNotFound     = errors.New("SDLC 记录不存在")
-	ErrInvalidInput = errors.New("SDLC 输入无效")
-	ErrInvalidState = errors.New("工作项当前状态不允许该操作")
-	ErrActiveRun    = errors.New("工作项已有运行中的任务")
-	ErrClosed       = errors.New("编排引擎已停止")
-	ErrUserCancel   = errors.New("用户取消")
-	ErrShutdown     = errors.New("服务停止")
+	ErrNotFound      = errors.New("SDLC 记录不存在")
+	ErrAlreadyExists = errors.New("SDLC 记录已存在")
+	ErrInvalidInput  = errors.New("SDLC 输入无效")
+	ErrInvalidState  = errors.New("工作项当前状态不允许该操作")
+	ErrActiveRun     = errors.New("工作项已有运行中的任务")
+	ErrClosed        = errors.New("编排引擎已停止")
+	ErrUserCancel    = errors.New("用户取消")
+	ErrShutdown      = errors.New("服务停止")
 )
+
+// BotInput is the user-facing bot creation/update payload.
+type BotInput struct {
+	Key              string
+	Name             string
+	Role             sdlc.BotRole
+	Description      string
+	SystemPrompt     string
+	DriverProfileKey string
+	AllowedTools     []string
+	Enabled          *bool
+}
 
 // CreateInput is the user-facing work item creation payload.
 type CreateInput struct {
@@ -248,6 +261,175 @@ func (e *Engine) Bots(ctx context.Context) ([]sdlc.Bot, error) {
 		return rows, nil
 	}
 	return bot.BuiltinBots(), nil
+}
+
+func (e *Engine) CreateBot(ctx context.Context, in BotInput) (sdlc.Bot, error) {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	if e.isClosed() {
+		return sdlc.Bot{}, ErrClosed
+	}
+	b, err := e.buildBot(ctx, strings.TrimSpace(in.Key), in, nil)
+	if err != nil {
+		return sdlc.Bot{}, err
+	}
+	created, err := e.store.CreateBot(ctx, b)
+	if err != nil {
+		return sdlc.Bot{}, mapBotStoreError(err)
+	}
+	if created.AllowedTools == nil {
+		created.AllowedTools = []string{}
+	}
+	return created, nil
+}
+
+func (e *Engine) UpdateBot(ctx context.Context, key string, in BotInput) (sdlc.Bot, error) {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	if e.isClosed() {
+		return sdlc.Bot{}, ErrClosed
+	}
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return sdlc.Bot{}, fmt.Errorf("%w: Bot key 不能为空", ErrInvalidInput)
+	}
+	existing, err := e.store.SDLCBot(ctx, key)
+	if err != nil {
+		return sdlc.Bot{}, mapBotStoreError(err)
+	}
+	b, err := e.buildBot(ctx, key, in, &existing)
+	if err != nil {
+		return sdlc.Bot{}, err
+	}
+	updated, err := e.store.UpdateBot(ctx, b)
+	if err != nil {
+		return sdlc.Bot{}, mapBotStoreError(err)
+	}
+	if updated.AllowedTools == nil {
+		updated.AllowedTools = []string{}
+	}
+	return updated, nil
+}
+
+func (e *Engine) DeleteBot(ctx context.Context, key string) error {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	if e.isClosed() {
+		return ErrClosed
+	}
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return fmt.Errorf("%w: Bot key 不能为空", ErrInvalidInput)
+	}
+	if bot.IsBuiltinKey(key) {
+		return fmt.Errorf("%w: 内置 Bot 不可删除，可改为停用", ErrInvalidInput)
+	}
+	if err := e.store.DeleteBot(ctx, key); err != nil {
+		return mapBotStoreError(err)
+	}
+	return nil
+}
+
+func (e *Engine) buildBot(ctx context.Context, key string, in BotInput, existing *sdlc.Bot) (sdlc.Bot, error) {
+	if !validBotKey(key) {
+		return sdlc.Bot{}, fmt.Errorf("%w: key 只能包含小写字母、数字、- 和 _，且以字母或数字开头（最长 64 位）", ErrInvalidInput)
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return sdlc.Bot{}, fmt.Errorf("%w: 名称不能为空", ErrInvalidInput)
+	}
+	role := sdlc.BotRole(strings.TrimSpace(string(in.Role)))
+	if role == "" && existing != nil {
+		role = existing.Role
+	}
+	if !sdlc.ValidBotRole(role) {
+		return sdlc.Bot{}, fmt.Errorf("%w: 未知角色 %q", ErrInvalidInput, role)
+	}
+	profileKey := strings.TrimSpace(in.DriverProfileKey)
+	if profileKey == "" {
+		if existing != nil {
+			profileKey = existing.DriverProfileKey
+		} else {
+			profileKey = "qodercn"
+		}
+	}
+	if _, err := e.resolveDriverProfile(ctx, profileKey); err != nil {
+		return sdlc.Bot{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	enabled := true
+	if existing != nil {
+		enabled = existing.Enabled
+	}
+	if in.Enabled != nil {
+		enabled = *in.Enabled
+	}
+	tools := normalizeTools(in.AllowedTools)
+	if in.AllowedTools == nil && existing != nil {
+		tools = append([]string{}, existing.AllowedTools...)
+	}
+	b := sdlc.Bot{
+		Key:              key,
+		Name:             name,
+		Role:             role,
+		Description:      strings.TrimSpace(in.Description),
+		SystemPrompt:     strings.TrimSpace(in.SystemPrompt),
+		DriverProfileKey: profileKey,
+		AllowedTools:     tools,
+		Enabled:          enabled,
+	}
+	if existing != nil {
+		b.ID = existing.ID
+		b.CreatedAt = existing.CreatedAt
+		b.UpdatedAt = existing.UpdatedAt
+	}
+	return b, nil
+}
+
+func validBotKey(key string) bool {
+	if key == "" || len(key) > 64 {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		c := key[i]
+		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_' {
+			if i == 0 && (c == '-' || c == '_') {
+				return false
+			}
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func normalizeTools(tools []string) []string {
+	if len(tools) == 0 {
+		return []string{}
+	}
+	seen := make(map[string]bool, len(tools))
+	out := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		tool = strings.TrimSpace(tool)
+		if tool == "" || seen[tool] {
+			continue
+		}
+		seen[tool] = true
+		out = append(out, tool)
+	}
+	return out
+}
+
+func mapBotStoreError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrAlreadyExists) || strings.Contains(err.Error(), "已存在") {
+		return ErrAlreadyExists
+	}
+	if errors.Is(err, ErrNotFound) || strings.Contains(err.Error(), "不存在") {
+		return ErrNotFound
+	}
+	return err
 }
 
 func (e *Engine) DriverProfiles(ctx context.Context) ([]sdlc.DriverProfile, error) {
@@ -663,17 +845,13 @@ func (e *Engine) resolveWorkflow(ctx context.Context, item sdlc.WorkItem) (sdlc.
 
 func (e *Engine) resolveBot(ctx context.Context, role sdlc.BotRole) (sdlc.Bot, error) {
 	bots, err := e.store.SDLCBots(ctx)
-	if err == nil {
+	if err == nil && len(bots) > 0 {
 		for _, b := range bots {
 			if b.Role == role && b.Enabled {
 				return b, nil
 			}
 		}
-		for _, b := range bots {
-			if b.Role == role {
-				return b, nil
-			}
-		}
+		return sdlc.Bot{}, fmt.Errorf("没有启用的角色 %s Bot", role)
 	}
 	if b, ok := bot.BotForRole(role); ok {
 		return b, nil

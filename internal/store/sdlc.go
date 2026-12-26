@@ -15,6 +15,9 @@ import (
 // ErrSDLCNotFound is returned when an SDLC row does not exist.
 var ErrSDLCNotFound = errors.New("SDLC 记录不存在")
 
+// ErrSDLCExists is returned when an SDLC row would violate a unique key.
+var ErrSDLCExists = errors.New("SDLC 记录已存在")
+
 func recordParam(id, table string) any {
 	if strings.TrimSpace(id) == "" {
 		return table + ":placeholder"
@@ -135,6 +138,98 @@ func (s *Store) SDLCBots(ctx context.Context) ([]sdlc.Bot, error) {
 		out = append(out, r.bot())
 	}
 	return out, nil
+}
+
+func (s *Store) SDLCBot(ctx context.Context, key string) (sdlc.Bot, error) {
+	rows, err := list[sdlcBotRow](ctx, s.db, `SELECT * FROM bot WHERE key = $key LIMIT 1;`, map[string]any{"key": key})
+	if err != nil {
+		return sdlc.Bot{}, err
+	}
+	if len(rows) == 0 {
+		return sdlc.Bot{}, ErrSDLCNotFound
+	}
+	return rows[0].bot(), nil
+}
+
+func (s *Store) CreateBot(ctx context.Context, b sdlc.Bot) (sdlc.Bot, error) {
+	existing, err := list[sdlcBotRow](ctx, s.db, `SELECT id FROM bot WHERE key = $key LIMIT 1;`, map[string]any{"key": b.Key})
+	if err != nil {
+		return sdlc.Bot{}, err
+	}
+	if len(existing) > 0 {
+		return sdlc.Bot{}, ErrSDLCExists
+	}
+	now := time.Now().UTC()
+	tools := b.AllowedTools
+	if tools == nil {
+		tools = []string{}
+	}
+	rows, err := list[sdlcBotRow](ctx, s.db, `
+		CREATE bot SET key = $key, name = $name, role = $role, description = $description,
+			system_prompt = $prompt, driver_profile_key = $profile, allowed_tools = $tools,
+			enabled = $enabled, created_at = $now, updated_at = $now;`,
+		map[string]any{
+			"key": b.Key, "name": b.Name, "role": string(b.Role), "description": b.Description,
+			"prompt": b.SystemPrompt, "profile": b.DriverProfileKey, "tools": tools,
+			"enabled": b.Enabled, "now": now,
+		})
+	if err != nil {
+		return sdlc.Bot{}, fmt.Errorf("创建 bot 失败: %w", err)
+	}
+	if len(rows) == 0 {
+		return sdlc.Bot{}, fmt.Errorf("创建 bot 没有返回记录")
+	}
+	return rows[0].bot(), nil
+}
+
+func (s *Store) UpdateBot(ctx context.Context, b sdlc.Bot) (sdlc.Bot, error) {
+	rows, err := list[sdlcBotRow](ctx, s.db, `SELECT id FROM bot WHERE key = $key LIMIT 1;`, map[string]any{"key": b.Key})
+	if err != nil {
+		return sdlc.Bot{}, err
+	}
+	if len(rows) == 0 {
+		return sdlc.Bot{}, ErrSDLCNotFound
+	}
+	tools := b.AllowedTools
+	if tools == nil {
+		tools = []string{}
+	}
+	rows, err = list[sdlcBotRow](ctx, s.db, `
+		UPDATE type::record($id) SET name = $name, role = $role, description = $description,
+			system_prompt = $prompt, driver_profile_key = $profile, allowed_tools = $tools,
+			enabled = $enabled, updated_at = $now RETURN AFTER;`,
+		map[string]any{
+			"id": recordParam(recordID(rows[0].ID), "bot"), "name": b.Name, "role": string(b.Role),
+			"description": b.Description, "prompt": b.SystemPrompt, "profile": b.DriverProfileKey,
+			"tools": tools, "enabled": b.Enabled, "now": time.Now().UTC(),
+		})
+	if err != nil {
+		return sdlc.Bot{}, fmt.Errorf("更新 bot 失败: %w", err)
+	}
+	if len(rows) == 0 {
+		return sdlc.Bot{}, ErrSDLCNotFound
+	}
+	return rows[0].bot(), nil
+}
+
+func (s *Store) DeleteBot(ctx context.Context, key string) error {
+	rows, err := list[sdlcBotRow](ctx, s.db, `SELECT id FROM bot WHERE key = $key LIMIT 1;`, map[string]any{"key": key})
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return ErrSDLCNotFound
+	}
+	deleted, err := list[sdlcBotRow](ctx, s.db,
+		`DELETE type::record($id) RETURN BEFORE;`,
+		map[string]any{"id": recordParam(recordID(rows[0].ID), "bot")})
+	if err != nil {
+		return fmt.Errorf("删除 bot 失败: %w", err)
+	}
+	if len(deleted) == 0 {
+		return ErrSDLCNotFound
+	}
+	return nil
 }
 
 func (s *Store) SDLCDriverProfiles(ctx context.Context) ([]sdlc.DriverProfile, error) {

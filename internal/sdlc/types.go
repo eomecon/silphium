@@ -106,6 +106,16 @@ const (
 	RoleTester      BotRole = "tester"
 )
 
+// ValidBotRole reports whether role is one the orchestrator can assign.
+func ValidBotRole(role BotRole) bool {
+	switch role {
+	case RoleCoordinator, RoleDeveloper, RoleReviewer, RoleTester:
+		return true
+	default:
+		return false
+	}
+}
+
 type Project struct {
 	ID        string    `json:"id"`
 	Key       string    `json:"key"`

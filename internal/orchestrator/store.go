@@ -11,6 +11,10 @@ import (
 type Store interface {
 	EnsureSDLCSeeds(ctx context.Context, bots []sdlc.Bot, profile sdlc.DriverProfile, workflows []sdlc.Workflow) error
 	SDLCBots(ctx context.Context) ([]sdlc.Bot, error)
+	SDLCBot(ctx context.Context, key string) (sdlc.Bot, error)
+	CreateBot(ctx context.Context, bot sdlc.Bot) (sdlc.Bot, error)
+	UpdateBot(ctx context.Context, bot sdlc.Bot) (sdlc.Bot, error)
+	DeleteBot(ctx context.Context, key string) error
 	SDLCDriverProfiles(ctx context.Context) ([]sdlc.DriverProfile, error)
 	SDLCDriverProfile(ctx context.Context, key string) (sdlc.DriverProfile, error)
 	SDLCWorkflowTemplates(ctx context.Context) ([]sdlc.WorkflowTemplate, error)

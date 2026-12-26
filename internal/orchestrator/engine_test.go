@@ -572,3 +572,119 @@ func TestCreateWorkItemValidatesWorkspaceAndClassifies(t *testing.T) {
 		t.Fatalf("confidence = %v", item.IntentConfidence)
 	}
 }
+
+func TestEngineBotCRUDAndValidation(t *testing.T) {
+	store := newFakeStore()
+	eng, _ := newTestEngine(t, store)
+	ctx := context.Background()
+
+	created, err := eng.CreateBot(ctx, BotInput{
+		Key:          " custom-reviewer ",
+		Name:         " 自定义审查 ",
+		Role:         sdlc.RoleReviewer,
+		Description:  " 只查安全问题 ",
+		SystemPrompt: " 输出 JSON ",
+		AllowedTools: []string{" git ", "go test", "git", ""},
+	})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+	if created.ID == "" || created.Key != "custom-reviewer" || created.Name != "自定义审查" {
+		t.Fatalf("created = %+v", created)
+	}
+	if created.Role != sdlc.RoleReviewer || created.DriverProfileKey != "qodercn" || !created.Enabled {
+		t.Fatalf("created defaults = %+v", created)
+	}
+	if len(created.AllowedTools) != 2 || created.AllowedTools[0] != "git" || created.AllowedTools[1] != "go test" {
+		t.Fatalf("created tools = %+v", created.AllowedTools)
+	}
+
+	if _, err := eng.CreateBot(ctx, BotInput{Key: "custom-reviewer", Name: "dup", Role: sdlc.RoleReviewer}); !errors.Is(err, ErrAlreadyExists) {
+		t.Fatalf("duplicate create err = %v, want ErrAlreadyExists", err)
+	}
+
+	for _, tc := range []BotInput{
+		{Key: "", Name: "x", Role: sdlc.RoleDeveloper},
+		{Key: "BadKey", Name: "x", Role: sdlc.RoleDeveloper},
+		{Key: "-bad", Name: "x", Role: sdlc.RoleDeveloper},
+		{Key: "ok-key", Name: " ", Role: sdlc.RoleDeveloper},
+		{Key: "ok-key", Name: "x", Role: "unknown"},
+		{Key: "ok-key", Name: "x", Role: sdlc.RoleDeveloper, DriverProfileKey: "missing-profile"},
+	} {
+		if _, err := eng.CreateBot(ctx, tc); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("CreateBot(%+v) err = %v, want ErrInvalidInput", tc, err)
+		}
+	}
+
+	disabled := false
+	updated, err := eng.UpdateBot(ctx, "custom-reviewer", BotInput{
+		Name:         "改名审查",
+		Description:  "只查安全问题",
+		SystemPrompt: "输出 JSON",
+		Enabled:      &disabled,
+	})
+	if err != nil {
+		t.Fatalf("UpdateBot: %v", err)
+	}
+	if updated.Name != "改名审查" || updated.Enabled || updated.Role != sdlc.RoleReviewer || updated.Description != "只查安全问题" {
+		t.Fatalf("updated = %+v", updated)
+	}
+	if len(updated.AllowedTools) != 2 {
+		t.Fatalf("updated tools should be preserved, got %+v", updated.AllowedTools)
+	}
+	if !updated.CreatedAt.Equal(created.CreatedAt) {
+		t.Fatalf("CreatedAt changed: %v -> %v", created.CreatedAt, updated.CreatedAt)
+	}
+
+	updated, err = eng.UpdateBot(ctx, "custom-reviewer", BotInput{
+		Name:             "改名审查",
+		Role:             sdlc.RoleTester,
+		AllowedTools:     []string{"go test"},
+		DriverProfileKey: "qodercn",
+	})
+	if err != nil {
+		t.Fatalf("UpdateBot second: %v", err)
+	}
+	if updated.Role != sdlc.RoleTester || updated.Enabled || len(updated.AllowedTools) != 1 {
+		t.Fatalf("updated second = %+v", updated)
+	}
+	if _, err := eng.UpdateBot(ctx, "missing-key", BotInput{Name: "x", Role: sdlc.RoleTester}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("update missing err = %v, want ErrNotFound", err)
+	}
+
+	if err := eng.DeleteBot(ctx, "developer"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("delete builtin err = %v, want ErrInvalidInput", err)
+	}
+	if err := eng.DeleteBot(ctx, "custom-reviewer"); err != nil {
+		t.Fatalf("DeleteBot custom: %v", err)
+	}
+	if err := eng.DeleteBot(ctx, "custom-reviewer"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("delete missing err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestEngineResolveBotSkipsDisabled(t *testing.T) {
+	store := newFakeStore()
+	eng, _ := newTestEngine(t, store)
+	ctx := context.Background()
+
+	dev, err := eng.resolveBot(ctx, sdlc.RoleDeveloper)
+	if err != nil || !dev.Enabled {
+		t.Fatalf("resolveBot default = %+v, %v", dev, err)
+	}
+	disabled := false
+	if _, err := eng.UpdateBot(ctx, dev.Key, BotInput{Name: dev.Name, Enabled: &disabled}); err != nil {
+		t.Fatalf("disable developer: %v", err)
+	}
+	if _, err := eng.resolveBot(ctx, sdlc.RoleDeveloper); err == nil {
+		t.Fatal("resolveBot should fail when all developer bots are disabled")
+	}
+	enabled := true
+	if _, err := eng.UpdateBot(ctx, dev.Key, BotInput{Name: dev.Name, Enabled: &enabled}); err != nil {
+		t.Fatalf("enable developer: %v", err)
+	}
+	got, err := eng.resolveBot(ctx, sdlc.RoleDeveloper)
+	if err != nil || got.Key != dev.Key {
+		t.Fatalf("resolveBot after enable = %+v, %v", got, err)
+	}
+}

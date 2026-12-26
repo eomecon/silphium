@@ -26,6 +26,7 @@ type fakeSDLC struct {
 	events    []sdlc.DispatchEvent
 	templates []sdlc.WorkflowTemplate
 	bots      []sdlc.Bot
+	bot       sdlc.Bot
 	profiles  []sdlc.DriverProfile
 	drivers   []driver.Descriptor
 	prompt    sdlc.PromptVersion
@@ -34,14 +35,16 @@ type fakeSDLC struct {
 
 	listErr, createErr, detailErr, startErr, retryErr, cancelErr, gateErr error
 	dispatchEventsErr, templatesErr, botsErr, profilesErr                 error
-	promptErr, promptVersionsErr                                          error
+	botErr, promptErr, promptVersionsErr                                  error
 
-	lastCreate  orchestrator.CreateInput
-	lastAction  string
-	lastGateID  string
-	lastApprove bool
-	lastNote    string
-	lastBy      string
+	lastCreate   orchestrator.CreateInput
+	lastBotInput orchestrator.BotInput
+	lastBotKey   string
+	lastAction   string
+	lastGateID   string
+	lastApprove  bool
+	lastNote     string
+	lastBy       string
 }
 
 func newFakeSDLC() *fakeSDLC {
@@ -116,6 +119,28 @@ func (f *fakeSDLC) Bots(context.Context) ([]sdlc.Bot, error) {
 	return f.bots, f.botsErr
 }
 
+func (f *fakeSDLC) CreateBot(_ context.Context, in orchestrator.BotInput) (sdlc.Bot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastBotInput = in
+	return f.bot, f.botErr
+}
+
+func (f *fakeSDLC) UpdateBot(_ context.Context, key string, in orchestrator.BotInput) (sdlc.Bot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastBotKey = key
+	f.lastBotInput = in
+	return f.bot, f.botErr
+}
+
+func (f *fakeSDLC) DeleteBot(_ context.Context, key string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastBotKey = key
+	return f.botErr
+}
+
 func (f *fakeSDLC) DriverProfiles(context.Context) ([]sdlc.DriverProfile, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -159,6 +184,9 @@ func TestSDLCRequiresEngine(t *testing.T) {
 		{http.MethodGet, "/api/sdlc/dispatches/d1/events"},
 		{http.MethodGet, "/api/sdlc/templates"},
 		{http.MethodGet, "/api/sdlc/bots"},
+		{http.MethodPost, "/api/sdlc/bots"},
+		{http.MethodPut, "/api/sdlc/bots/developer"},
+		{http.MethodDelete, "/api/sdlc/bots/developer"},
 		{http.MethodGet, "/api/sdlc/drivers"},
 		{http.MethodGet, "/api/sdlc/prompts"},
 		{http.MethodGet, "/api/sdlc/prompts/p1"},
@@ -547,7 +575,8 @@ func TestSDLCHandlerMethodsAndBadInputsDirect(t *testing.T) {
 		"events":         {s.handleSDLCEvents, http.MethodPost, "/api/sdlc/events"},
 		"dispatchEvents": {s.handleSDLCDispatchEvents, http.MethodPost, "/api/sdlc/dispatches/d1/events"},
 		"templates":      {s.handleSDLCTemplates, http.MethodPost, "/api/sdlc/templates"},
-		"bots":           {s.handleSDLCBots, http.MethodPost, "/api/sdlc/bots"},
+		"bots":           {s.handleSDLCBots, http.MethodPut, "/api/sdlc/bots"},
+		"bot":            {s.handleSDLCBot, http.MethodGet, "/api/sdlc/bots/developer"},
 		"drivers":        {s.handleSDLCDrivers, http.MethodPost, "/api/sdlc/drivers"},
 		"intent":         {s.handleSDLCIntent, http.MethodGet, "/api/sdlc/intent"},
 		"prompt":         {s.handleSDLCPromptVersions, http.MethodPost, "/api/sdlc/prompts/p1"},
@@ -566,5 +595,124 @@ func TestSDLCHandlerMethodsAndBadInputsDirect(t *testing.T) {
 	}
 	if w := call(s.handleSDLCPromptVersions, http.MethodGet, "/api/sdlc/prompts/", false, ""); w.Code != http.StatusBadRequest {
 		t.Errorf("missing prompt id status = %d, want 400", w.Code)
+	}
+	if w := call(s.handleSDLCBot, http.MethodDelete, "/api/sdlc/bots/", false, ""); w.Code != http.StatusBadRequest {
+		t.Errorf("missing bot key status = %d, want 400", w.Code)
+	}
+}
+
+func TestSDLCBotCRUDAPI(t *testing.T) {
+	svc := newFakeSDLC()
+	svc.bot = sdlc.Bot{
+		Key: "custom", Name: "自定义", Role: sdlc.RoleReviewer, Enabled: true,
+		AllowedTools: []string{"git"},
+	}
+	s := newSDLCTestServer(svc)
+	h := s.routes()
+
+	body := `{"key":" custom ","name":" 自定义 ","role":"reviewer","description":"desc","system_prompt":"sys","driver_profile_key":" qodercn ","allowed_tools":["git","go test"],"enabled":false}`
+	w := doChatRequest(h, http.MethodPost, "/api/sdlc/bots", body, nil)
+	if w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), `"bot"`) || !strings.Contains(w.Body.String(), `"custom"`) {
+		t.Fatalf("create status=%d body=%s", w.Code, w.Body.String())
+	}
+	in := svc.lastBotInput
+	if in.Key != "custom" || in.Name != "自定义" || in.Role != sdlc.RoleReviewer || in.DriverProfileKey != "qodercn" {
+		t.Fatalf("create input = %+v", in)
+	}
+	if in.Description != "desc" || in.SystemPrompt != "sys" || in.Enabled == nil || *in.Enabled {
+		t.Fatalf("create input details = %+v", in)
+	}
+	if len(in.AllowedTools) != 2 || in.AllowedTools[1] != "go test" {
+		t.Fatalf("create tools = %+v", in.AllowedTools)
+	}
+
+	svc.bot.AllowedTools = nil
+	w = doChatRequest(h, http.MethodPost, "/api/sdlc/bots", `{"key":"custom","name":"自定义","role":"reviewer"}`, nil)
+	if w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), `"allowed_tools":[]`) {
+		t.Fatalf("create nil tools status=%d body=%s", w.Code, w.Body.String())
+	}
+	if svc.lastBotInput.Enabled != nil {
+		t.Fatalf("omitted enabled should stay nil, got %v", *svc.lastBotInput.Enabled)
+	}
+	w = doChatRequest(h, http.MethodPost, "/api/sdlc/bots", `{`, nil)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("create bad JSON status=%d", w.Code)
+	}
+	w = doChatRequest(h, http.MethodPost, "/api/sdlc/bots", `{"key":"custom"}`, func(r *http.Request) {
+		r.Header.Set("Origin", "http://evil.example")
+	})
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("create cross origin status=%d", w.Code)
+	}
+	svc.botErr = orchestrator.ErrAlreadyExists
+	w = doChatRequest(h, http.MethodPost, "/api/sdlc/bots", `{"key":"custom"}`, nil)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("create conflict status=%d", w.Code)
+	}
+	svc.botErr = orchestrator.ErrInvalidInput
+	w = doChatRequest(h, http.MethodPost, "/api/sdlc/bots", `{"key":"bad key"}`, nil)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("create invalid status=%d", w.Code)
+	}
+	svc.botErr = errors.New("boom")
+	w = doChatRequest(h, http.MethodPost, "/api/sdlc/bots", `{"key":"custom"}`, nil)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("create error status=%d", w.Code)
+	}
+	svc.botErr = nil
+
+	w = doChatRequest(h, http.MethodPut, "/api/sdlc/bots/custom", `{"name":"改名","role":"tester","allowed_tools":["go test"]}`, nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"bot"`) {
+		t.Fatalf("update status=%d body=%s", w.Code, w.Body.String())
+	}
+	if svc.lastBotKey != "custom" || svc.lastBotInput.Name != "改名" || svc.lastBotInput.Role != sdlc.RoleTester || len(svc.lastBotInput.AllowedTools) != 1 {
+		t.Fatalf("update args key=%q input=%+v", svc.lastBotKey, svc.lastBotInput)
+	}
+	w = doChatRequest(h, http.MethodPut, "/api/sdlc/bots/custom", `{"key":"other","name":"x"}`, nil)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("update key mismatch status=%d", w.Code)
+	}
+	w = doChatRequest(h, http.MethodPut, "/api/sdlc/bots/custom", `{`, nil)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("update bad JSON status=%d", w.Code)
+	}
+	w = doChatRequest(h, http.MethodPut, "/api/sdlc/bots/custom", `{"name":"x"}`, func(r *http.Request) {
+		r.Header.Set("Origin", "http://evil.example")
+	})
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("update cross origin status=%d", w.Code)
+	}
+	svc.botErr = orchestrator.ErrNotFound
+	w = doChatRequest(h, http.MethodPut, "/api/sdlc/bots/missing", `{"name":"x"}`, nil)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("update missing status=%d", w.Code)
+	}
+	svc.botErr = nil
+
+	svc.bot = sdlc.Bot{Key: "custom", AllowedTools: nil}
+	w = doChatRequest(h, http.MethodPut, "/api/sdlc/bots/custom", `{"name":"x"}`, nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"allowed_tools":[]`) {
+		t.Fatalf("update nil tools status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	w = doChatRequest(h, http.MethodDelete, "/api/sdlc/bots/custom", "", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"deleted":true`) || svc.lastBotKey != "custom" {
+		t.Fatalf("delete status=%d body=%s key=%q", w.Code, w.Body.String(), svc.lastBotKey)
+	}
+	w = doChatRequest(h, http.MethodDelete, "/api/sdlc/bots/custom", "", func(r *http.Request) {
+		r.Header.Set("Origin", "http://evil.example")
+	})
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("delete cross origin status=%d", w.Code)
+	}
+	svc.botErr = orchestrator.ErrNotFound
+	w = doChatRequest(h, http.MethodDelete, "/api/sdlc/bots/missing", "", nil)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("delete missing status=%d", w.Code)
+	}
+	svc.botErr = orchestrator.ErrInvalidInput
+	w = doChatRequest(h, http.MethodDelete, "/api/sdlc/bots/developer", "", nil)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("delete builtin status=%d", w.Code)
 	}
 }

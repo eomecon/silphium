@@ -28,6 +28,9 @@ type SDLCService interface {
 	DispatchEvents(ctx context.Context, dispatchID string) ([]sdlc.DispatchEvent, error)
 	WorkflowTemplates(ctx context.Context) ([]sdlc.WorkflowTemplate, error)
 	Bots(ctx context.Context) ([]sdlc.Bot, error)
+	CreateBot(ctx context.Context, in orchestrator.BotInput) (sdlc.Bot, error)
+	UpdateBot(ctx context.Context, key string, in orchestrator.BotInput) (sdlc.Bot, error)
+	DeleteBot(ctx context.Context, key string) error
 	DriverProfiles(ctx context.Context) ([]sdlc.DriverProfile, error)
 	Drivers() []driver.Descriptor
 	PromptVersion(ctx context.Context, id string) (sdlc.PromptVersion, error)
@@ -293,20 +296,113 @@ func (s *Server) handleSDLCBots(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusServiceUnavailable, "SDLC orchestrator not configured")
 		return
 	}
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", "GET")
+	switch r.Method {
+	case http.MethodGet:
+		bots, err := s.sdlc.Bots(r.Context())
+		if err != nil {
+			s.writeSDLCError(w, err)
+			return
+		}
+		if bots == nil {
+			bots = []sdlc.Bot{}
+		}
+		writeAPIJSON(w, http.StatusOK, map[string]any{"bots": bots})
+	case http.MethodPost:
+		if !requireSameOrigin(w, r) {
+			return
+		}
+		var req sdlcBotRequest
+		if !decodeAPIJSON(w, r, &req) {
+			return
+		}
+		created, err := s.sdlc.CreateBot(r.Context(), req.input())
+		if err != nil {
+			s.writeSDLCError(w, err)
+			return
+		}
+		if created.AllowedTools == nil {
+			created.AllowedTools = []string{}
+		}
+		writeAPIJSON(w, http.StatusCreated, map[string]any{"bot": created})
+	default:
+		w.Header().Set("Allow", "GET, POST")
 		writeAPIError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+type sdlcBotRequest struct {
+	Key              string   `json:"key"`
+	Name             string   `json:"name"`
+	Role             string   `json:"role"`
+	Description      string   `json:"description"`
+	SystemPrompt     string   `json:"system_prompt"`
+	DriverProfileKey string   `json:"driver_profile_key"`
+	AllowedTools     []string `json:"allowed_tools"`
+	Enabled          *bool    `json:"enabled"`
+}
+
+func (req sdlcBotRequest) input() orchestrator.BotInput {
+	return orchestrator.BotInput{
+		Key:              strings.TrimSpace(req.Key),
+		Name:             strings.TrimSpace(req.Name),
+		Role:             sdlc.BotRole(strings.TrimSpace(req.Role)),
+		Description:      req.Description,
+		SystemPrompt:     req.SystemPrompt,
+		DriverProfileKey: strings.TrimSpace(req.DriverProfileKey),
+		AllowedTools:     req.AllowedTools,
+		Enabled:          req.Enabled,
+	}
+}
+
+func (s *Server) handleSDLCBot(w http.ResponseWriter, r *http.Request) {
+	if s.sdlc == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "SDLC orchestrator not configured")
 		return
 	}
-	bots, err := s.sdlc.Bots(r.Context())
-	if err != nil {
-		s.writeSDLCError(w, err)
-		return
+	key := strings.TrimSpace(r.PathValue("key"))
+	switch r.Method {
+	case http.MethodPut:
+		if key == "" {
+			writeAPIError(w, http.StatusBadRequest, "bot key is required")
+			return
+		}
+		if !requireSameOrigin(w, r) {
+			return
+		}
+		var req sdlcBotRequest
+		if !decodeAPIJSON(w, r, &req) {
+			return
+		}
+		if strings.TrimSpace(req.Key) != "" && strings.TrimSpace(req.Key) != key {
+			writeAPIError(w, http.StatusBadRequest, "bot key does not match path")
+			return
+		}
+		updated, err := s.sdlc.UpdateBot(r.Context(), key, req.input())
+		if err != nil {
+			s.writeSDLCError(w, err)
+			return
+		}
+		if updated.AllowedTools == nil {
+			updated.AllowedTools = []string{}
+		}
+		writeAPIJSON(w, http.StatusOK, map[string]any{"bot": updated})
+	case http.MethodDelete:
+		if key == "" {
+			writeAPIError(w, http.StatusBadRequest, "bot key is required")
+			return
+		}
+		if !requireSameOrigin(w, r) {
+			return
+		}
+		if err := s.sdlc.DeleteBot(r.Context(), key); err != nil {
+			s.writeSDLCError(w, err)
+			return
+		}
+		writeAPIJSON(w, http.StatusOK, map[string]any{"deleted": true})
+	default:
+		w.Header().Set("Allow", "PUT, DELETE")
+		writeAPIError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
-	if bots == nil {
-		bots = []sdlc.Bot{}
-	}
-	writeAPIJSON(w, http.StatusOK, map[string]any{"bots": bots})
 }
 
 func (s *Server) handleSDLCDrivers(w http.ResponseWriter, r *http.Request) {
@@ -407,6 +503,8 @@ func (s *Server) writeSDLCError(w http.ResponseWriter, err error) {
 		writeAPIError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, orchestrator.ErrInvalidInput):
 		writeAPIError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, orchestrator.ErrAlreadyExists):
+		writeAPIError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, orchestrator.ErrInvalidState), errors.Is(err, orchestrator.ErrActiveRun):
 		writeAPIError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, orchestrator.ErrClosed):

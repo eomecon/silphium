@@ -191,6 +191,19 @@ export interface SdlcBot {
   driver_profile_key: string;
   allowed_tools: string[];
   enabled: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface SdlcBotInput {
+  key: string;
+  name: string;
+  role: string;
+  description: string;
+  system_prompt: string;
+  driver_profile_key: string;
+  allowed_tools: string[];
+  enabled: boolean;
 }
 
 export interface SdlcDriverProfile {
@@ -310,6 +323,28 @@ export async function listSdlcTemplates(): Promise<SdlcWorkflowTemplate[]> {
 export async function listSdlcBots(): Promise<SdlcBot[]> {
   const res = await api<{ bots: SdlcBot[] }>("/api/sdlc/bots");
   return res.bots;
+}
+
+export async function createSdlcBot(input: SdlcBotInput): Promise<SdlcBot> {
+  const res = await api<{ bot: SdlcBot }>("/api/sdlc/bots", {
+    method: "POST",
+    ...jsonBody(input),
+  });
+  return res.bot;
+}
+
+export async function updateSdlcBot(key: string, input: SdlcBotInput): Promise<SdlcBot> {
+  const res = await api<{ bot: SdlcBot }>(`/api/sdlc/bots/${encodeURIComponent(key)}`, {
+    method: "PUT",
+    ...jsonBody(input),
+  });
+  return res.bot;
+}
+
+export async function deleteSdlcBot(key: string): Promise<void> {
+  await api<{ deleted: boolean }>(`/api/sdlc/bots/${encodeURIComponent(key)}`, {
+    method: "DELETE",
+  });
 }
 
 export async function listSdlcDrivers(): Promise<{

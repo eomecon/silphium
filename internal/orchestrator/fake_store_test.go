@@ -83,6 +83,60 @@ func (s *fakeStore) SDLCBots(context.Context) ([]sdlc.Bot, error) {
 	return append([]sdlc.Bot(nil), s.bots...), nil
 }
 
+func (s *fakeStore) SDLCBot(_ context.Context, key string) (sdlc.Bot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, b := range s.bots {
+		if b.Key == key {
+			return b, nil
+		}
+	}
+	return sdlc.Bot{}, ErrNotFound
+}
+
+func (s *fakeStore) CreateBot(_ context.Context, b sdlc.Bot) (sdlc.Bot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, existing := range s.bots {
+		if existing.Key == b.Key {
+			return sdlc.Bot{}, ErrAlreadyExists
+		}
+	}
+	now := time.Now().UTC()
+	b.ID = "bot:" + b.Key
+	b.CreatedAt = now
+	b.UpdatedAt = now
+	s.bots = append(s.bots, b)
+	return b, nil
+}
+
+func (s *fakeStore) UpdateBot(_ context.Context, b sdlc.Bot) (sdlc.Bot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.bots {
+		if s.bots[i].Key == b.Key {
+			b.ID = s.bots[i].ID
+			b.CreatedAt = s.bots[i].CreatedAt
+			b.UpdatedAt = time.Now().UTC()
+			s.bots[i] = b
+			return b, nil
+		}
+	}
+	return sdlc.Bot{}, ErrNotFound
+}
+
+func (s *fakeStore) DeleteBot(_ context.Context, key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.bots {
+		if s.bots[i].Key == key {
+			s.bots = append(s.bots[:i], s.bots[i+1:]...)
+			return nil
+		}
+	}
+	return ErrNotFound
+}
+
 func (s *fakeStore) SDLCDriverProfiles(context.Context) ([]sdlc.DriverProfile, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

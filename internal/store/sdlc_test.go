@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -70,6 +71,43 @@ func TestSDLCStoreRoundTrip(t *testing.T) {
 	}
 	if bot.ID == "" || bot.Role != sdlc.RoleCoordinator || len(bot.AllowedTools) != 2 || !bot.Enabled {
 		t.Fatalf("seed bot = %+v", bot)
+	}
+	customKey := "custom-bot-" + suffix
+	custom, err := s.CreateBot(ctx, sdlc.Bot{
+		Key: customKey, Name: "自定义 Bot", Role: sdlc.RoleReviewer, Description: "custom",
+		SystemPrompt: "review", DriverProfileKey: profileKey, AllowedTools: []string{"Read"}, Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+	if custom.ID == "" || custom.CreatedAt.IsZero() || len(custom.AllowedTools) != 1 {
+		t.Fatalf("created bot = %+v", custom)
+	}
+	if _, err := s.CreateBot(ctx, sdlc.Bot{Key: customKey, Name: "dup", Role: sdlc.RoleReviewer}); !errors.Is(err, ErrSDLCExists) {
+		t.Fatalf("duplicate CreateBot err = %v, want ErrSDLCExists", err)
+	}
+	custom.Name = "改名 Bot"
+	custom.AllowedTools = []string{"Read", "Bash"}
+	custom.Enabled = false
+	updatedBot, err := s.UpdateBot(ctx, custom)
+	if err != nil {
+		t.Fatalf("UpdateBot: %v", err)
+	}
+	if updatedBot.Name != "改名 Bot" || updatedBot.Enabled || len(updatedBot.AllowedTools) != 2 || !updatedBot.CreatedAt.Equal(custom.CreatedAt) {
+		t.Fatalf("updated bot = %+v", updatedBot)
+	}
+	loadedBot, err := s.SDLCBot(ctx, customKey)
+	if err != nil || loadedBot.Name != "改名 Bot" || len(loadedBot.AllowedTools) != 2 {
+		t.Fatalf("SDLCBot = %+v, %v", loadedBot, err)
+	}
+	if err := s.DeleteBot(ctx, customKey); err != nil {
+		t.Fatalf("DeleteBot: %v", err)
+	}
+	if _, err := s.SDLCBot(ctx, customKey); !errors.Is(err, ErrSDLCNotFound) {
+		t.Fatalf("SDLCBot after delete err = %v, want ErrSDLCNotFound", err)
+	}
+	if _, err := s.UpdateBot(ctx, custom); !errors.Is(err, ErrSDLCNotFound) {
+		t.Fatalf("UpdateBot missing err = %v, want ErrSDLCNotFound", err)
 	}
 	profile, err := s.SDLCDriverProfile(ctx, profileKey)
 	if err != nil {
