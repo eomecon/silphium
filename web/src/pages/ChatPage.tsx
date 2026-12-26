@@ -298,6 +298,9 @@ export function ChatPage() {
                       ))}
                     </select>
                   </label>
+                  <span className="chat-dir-tag" title={currentSession?.path || ""}>
+                    {currentSession?.path ? basename(currentSession.path) : "未绑定目录"}
+                  </span>
                   {error && <span className="chat-error">{error}</span>}
                   {streaming && !streaming.done ? (
                     <button type="button" className="chat-send-btn" onClick={cancel}>
@@ -351,4 +354,9 @@ function defaultCLI(
   const preferred = profiles.find((p) => p.name === "qodercn" && p.available);
   if (preferred) return preferred.name;
   return profiles.find((p) => p.available)?.name;
+}
+
+function basename(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || path;
 }

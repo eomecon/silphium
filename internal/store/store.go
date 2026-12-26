@@ -94,6 +94,20 @@ type Session struct {
 	CLIProfile string
 	// Model is the model this session uses. Empty means the gateway default.
 	Model string
+	// Path is the project directory bound to this session. Empty means chat-only.
+	Path string
+	// WorkspaceID is the workspace this session belongs to.
+	WorkspaceID string
+}
+
+// Workspace is a project container with optional directory binding.
+// Unbound workspaces are chat-only; bound workspaces can run agents.
+type Workspace struct {
+	ID        string
+	Name      string
+	Path      string // empty means chat-only
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // SessionSummary is one row of the session list: identity, size, and when it
@@ -202,7 +216,7 @@ func (s *Store) CreateSession(ctx context.Context, title string) (Session, error
 // Session loads one session by record id (for example "session:abc").
 func (s *Store) Session(ctx context.Context, id string) (Session, error) {
 	rows, err := list[sessionRow](ctx, s.db,
-		`SELECT id, title, created_at, last_active_at, archived, archived_at, archived_summary, compact_version, compact_version_at, compact_version_reason, last_sent_version, cli_profile, model FROM type::record($sid);`,
+		`SELECT id, title, created_at, last_active_at, archived, archived_at, archived_summary, compact_version, compact_version_at, compact_version_reason, last_sent_version, cli_profile, model, path FROM type::record($sid);`,
 		map[string]any{"sid": id})
 	if err != nil {
 		return Session{}, err
@@ -233,7 +247,7 @@ func (s *Store) SessionByRef(ctx context.Context, ref string) (Session, error) {
 	}
 
 	rows, err := list[sessionRow](ctx, s.db,
-		`SELECT id, title, created_at, last_active_at, archived, archived_at, archived_summary, compact_version, compact_version_at, compact_version_reason, last_sent_version, cli_profile, model FROM session WHERE string::starts_with(meta::id(id), $prefix) ORDER BY created_at DESC;`,
+		`SELECT id, title, created_at, last_active_at, archived, archived_at, archived_summary, compact_version, compact_version_at, compact_version_reason, last_sent_version, cli_profile, model, path FROM session WHERE string::starts_with(meta::id(id), $prefix) ORDER BY created_at DESC;`,
 		map[string]any{"prefix": key})
 	if err != nil {
 		return Session{}, err
@@ -327,7 +341,7 @@ func (s *Store) DeleteSession(ctx context.Context, id string) error {
 // one the user means.
 func (s *Store) LatestSession(ctx context.Context) (Session, error) {
 	rows, err := list[sessionRow](ctx, s.db,
-		`SELECT id, title, created_at, last_active_at, archived, archived_at, compact_version, compact_version_at, compact_version_reason, last_sent_version, cli_profile, model FROM session WHERE archived = false ORDER BY last_active_at DESC LIMIT 1;`,
+		`SELECT id, title, created_at, last_active_at, archived, archived_at, compact_version, compact_version_at, compact_version_reason, last_sent_version, cli_profile, model, path FROM session WHERE archived = false ORDER BY last_active_at DESC LIMIT 1;`,
 		nil)
 	if err != nil {
 		return Session{}, err
@@ -414,7 +428,7 @@ func (s *Store) PruneSessions(ctx context.Context, olderThan time.Duration, appl
 	}
 	cutoff := time.Now().Add(-olderThan)
 	rows, err := list[sessionRow](ctx, s.db, `
-		SELECT id, title, created_at, last_active_at, archived, archived_at, compact_version, compact_version_at, compact_version_reason, last_sent_version, cli_profile, model FROM session
+		SELECT id, title, created_at, last_active_at, archived, archived_at, compact_version, compact_version_at, compact_version_reason, last_sent_version, cli_profile, model, path FROM session
 		WHERE archived = false AND (last_active_at ?? created_at) < $cutoff
 		ORDER BY last_active_at ASC;`,
 		map[string]any{"cutoff": cutoff})
@@ -784,6 +798,7 @@ type sessionRow struct {
 
 	CLIProfile string `json:"cli_profile"`
 	Model      string `json:"model"`
+	Path       string `json:"path"`
 }
 
 func (r sessionRow) session() Session {
@@ -802,6 +817,7 @@ func (r sessionRow) session() Session {
 
 		CLIProfile: r.CLIProfile,
 		Model:      r.Model,
+		Path:       r.Path,
 	}
 	if r.CompactVersionReason != nil {
 		out.CompactVersionReason = *r.CompactVersionReason

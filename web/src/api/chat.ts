@@ -5,6 +5,7 @@ export interface ChatSession {
   title: string;
   cli_profile?: string;
   model?: string;
+  path?: string;
   created_at: string;
   last_active_at: string;
   turn_count: number;

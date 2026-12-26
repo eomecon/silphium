@@ -18,6 +18,7 @@ type chatSession struct {
 	Title        string    `json:"title"`
 	CLIProfile   string    `json:"cli_profile,omitempty"`
 	Model        string    `json:"model,omitempty"`
+	Path         string    `json:"path,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 	LastActiveAt time.Time `json:"last_active_at"`
 	TurnCount    int       `json:"turn_count"`
@@ -164,6 +165,7 @@ func (s *Server) createChatSession(w http.ResponseWriter, r *http.Request) {
 		Title:        sess.Title,
 		CLIProfile:   sess.CLIProfile,
 		Model:        sess.Model,
+		Path:         sess.Path,
 		CreatedAt:    sess.CreatedAt,
 		LastActiveAt: sessionLastActive(sess),
 	})
@@ -209,6 +211,7 @@ func (s *Server) getChatSession(w http.ResponseWriter, r *http.Request, id strin
 		Title:        sess.Title,
 		CLIProfile:   sess.CLIProfile,
 		Model:        sess.Model,
+		Path:         sess.Path,
 		CreatedAt:    sess.CreatedAt,
 		LastActiveAt: sessionLastActive(sess),
 		Archived:     sess.Archived,

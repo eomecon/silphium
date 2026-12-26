@@ -1113,6 +1113,18 @@ details.collapsible>.collapsible-body{padding:0 0 20px}
   outline:none;
   background:var(--panel-2);
 }
+.chat-dir-tag{
+  padding:4px 10px;
+  font-size:12px;
+  color:var(--muted);
+  background:var(--panel-2);
+  border-radius:4px;
+  font-family:var(--mono);
+  max-width:200px;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
 .chat-input-toolbar .chat-error{
   flex:1;
   font-size:12px;
