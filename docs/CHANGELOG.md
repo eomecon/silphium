@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.10 - 2026-12-26
+
+这一版重构 Gateway Web UI，引入意图路由评分与计费分层，并合并按厂商/模型统计用量与缓存命中。
+
+- **意图路由评分与计费分层**：新增 `router` 包，按代码/推理/对话/长上下文意图、模型能力与上下文窗口、可用性、延迟 EWMA、计费类型和厂商优先级评分选路；计价统一为 `coding_plan` 与 `postpaid`，Coding Plan 健康可用时优先不降级，全部不可用或超出上下文时才切换后付费；自动路由不再回退 `default_model`，无可用候选时返回 503。新增运行时健康跟踪与冷却（429 按 `Retry-After`、401/403/404 冷却 2 分钟、连续失败指数退避），并支持厂商/模型禁用与计费、模型元数据配置。
+- **路由事件持久化**：新增 SurrealDB `gateway_route_event` 表（schema `0015`，90 天 TTL），记录路由决策、候选评分与切换事件，便于后续分析。
+- **按厂商/模型合并统计**：Gateway 用量统计合并为 `by_vendor_model`，以 `<厂商>/<模型>` 为键汇总输入/输出 Token、缓存命中与命中率，仪表盘改为单表展示。
+- **React Web UI 重构**：使用 Vite + React 19 + TypeScript + TanStack Router/Query 重写 Gateway UI，并通过 `go:embed` 内置到二进制；包含主页、模型设置、观测统计与 Device Login 页面，左侧菜单默认收起，设置页使用独立导航。支持厂商/模型禁用开关、目标模型下拉选择即保存、百炼 Coding Plan 与 Token Plan 用量分离查询（Coding Plan 展示月/周/5 小时窗口），以及用量进度条末尾标尺与 75/85/95 三级渐变色。
+- **本地更新脚本**：新增 `make update-local` 与 `scripts/update-local.sh`，一次完成前端与二进制构建、原子安装、Gateway 重启、健康检查与内置 UI 资源逐字节校验；CI 与发布工作流同步构建嵌入式前端。
+
 ## 0.5.9 - 2026-12-26
 
 这一版补齐多家厂商的推理与缓存适配，新增 Google Gemini 支持，并把 token/cache 命中统计持久化到 SurrealDB。
