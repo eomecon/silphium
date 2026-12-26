@@ -350,12 +350,12 @@ function renderContent(content: string) {
 }
 
 function defaultCLI(
-  profiles: { name: string; available: boolean }[] | undefined,
+  profiles: { id: string; name: string; available: boolean }[] | undefined,
 ): string | undefined {
   if (!profiles) return undefined;
-  const preferred = profiles.find((p) => p.name === "qodercn" && p.available);
-  if (preferred) return preferred.name;
-  return profiles.find((p) => p.available)?.name;
+  const preferred = profiles.find((p) => p.id === "qodercn" && p.available);
+  if (preferred) return preferred.id;
+  return profiles.find((p) => p.available)?.id;
 }
 
 function basename(path: string): string {
