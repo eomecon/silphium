@@ -160,7 +160,7 @@ export function ChatPage() {
   };
 
   return (
-    <section className="page chat-page">
+    <section className="chat-page">
       <aside className="chat-sidebar">
         <div className="chat-sidebar-head">
           <h3>会话</h3>
