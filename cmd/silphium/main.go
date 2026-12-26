@@ -16,6 +16,7 @@ import (
 
 	"github.com/eomecon/silphium/internal/compact"
 	"github.com/eomecon/silphium/internal/core"
+	"github.com/eomecon/silphium/internal/debuglog"
 	"github.com/eomecon/silphium/internal/extract"
 	"github.com/eomecon/silphium/internal/llm"
 	"github.com/eomecon/silphium/internal/memory"
@@ -669,6 +670,7 @@ func wireModel(app *cli.App, s *store.Store, memories *memory.Memory, approve fu
 	client := llm.NewOpenAI(cfg)
 	chatCore := core.NewChat(client)
 	chatCore.Memory = memories
+	app.Observer = debuglog.New(s)
 
 	runner := tools.NewHeronRunner(cfg.BaseURL, cfg.APIKey, cfg.Model)
 	// Wrap with DatabaseRunner to write task_run + run_event.

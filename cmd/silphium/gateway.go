@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/eomecon/silphium/internal/debuglog"
 	"github.com/eomecon/silphium/internal/driver"
 	"github.com/eomecon/silphium/internal/driver/qodercn"
 	"github.com/eomecon/silphium/internal/gateway"
@@ -202,6 +203,11 @@ func attachUsageStore(ctx context.Context, srv *gateway.Server, cfg *service.Con
 	}
 	if err := srv.SetRouteEventStore(ctx, db); err != nil {
 		fmt.Printf("gateway: route event history disabled (prune: %v)\n", err)
+	}
+	if err := srv.SetDebugStore(ctx, db); err != nil {
+		fmt.Printf("gateway: debug capture disabled (prune: %v)\n", err)
+	} else {
+		srv.SetDebugObserver(debuglog.New(db))
 	}
 	return db
 }

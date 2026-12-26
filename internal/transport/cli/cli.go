@@ -16,6 +16,7 @@ import (
 
 	"github.com/eomecon/silphium/internal/compact"
 	"github.com/eomecon/silphium/internal/core"
+	"github.com/eomecon/silphium/internal/llm"
 	"github.com/eomecon/silphium/internal/store"
 )
 
@@ -164,6 +165,8 @@ type App struct {
 	DBRunner interface {
 		SetContext(sessionID, turnID string)
 	}
+	// Observer receives sanitized model call captures when debug logging is on.
+	Observer llm.Observer
 
 	// lines is the session's line source while Chat is running. The dispatch
 	// prompt draws from it too, so that piped input reaches both in order.
@@ -555,6 +558,8 @@ func (a *App) turn(ctx context.Context, sessionID, text string) error {
 		projectPath = a.sessionPath
 	}
 	in := core.Input{
+		Executor:    llm.ExecutorChatCLI,
+		TurnID:      userTurn.ID,
 		SessionID:   sessionID,
 		ProjectPath: projectPath,
 		Text:        text,
@@ -565,7 +570,11 @@ func (a *App) turn(ctx context.Context, sessionID, text string) error {
 	if a.DBRunner != nil {
 		a.DBRunner.SetContext(sessionID, userTurn.ID)
 	}
-	events, err := a.Core.Run(ctx, in)
+	coreCtx := ctx
+	if a.Observer != nil {
+		coreCtx = llm.WithObserver(ctx, a.Observer)
+	}
+	events, err := a.Core.Run(coreCtx, in)
 	if err != nil {
 		return err
 	}

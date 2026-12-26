@@ -665,8 +665,11 @@ func TestSyncChatTurn(t *testing.T) {
 	if len(turns) != 3 || turns[1].Role != "user" || turns[2].Role != "assistant" {
 		t.Fatalf("unexpected stored turns: %+v", turns)
 	}
-	if c.input.Summary != "earlier summary" || len(c.input.Memories) != 1 || len(c.input.History) != 2 || c.input.ProjectPath != dir {
+	if c.input.Summary != "earlier summary" || len(c.input.Memories) != 1 || len(c.input.History) != 1 || c.input.ProjectPath != dir {
 		t.Fatalf("unexpected core input: %+v", c.input)
+	}
+	if c.input.History[0].Content != "prev" {
+		t.Fatalf("current user turn duplicated in history: %+v", c.input.History)
 	}
 	if len(mem.items) != 1 {
 		t.Fatal("memory not consulted")
@@ -780,7 +783,7 @@ func TestStreamChatTurn(t *testing.T) {
 	if len(st.turnsBySession["s1"]) != 3 || st.turnsBySession["s1"][2].Content != "hi" {
 		t.Fatalf("assistant turn not stored: %+v", st.turnsBySession["s1"])
 	}
-	if c.input.Summary != "sum" || len(c.input.Memories) != 1 || c.input.ProjectPath != dir {
+	if c.input.Summary != "sum" || len(c.input.Memories) != 1 || c.input.ProjectPath != dir || len(c.input.History) != 1 {
 		t.Fatalf("unexpected core input: %+v", c.input)
 	}
 

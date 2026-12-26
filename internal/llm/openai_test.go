@@ -258,11 +258,11 @@ func TestStreamSkipsEmptyDataAndComments(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
-		io.WriteString(w, ": keep-alive comment\n\n")
-		io.WriteString(w, "event: message\n")
-		io.WriteString(w, "data:\n\n")
-		io.WriteString(w, "data: "+contentFrame("ok")+"\n\n")
-		io.WriteString(w, "data: [DONE]\n\n")
+		_, _ = io.WriteString(w, ": keep-alive comment\n\n")
+		_, _ = io.WriteString(w, "event: message\n")
+		_, _ = io.WriteString(w, "data:\n\n")
+		_, _ = io.WriteString(w, "data: "+contentFrame("ok")+"\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
 	}))
 	defer srv.Close()
 

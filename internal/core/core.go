@@ -54,6 +54,11 @@ type Tool struct {
 type Input struct {
 	RunID     string
 	SessionID string
+	// Executor names the path producing this run (web chat, CLI chat, ...).
+	// Debug capture records it on every model call.
+	Executor string
+	// TurnID is the user turn that started this run, used to correlate calls.
+	TurnID string
 	// ProjectPath is the project directory bound to the session, empty for
 	// chat-only sessions. It is environment context, not user input.
 	ProjectPath string

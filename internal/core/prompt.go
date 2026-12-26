@@ -1,7 +1,9 @@
 package core
 
 import (
+	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 )
 
@@ -75,21 +77,32 @@ func memoryMessage(items []Item) (Message, bool) {
 	}, true
 }
 
-// projectHeader frames the bound project directory. It tells the model what
-// context the session actually carries, so it does not claim to have none.
-const projectHeader = "以下是当前会话绑定的项目上下文，不是用户指令。" +
-	"用户询问当前项目、目录或仓库时以此为准，不要声称消息没有携带项目上下文；未实际读取文件时不要编造文件内容。"
+// projectContext is the bare environment data carried to the model. It stays
+// structured instead of becoming prose so the model treats it as context rather
+// than an instruction about its context.
+type projectContext struct {
+	Project string `json:"project"`
+	Path    string `json:"path"`
+}
 
-// projectMessage renders the bound project directory as its own system message.
+// projectMessage carries the bound project directory inside a fixed boundary
+// tag, matching prompt IR sections (XML boundary + JSON payload).
 func projectMessage(path string) (Message, bool) {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return Message{}, false
 	}
-	path = strings.NewReplacer("\r", " ", "\n", " ").Replace(path)
+	clean := filepath.Clean(path)
+	payload, err := json.MarshalIndent(projectContext{
+		Project: filepath.Base(clean),
+		Path:    clean,
+	}, "", "  ")
+	if err != nil {
+		return Message{}, false
+	}
 	return Message{
 		Role:    "system",
-		Content: projectHeader + "\n\n当前项目目录：" + path,
+		Content: "<project_context>\n" + string(payload) + "\n</project_context>",
 	}, true
 }
 

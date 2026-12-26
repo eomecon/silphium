@@ -50,7 +50,7 @@ type chatPayload struct {
 }
 
 // streamOptions asks for a final usage frame. The local gateway accepts it (and
-// answers with choices: []), so it stays; the parsing below ignores that frame.
+// answers with choices: []), so the usage-only frame is parsed by readStream.
 type streamOptions struct {
 	IncludeUsage bool `json:"include_usage"`
 }
@@ -96,7 +96,9 @@ type streamFrame struct {
 			Content   string             `json:"content"`
 			ToolCalls []toolCallFragment `json:"tool_calls"`
 		} `json:"delta"`
+		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
+	Usage *wireUsage   `json:"usage"`
 	Error *streamError `json:"error"`
 }
 
@@ -144,6 +146,7 @@ func (c *OpenAI) Stream(ctx context.Context, req Request) (<-chan Chunk, error) 
 	if err != nil {
 		return nil, fmt.Errorf("llm: 编码请求失败: %w", err)
 	}
+	trace := traceFromContext(ctx, model, c.cfg.BaseURL, body)
 
 	timeout := c.cfg.Timeout
 	if timeout <= 0 {
@@ -165,6 +168,8 @@ func (c *OpenAI) Stream(ctx context.Context, req Request) (<-chan Chunk, error) 
 	if err != nil {
 		timer.Stop()
 		cancel()
+		message := fmt.Sprintf("llm: 构造请求失败: %v", err)
+		trace.finish("error", "bad_request", message, "", nil)
 		return nil, fmt.Errorf("llm: 构造请求失败: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
@@ -178,11 +183,15 @@ func (c *OpenAI) Stream(ctx context.Context, req Request) (<-chan Chunk, error) 
 		timer.Stop()
 		cancel()
 		if ctxErr := ctx.Err(); ctxErr != nil {
+			trace.finish("canceled", "canceled", "请求已取消", "", nil)
 			return nil, fmt.Errorf("llm: 请求已取消: %w", ctxErr)
 		}
 		if timedOut.Load() {
+			trace.finish("error", CodeTimeout, "连接超时", "", nil)
 			return nil, fmt.Errorf("llm: 连接 %s 超时（%v 内无响应）", c.cfg.BaseURL, timeout)
 		}
+		message := fmt.Sprintf("连接 %s 失败: %v", c.cfg.BaseURL, err)
+		trace.finish("error", "connection", message, "", nil)
 		return nil, fmt.Errorf("llm: 连接 %s 失败: %w", c.cfg.BaseURL, err)
 	}
 
@@ -191,6 +200,11 @@ func (c *OpenAI) Stream(ctx context.Context, req Request) (<-chan Chunk, error) 
 		_ = resp.Body.Close()
 		timer.Stop()
 		cancel()
+		if trace != nil {
+			trace.call.HTTPStatus = resp.StatusCode
+			trace.responseLine(msg)
+			trace.finish("error", StatusCode(resp.StatusCode), msg, "", nil)
+		}
 		out := make(chan Chunk, 1)
 		out <- Chunk{Code: StatusCode(resp.StatusCode), Message: msg}
 		close(out)
@@ -199,6 +213,9 @@ func (c *OpenAI) Stream(ctx context.Context, req Request) (<-chan Chunk, error) 
 
 	// Headers arrived; give the first body read a full idle window.
 	timer.Reset(timeout)
+	if trace != nil {
+		trace.call.HTTPStatus = resp.StatusCode
+	}
 
 	out := make(chan Chunk)
 	go func() {
@@ -212,6 +229,7 @@ func (c *OpenAI) Stream(ctx context.Context, req Request) (<-chan Chunk, error) 
 			req:      reqCtx,
 			timedOut: &timedOut,
 			timeout:  timeout,
+			trace:    trace,
 			body: &idleReader{
 				r:       resp.Body,
 				timer:   timer,
@@ -249,6 +267,7 @@ type streamState struct {
 	req      context.Context
 	timedOut *atomic.Bool
 	timeout  time.Duration
+	trace    *callTrace
 	body     io.Reader
 }
 
@@ -279,12 +298,8 @@ func (c *OpenAI) payload(model string, req Request) chatPayload {
 		payload.Tools = make([]wireTool, 0, len(req.Tools))
 		for _, tool := range req.Tools {
 			payload.Tools = append(payload.Tools, wireTool{
-				Type: "function",
-				Function: wireToolSpec{
-					Name:        tool.Name,
-					Description: tool.Description,
-					Parameters:  tool.Parameters,
-				},
+				Type:     "function",
+				Function: wireToolSpec(tool),
 			})
 		}
 		// Auto is the only sane default: the whole point is letting the model
@@ -306,9 +321,15 @@ func (c *OpenAI) readStream(s streamState) {
 	// Tool call fragments are buffered until [DONE]: only the joined arguments
 	// string is a JSON document, so nothing useful can be emitted earlier.
 	var pending toolCallBuffer
+	status, code, message := "ok", "", ""
+	finishReason := ""
+	defer func() {
+		s.trace.finish(status, code, message, finishReason, pending.calls())
+	}()
 
 	for scanner.Scan() {
 		line := strings.TrimRight(scanner.Text(), "\r")
+		s.trace.responseLine(line)
 		// Blank lines separate events; "event:" names the event type and ":"
 		// starts a comment (some gateways send keep-alives that way).
 		if line == "" || strings.HasPrefix(line, "event:") || strings.HasPrefix(line, ":") {
@@ -321,51 +342,83 @@ func (c *OpenAI) readStream(s streamState) {
 		if data == "[DONE]" {
 			if calls := pending.calls(); len(calls) > 0 {
 				if !s.send(Chunk{ToolCalls: calls}) {
+					status, code, message = s.stopOutcome()
 					return
 				}
 			}
-			s.send(Chunk{Done: true})
+			if !s.send(Chunk{Done: true}) {
+				status, code, message = s.stopOutcome()
+			}
 			return
 		}
 
 		var frame streamFrame
 		if err := json.Unmarshal([]byte(data), &frame); err != nil {
-			s.send(Chunk{Code: CodeStreamBroken, Message: "解析 SSE 数据失败: " + err.Error()})
+			status, code, message = "error", CodeStreamBroken, "解析 SSE 数据失败: "+err.Error()
+			s.send(Chunk{Code: code, Message: message})
 			return
 		}
 		if frame.Error != nil {
-			s.send(Chunk{Code: CodeUpstreamError, Message: upstreamMessage(*frame.Error)})
+			status, code, message = "error", CodeUpstreamError, upstreamMessage(*frame.Error)
+			s.send(Chunk{Code: code, Message: message})
 			return
+		}
+		if frame.Usage != nil {
+			s.trace.usage(frame.Usage.canonical())
 		}
 		// A usage-only frame carries no choices; nothing to stream.
 		if len(frame.Choices) == 0 {
 			continue
 		}
+		if reason := frame.Choices[0].FinishReason; reason != "" {
+			finishReason = reason
+		}
 		delta := frame.Choices[0].Delta
+		if len(delta.ToolCalls) > 0 {
+			s.trace.firstToken()
+		}
 		for _, fragment := range delta.ToolCalls {
 			pending.add(fragment)
 		}
 		if delta.Content != "" {
+			s.trace.firstToken()
+			s.trace.recordDelta(delta.Content)
 			if !s.send(Chunk{Text: delta.Content}) {
+				status, code, message = s.stopOutcome()
 				return
 			}
 		}
 	}
 
 	if s.caller.Err() != nil {
+		status, code, message = "canceled", "canceled", "请求已取消"
 		return // the caller walked away before its deadline; stay quiet
 	}
 	if (s.timedOut != nil && s.timedOut.Load()) || s.req.Err() != nil {
-		s.send(Chunk{Code: CodeTimeout, Message: "请求超过 " + s.timeout.String() + " 未收到新数据"})
+		status, code, message = "error", CodeTimeout, "请求超过 "+s.timeout.String()+" 未收到新数据"
+		s.send(Chunk{Code: code, Message: message})
 		return
 	}
 	if err := scanner.Err(); err != nil {
-		s.send(Chunk{Code: CodeStreamBroken, Message: "读取流失败: " + err.Error()})
+		status, code, message = "error", CodeStreamBroken, "读取流失败: "+err.Error()
+		s.send(Chunk{Code: code, Message: message})
 		return
 	}
 	// A body that ends without [DONE] is a broken stream, not a finished reply.
 	// Reporting it as Done would store half an answer as a whole one.
-	s.send(Chunk{Code: CodeStreamTruncated, Message: "流在 [DONE] 之前结束"})
+	status, code, message = "error", CodeStreamTruncated, "流在 [DONE] 之前结束"
+	s.send(Chunk{Code: code, Message: message})
+}
+
+// stopOutcome explains why a send could not complete, for the debug trace.
+func (s streamState) stopOutcome() (string, string, string) {
+	if s.caller.Err() != nil {
+		return "canceled", "canceled", "请求已取消"
+	}
+	if (s.timedOut != nil && s.timedOut.Load()) || s.req.Err() != nil {
+		return "error", CodeTimeout, "请求超过 " + s.timeout.String() + " 未收到新数据"
+	}
+	return "canceled", "canceled", "消费者已停止读取"
 }
 
 // send hands one chunk to the consumer, giving up as soon as it stops reading.

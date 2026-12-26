@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/eomecon/silphium/internal/core"
+	"github.com/eomecon/silphium/internal/llm"
 	"github.com/eomecon/silphium/internal/store"
 )
 
@@ -403,6 +404,19 @@ func (s *Server) createChatTurn(w http.ResponseWriter, r *http.Request, id strin
 	}
 }
 
+// withoutTurn drops one row from a history window. The current user turn is
+// stored before the model runs but delivered through Input.Text, never twice.
+func withoutTurn(turns []store.Turn, id string) []store.Turn {
+	out := make([]store.Turn, 0, len(turns))
+	for _, turn := range turns {
+		if turn.ID == id {
+			continue
+		}
+		out = append(out, turn)
+	}
+	return out
+}
+
 // streamChatTurn streams the assistant response via SSE.
 func (s *Server) streamChatTurn(w http.ResponseWriter, r *http.Request, sess store.Session, userTurn store.Turn) {
 	flusher, ok := w.(http.Flusher)
@@ -418,13 +432,18 @@ func (s *Server) streamChatTurn(w http.ResponseWriter, r *http.Request, sess sto
 	flusher.Flush()
 
 	ctx := r.Context()
+	if s.debugObs != nil {
+		ctx = llm.WithObserver(ctx, s.debugObs)
+	}
 
-	// Assemble context.
+	// Assemble context. The user turn was appended before this handler ran;
+	// it travels as Input.Text, so replaying it here would send it twice.
 	turns, err := s.store.ContextTurns(ctx, sess.ID, 20)
 	if err != nil {
 		s.writeSSEError(w, flusher, err)
 		return
 	}
+	turns = withoutTurn(turns, userTurn.ID)
 
 	summary, _, err := s.store.LockedSummary(ctx, sess.ID)
 	if err != nil {
@@ -454,6 +473,8 @@ func (s *Server) streamChatTurn(w http.ResponseWriter, r *http.Request, sess sto
 	}
 
 	input := core.Input{
+		Executor:    llm.ExecutorChatWeb,
+		TurnID:      userTurn.ID,
 		SessionID:   sess.ID,
 		ProjectPath: sess.Path,
 		Text:        userTurn.Content,
@@ -514,13 +535,18 @@ func (s *Server) streamChatTurn(w http.ResponseWriter, r *http.Request, sess sto
 // syncChatTurn returns the full assistant response without streaming.
 func (s *Server) syncChatTurn(w http.ResponseWriter, r *http.Request, sess store.Session, userTurn store.Turn) {
 	ctx := r.Context()
+	if s.debugObs != nil {
+		ctx = llm.WithObserver(ctx, s.debugObs)
+	}
 
-	// Assemble context.
+	// Assemble context. The user turn was appended before this handler ran;
+	// it travels as Input.Text, so replaying it here would send it twice.
 	turns, err := s.store.ContextTurns(ctx, sess.ID, 20)
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	turns = withoutTurn(turns, userTurn.ID)
 
 	summary, _, err := s.store.LockedSummary(ctx, sess.ID)
 	if err != nil {
@@ -550,6 +576,8 @@ func (s *Server) syncChatTurn(w http.ResponseWriter, r *http.Request, sess store
 	}
 
 	input := core.Input{
+		Executor:    llm.ExecutorChatWeb,
+		TurnID:      userTurn.ID,
 		SessionID:   sess.ID,
 		ProjectPath: sess.Path,
 		Text:        userTurn.Content,

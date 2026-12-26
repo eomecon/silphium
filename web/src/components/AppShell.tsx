@@ -42,6 +42,7 @@ export function AppShell() {
 
   const isSettings = pathname.includes("/settings");
   const isObservability = pathname.endsWith("/settings/observability");
+  const isDebug = pathname.endsWith("/settings/debug");
   const isChat = pathname === "/ui/chat" || pathname === "/chat";
   const isWork = pathname === "/ui/work" || pathname === "/work";
   const isBots = pathname === "/ui/bots" || pathname === "/bots";
@@ -67,18 +68,20 @@ export function AppShell() {
   useEffect(() => {
     document.title = isObservability
       ? "观测 · Silphium Gateway"
-      : isBots
-        ? "机器人 · Silphium Gateway"
-        : isTools
-          ? "工具 · Silphium Gateway"
-          : isWork
-            ? "任务 · Silphium Gateway"
-            : isChat
-              ? "工作区 · Silphium Gateway"
-              : isSettings
-                ? "模型 · Silphium Gateway"
-                : "Silphium Gateway";
-  }, [isObservability, isBots, isTools, isChat, isWork, isSettings]);
+      : isDebug
+        ? "调试 · Silphium Gateway"
+        : isBots
+          ? "机器人 · Silphium Gateway"
+          : isTools
+            ? "工具 · Silphium Gateway"
+            : isWork
+              ? "任务 · Silphium Gateway"
+              : isChat
+                ? "工作区 · Silphium Gateway"
+                : isSettings
+                  ? "模型 · Silphium Gateway"
+                  : "Silphium Gateway";
+  }, [isObservability, isDebug, isBots, isTools, isChat, isWork, isSettings]);
 
   useEffect(() => {
     const previous = previousPath.current;
@@ -170,6 +173,16 @@ export function AppShell() {
                   <path d="M2.5 13V3M2.5 13h11M5 10l2.5-3 2 2 3-3.5" />
                 </svg>
                 <span className="side-nav-label">观测</span>
+              </Link>
+              <Link
+                to="/settings/debug"
+                className="side-nav-item"
+                aria-current={isDebug ? "page" : undefined}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M3 4.5L6.5 8 3 11.5M8 11.5h5" />
+                </svg>
+                <span className="side-nav-label">调试</span>
               </Link>
             </nav>
           )}

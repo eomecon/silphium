@@ -255,9 +255,13 @@ func TestChatIncludesProjectPathContext(t *testing.T) {
 		t.Fatalf("request messages = %+v, want project context plus user line", client.req.Messages)
 	}
 	contextMessage := client.req.Messages[0]
-	if contextMessage.Role != "system" ||
-		!strings.Contains(contextMessage.Content, projectHeader) ||
-		!strings.Contains(contextMessage.Content, "当前项目目录：/tmp/demo-project") {
+	const wantContext = `<project_context>
+{
+  "project": "demo-project",
+  "path": "/tmp/demo-project"
+}
+</project_context>`
+	if contextMessage.Role != "system" || contextMessage.Content != wantContext {
 		t.Fatalf("project context message = %+v", contextMessage)
 	}
 	if user := client.req.Messages[1]; user.Role != "user" || user.Content != "现在在哪个项目？" {

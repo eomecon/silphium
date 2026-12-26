@@ -17,6 +17,7 @@ var requiredTables = []string{
 	"project", "bot", "agent_driver_profile", "workflow_template", "work_item",
 	"stage_run", "task", "gate", "artifact", "dispatch", "dispatch_event",
 	"inbox_message", "prompt_template", "prompt_version", "skill", "mcp_server",
+	"debug_call", "debug_feedback",
 }
 
 // requiredAnalyzers are the analyzers fulltext indexes depend on.
@@ -56,6 +57,10 @@ var requiredIndexes = map[string][]string{
 	"skill": {"skill_key"},
 	// 0020: SDLC MCP server registry.
 	"mcp_server": {"mcp_server_key"},
+	// 0021: model call debug captures.
+	"debug_call": {"debug_call_created_at", "debug_call_executor_created_at"},
+	// 0022: human feedback on debug captures.
+	"debug_feedback": {"debug_feedback_call_id", "debug_feedback_updated_at"},
 }
 
 // requiredFields maps a table to fields doctor expects on it. Fields added by a
@@ -109,6 +114,15 @@ var requiredFields = map[string][]string{
 	"prompt_version":       {"template", "template_key", "version", "hash", "text", "layers"},
 	"skill":                {"key", "name", "description", "path", "source", "source_path"},
 	"mcp_server":           {"key", "name", "description", "transport", "command", "args", "url", "env", "headers", "enabled"},
+	// 0021 debug captures: SCHEMAFULL rejects inserts naming undefined fields.
+	"debug_call": {"created_at", "executor", "session_id", "turn_id", "model", "endpoint",
+		"status", "error_code", "error_message", "latency_ms", "ttft_ms", "finish_reason",
+		"prompt_chars", "system_chars", "messages_count", "tools_count", "output_chars",
+		"tool_call_count", "prompt_tokens",
+		"completion_tokens", "total_tokens", "cached_tokens", "cache_write_tokens",
+		"raw_request", "raw_response", "output_text", "tool_calls",
+		"request_truncated", "response_truncated", "reasoning_redacted"},
+	"debug_feedback": {"call_id", "rating", "tags", "note", "updated_at"},
 }
 
 // SchemaStatus reports what the database is missing.

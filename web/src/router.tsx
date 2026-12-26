@@ -7,6 +7,7 @@ import { BotsPage } from "./pages/BotsPage";
 import { ToolsPage } from "./pages/ToolsPage";
 import { ModelsPage } from "./pages/ModelsPage";
 import { ObservabilityPage } from "./pages/ObservabilityPage";
+import { DebugPage } from "./pages/DebugPage";
 
 function NotFound() {
   return (
@@ -69,7 +70,13 @@ const observabilityRoute = createRoute({
   component: ObservabilityPage,
 });
 
-const routeTree = rootRoute.addChildren([homeRoute, chatRoute, workRoute, botsRoute, toolsRoute, modelsRoute, observabilityRoute]);
+const debugRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/settings/debug",
+  component: DebugPage,
+});
+
+const routeTree = rootRoute.addChildren([homeRoute, chatRoute, workRoute, botsRoute, toolsRoute, modelsRoute, observabilityRoute, debugRoute]);
 
 export const router = createRouter({
   routeTree,

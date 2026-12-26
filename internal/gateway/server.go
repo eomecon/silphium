@@ -49,6 +49,8 @@ type Server struct {
 	metrics     *Metrics
 	routeHealth *routeHealthTracker
 	routeLog    *routeRecorder
+	debugStore  DebugStore
+	debugObs    llm.Observer
 	// maxBodyBytes bounds a proxied request body. A field rather than a
 	// constant so tests can exercise the limit without allocating 64 MiB.
 	maxBodyBytes int64
@@ -686,6 +688,11 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/chat/switch-cli", s.handleChatSwitchCLI)
 	mux.HandleFunc("GET /api/chat/directories", s.listDirectory)
 
+	// Debug capture API.
+	mux.HandleFunc("GET /api/debug/calls", s.handleDebugCalls)
+	mux.HandleFunc("GET /api/debug/calls/{id}", s.handleDebugCallDetail)
+	mux.HandleFunc("PUT /api/debug/calls/{id}/feedback", s.handleDebugFeedback)
+
 	// SDLC control plane API.
 	mux.HandleFunc("GET /api/sdlc/work-items", s.handleSDLCWorkItems)
 	mux.HandleFunc("POST /api/sdlc/work-items", s.handleSDLCWorkItems)
@@ -769,7 +776,7 @@ func (s *Server) Start(ctx context.Context) error {
 			"or --gateway-auth device for device_code login)\n")
 	}
 
-	if s.currentUsageStore() != nil || s.currentRouteEventStore() != nil {
+	if s.currentUsageStore() != nil || s.currentRouteEventStore() != nil || s.debugStore != nil {
 		go s.usageRetentionLoop(ctx)
 	}
 

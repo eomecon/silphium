@@ -48,6 +48,13 @@ func (c *Chat) Run(ctx context.Context, in Input) (<-chan Event, error) {
 	if c.Client == nil {
 		return nil, errors.New("core: 没有配置模型客户端")
 	}
+	if in.Executor != "" || in.SessionID != "" || in.TurnID != "" {
+		ctx = llm.WithCallMeta(ctx, llm.CallMeta{
+			Executor:  in.Executor,
+			SessionID: in.SessionID,
+			TurnID:    in.TurnID,
+		})
+	}
 
 	out := make(chan Event)
 	go func() {
