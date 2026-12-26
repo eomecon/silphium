@@ -16,7 +16,7 @@ var requiredTables = []string{
 	"derived_from", "cites", "about", "task_run", "gateway_usage", "gateway_route_event",
 	"project", "bot", "agent_driver_profile", "workflow_template", "work_item",
 	"stage_run", "task", "gate", "artifact", "dispatch", "dispatch_event",
-	"inbox_message", "prompt_template", "prompt_version",
+	"inbox_message", "prompt_template", "prompt_version", "skill", "mcp_server",
 }
 
 // requiredAnalyzers are the analyzers fulltext indexes depend on.
@@ -52,6 +52,10 @@ var requiredIndexes = map[string][]string{
 	"inbox_message":        {"inbox_message_work_item"},
 	"prompt_template":      {"prompt_template_key"},
 	"prompt_version":       {"prompt_version_version", "prompt_version_hash"},
+	// 0019: SDLC skill library and bot bindings.
+	"skill": {"skill_key"},
+	// 0020: SDLC MCP server registry.
+	"mcp_server": {"mcp_server_key"},
 }
 
 // requiredFields maps a table to fields doctor expects on it. Fields added by a
@@ -90,7 +94,7 @@ var requiredFields = map[string][]string{
 	// 0018 SDLC control plane. Each row is written with all of these fields;
 	// SCHEMAFULL rejects an insert that names an undefined field.
 	"project":              {"key", "name", "path", "created_at", "updated_at"},
-	"bot":                  {"key", "name", "role", "description", "system_prompt", "driver_profile_key", "allowed_tools", "enabled"},
+	"bot":                  {"key", "name", "role", "description", "system_prompt", "driver_profile_key", "allowed_tools", "skill_keys", "enabled"},
 	"agent_driver_profile": {"key", "name", "driver", "model", "permission_mode", "timeout_seconds"},
 	"workflow_template":    {"key", "name", "description", "type", "version", "workflow"},
 	"work_item":            {"project", "title", "description", "type", "workflow_key", "workspace", "status", "current_stage", "intent", "intent_confidence", "summary", "error", "completed_at"},
@@ -103,6 +107,8 @@ var requiredFields = map[string][]string{
 	"inbox_message":        {"work_item", "sender", "recipient", "kind", "content", "data"},
 	"prompt_template":      {"key", "name", "description"},
 	"prompt_version":       {"template", "template_key", "version", "hash", "text", "layers"},
+	"skill":                {"key", "name", "description", "path", "source", "source_path"},
+	"mcp_server":           {"key", "name", "description", "transport", "command", "args", "url", "env", "headers", "enabled"},
 }
 
 // SchemaStatus reports what the database is missing.

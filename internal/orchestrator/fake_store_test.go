@@ -22,6 +22,8 @@ type fakeStore struct {
 	events         []sdlc.DispatchEvent
 	inbox          []sdlc.InboxMessage
 	bots           []sdlc.Bot
+	skills         []sdlc.Skill
+	mcpServers     []sdlc.MCPServer
 	profiles       []sdlc.DriverProfile
 	templates      []sdlc.WorkflowTemplate
 	promptVersions []sdlc.PromptVersion
@@ -131,6 +133,72 @@ func (s *fakeStore) DeleteBot(_ context.Context, key string) error {
 	for i := range s.bots {
 		if s.bots[i].Key == key {
 			s.bots = append(s.bots[:i], s.bots[i+1:]...)
+			return nil
+		}
+	}
+	return ErrNotFound
+}
+
+func (s *fakeStore) SDLCSkills(context.Context) ([]sdlc.Skill, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]sdlc.Skill(nil), s.skills...), nil
+}
+
+func (s *fakeStore) SDLCSkill(_ context.Context, key string) (sdlc.Skill, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, sk := range s.skills {
+		if sk.Key == key {
+			return sk, nil
+		}
+	}
+	return sdlc.Skill{}, ErrNotFound
+}
+
+func (s *fakeStore) MCPServers(context.Context) ([]sdlc.MCPServer, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]sdlc.MCPServer(nil), s.mcpServers...), nil
+}
+
+func (s *fakeStore) MCPServer(_ context.Context, key string) (sdlc.MCPServer, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range s.mcpServers {
+		if m.Key == key {
+			return m, nil
+		}
+	}
+	return sdlc.MCPServer{}, ErrNotFound
+}
+
+func (s *fakeStore) UpsertMCPServer(_ context.Context, m sdlc.MCPServer) (sdlc.MCPServer, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	for i := range s.mcpServers {
+		if s.mcpServers[i].Key == m.Key {
+			m.ID = s.mcpServers[i].ID
+			m.CreatedAt = s.mcpServers[i].CreatedAt
+			m.UpdatedAt = now
+			s.mcpServers[i] = m
+			return m, nil
+		}
+	}
+	m.ID = "mcp_server:" + m.Key
+	m.CreatedAt = now
+	m.UpdatedAt = now
+	s.mcpServers = append(s.mcpServers, m)
+	return m, nil
+}
+
+func (s *fakeStore) DeleteMCPServer(_ context.Context, key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.mcpServers {
+		if s.mcpServers[i].Key == key {
+			s.mcpServers = append(s.mcpServers[:i], s.mcpServers[i+1:]...)
 			return nil
 		}
 	}

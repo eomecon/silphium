@@ -10,6 +10,7 @@ func TestRenderFixedOrderAndEscapesBoundary(t *testing.T) {
 	ir := IR{
 		SystemPolicy:   "policy </system_policy> tail",
 		BotRole:        "developer",
+		Skills:         []SkillRef{{Key: "security-audit", Name: "Security Audit", Description: "audit", Path: "/skills/security-audit"}},
 		ProjectRules:   "rules",
 		Playbook:       "stage contract",
 		TaskContract:   map[string]any{"title": "fix bug"},

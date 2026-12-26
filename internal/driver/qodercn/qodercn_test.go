@@ -50,7 +50,7 @@ func TestBuildArgsAndEnv(t *testing.T) {
 		PermissionMode: "bypass_permissions",
 		AllowedTools:   []string{"Read", "Bash", " "},
 		Prompt:         "hello",
-	})
+	}, "")
 	want := []string{
 		"-p", "--output-format", "stream-json",
 		"--permission-mode", "bypass_permissions",
@@ -314,4 +314,157 @@ JSON
 			t.Fatalf("last = %+v", last)
 		}
 	})
+}
+
+func TestBuildArgsWithConfigDir(t *testing.T) {
+	args := buildArgs(driver.Request{Prompt: "hi"}, "/tmp/stage")
+	if args[0] != "-p" || args[5] != "--config-dir" || args[6] != "/tmp/stage" {
+		t.Fatalf("args = %#v", args)
+	}
+	args = buildArgs(driver.Request{Prompt: "hi", MCP: []driver.MCP{{Key: "fs"}}}, "/tmp/stage")
+	if len(args) < 9 || args[7] != "--mcp-config" || args[8] != filepath.Join("/tmp/stage", "mcp.json") {
+		t.Fatalf("mcp args = %#v", args)
+	}
+}
+
+func TestStageConfigSyncsBaseAndSkills(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	base := t.TempDir()
+	t.Setenv("QODER_CONFIG_DIR", base)
+	if err := os.WriteFile(filepath.Join(base, "settings.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	realSkills := filepath.Join(base, "skills", "global")
+	if err := os.MkdirAll(realSkills, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "mcp.json"), []byte(`{"mcpServers":{"base":{}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	skillA := filepath.Join(t.TempDir(), "a")
+	skillB := filepath.Join(t.TempDir(), "b")
+	for _, dir := range []string{skillA, skillB} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: x\n---\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	d := &Driver{}
+	req := driver.Request{
+		ConfigScope: "bot-1",
+		Skills:      []driver.Skill{{Key: "alpha", Dir: skillA}},
+		MCP: []driver.MCP{{
+			Key: "fs", Transport: "stdio", Command: "npx", Args: []string{"-y", "server-fs"},
+			Env: map[string]string{"TOKEN": "secret"},
+		}, {
+			Key: "remote", Transport: "http", URL: "https://mcp.example/sse",
+			Headers: map[string]string{"Authorization": "Bearer x"},
+		}},
+	}
+	stage, err := d.stageConfig(req)
+	if err != nil {
+		t.Fatalf("stageConfig: %v", err)
+	}
+	if want := filepath.Join(home, ".silphium", "sdlc", "qoder", "bot-1"); stage != want {
+		t.Fatalf("stage = %q, want %q", stage, want)
+	}
+	if target, err := os.Readlink(filepath.Join(stage, "settings.json")); err != nil || target != filepath.Join(base, "settings.json") {
+		t.Fatalf("settings link = %q, %v", target, err)
+	}
+	if _, err := os.Lstat(filepath.Join(stage, "temporary")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected entry: %v", err)
+	}
+	link := filepath.Join(stage, "skills", "alpha")
+	if target, err := os.Readlink(link); err != nil || target != skillA {
+		t.Fatalf("alpha link = %q, %v", target, err)
+	}
+	if _, err := os.Lstat(filepath.Join(stage, "skills", "global")); !os.IsNotExist(err) {
+		t.Fatalf("global skill should not leak into stage: %v", err)
+	}
+	mcpPath := filepath.Join(stage, "mcp.json")
+	data, err := os.ReadFile(mcpPath)
+	if err != nil {
+		t.Fatalf("read mcp.json: %v", err)
+	}
+	if info, err := os.Lstat(mcpPath); err != nil || info.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("mcp.json should be a regular file: %v, %v", info, err)
+	}
+	if info, err := os.Stat(mcpPath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("mcp.json mode = %v, %v", info.Mode().Perm(), err)
+	}
+	for _, want := range []string{`"mcpServers"`, `"fs"`, `"remote"`, `"stdio"`, `"https://mcp.example/sse"`, `"Authorization": "Bearer x"`, `"TOKEN": "secret"`} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("mcp.json missing %s: %s", want, data)
+		}
+	}
+	if strings.Contains(string(data), `"base"`) {
+		t.Fatalf("base mcp config should not leak: %s", data)
+	}
+
+	req.Skills = []driver.Skill{{Key: "alpha", Dir: skillB}, {Key: "beta", Dir: skillA}}
+	if _, err := d.stageConfig(req); err != nil {
+		t.Fatalf("restage: %v", err)
+	}
+	if target, err := os.Readlink(link); err != nil || target != skillB {
+		t.Fatalf("alpha relink = %q, %v", target, err)
+	}
+	if target, err := os.Readlink(filepath.Join(stage, "skills", "beta")); err != nil || target != skillA {
+		t.Fatalf("beta link = %q, %v", target, err)
+	}
+	req.Skills = []driver.Skill{{Key: "alpha", Dir: skillB}}
+	if _, err := d.stageConfig(req); err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(stage, "skills", "beta")); !os.IsNotExist(err) {
+		t.Fatalf("beta should be pruned: %v", err)
+	}
+	req.MCP = nil
+	if _, err := d.stageConfig(req); err != nil {
+		t.Fatalf("clear mcp: %v", err)
+	}
+	if _, err := os.Lstat(mcpPath); !os.IsNotExist(err) {
+		t.Fatalf("mcp.json should be removed: %v", err)
+	}
+}
+
+func TestStageConfigValidation(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	d := &Driver{}
+	if stage, err := d.stageConfig(driver.Request{}); err != nil || stage != "" {
+		t.Fatalf("no skills = %q, %v", stage, err)
+	}
+	if _, err := d.stageConfig(driver.Request{Skills: []driver.Skill{{Key: "Bad Key", Dir: t.TempDir()}}}); err == nil {
+		t.Fatal("expected invalid key error")
+	}
+	if _, err := d.stageConfig(driver.Request{Skills: []driver.Skill{{Key: "a", Dir: ""}}}); err == nil {
+		t.Fatal("expected empty dir error")
+	}
+	if _, err := d.stageConfig(driver.Request{Skills: []driver.Skill{{Key: "a", Dir: t.TempDir()}}}); err == nil {
+		t.Fatal("expected missing SKILL.md error")
+	}
+	if _, err := d.stageConfig(driver.Request{MCP: []driver.MCP{{Key: "Bad Key"}}}); err == nil {
+		t.Fatal("expected invalid MCP key error")
+	}
+	if _, err := d.stageConfig(driver.Request{MCP: []driver.MCP{{Key: "ok", Transport: "stdio", Command: "echo"}}}); err != nil {
+		t.Fatalf("mcp only stage: %v", err)
+	}
+}
+
+func TestStageScopeAndValidSkillName(t *testing.T) {
+	if got := stageScope(" bot/../1 "); got != "bot1" {
+		t.Fatalf("stageScope = %q", got)
+	}
+	if got := stageScope("///"); got != "default" {
+		t.Fatalf("stageScope empty = %q", got)
+	}
+	if validSkillName("-a") || validSkillName("A") || validSkillName("..") || validSkillName(strings.Repeat("a", 65)) {
+		t.Fatal("unexpected valid skill name")
+	}
+	if !validSkillName("a_1-z") {
+		t.Fatal("expected valid skill name")
+	}
 }

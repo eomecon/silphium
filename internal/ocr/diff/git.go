@@ -1,0 +1,727 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 alibaba/open-code-review Contributors
+
+package diff
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/eomecon/silphium/internal/ocr/gitcmd"
+	"github.com/eomecon/silphium/internal/ocr/model"
+)
+
+// DiffContextLines defines the number of context lines around each changed hunk.
+const DiffContextLines = 3
+
+// providerDirIgnoreDirs: directory prefixes to always exclude from diff results.
+var providerDirIgnoreDirs = []string{
+	".idea/",
+	".vscode/",
+	".svn/",
+	".git/",
+	"vendor/",
+	"node_modules/",
+	"target/",
+	".happypack/",
+	".cachefile/",
+	"_packages/",
+	"rpm/",
+}
+
+// Mode defines how the diff is retrieved.
+type Mode int
+
+const (
+	ModeWorkspace Mode = iota // current workspace (staged + unstaged + untracked)
+	ModeCommit                // single commit vs its parent
+	ModeRange                 // merge-base(from,to)..to
+)
+
+// Provider retrieves and parse git diffs from a repository.
+type Provider struct {
+	repoDir string
+	mode    Mode
+	runner  *gitcmd.Runner
+
+	// Range mode parameters
+	from, to string // from/to refs for range comparison
+
+	// Commit mode parameter
+	commit string // single commit hash/ref
+
+	mergeBase     string // cached common ancestor for range mode
+	workspaceBase *InputResolution
+}
+
+// DiffSet separates the diffs a review may process from files the provider
+// resolved away before any review rule ran — its built-in directory rules and
+// the repository's .gitignore. The latter remain unavailable to a review, but
+// callers such as Preview can account for them.
+//
+// excludedAt[i] is Excluded[i]'s index in the changeset order of Included and
+// Excluded combined, so ForEachInOrder can walk the two slices as Git listed
+// them rather than every provider exclusion first. excludedReason[i] is why
+// Excluded[i] is there, which the two kinds of exclusion need to be told apart
+// in a report.
+type DiffSet struct {
+	Included       []model.Diff
+	Excluded       []model.Diff
+	excludedAt     []int
+	excludedReason []model.ExcludeReason
+}
+
+// ForEachInOrder visits Included and Excluded in the original changeset order.
+// providerReason is ExcludeNone for a diff the review may process, and
+// otherwise says which provider-level rule removed it.
+func (s DiffSet) ForEachInOrder(visit func(d model.Diff, providerReason model.ExcludeReason)) {
+	next := 0
+	for i, d := range s.Excluded {
+		// excludedAt[i] is the mixed-stream index, so the number of included
+		// files that precede this exclusion is excludedAt[i]-i.
+		upTo := s.excludedAt[i] - i
+		for ; next < upTo; next++ {
+			visit(s.Included[next], model.ExcludeNone)
+		}
+		visit(d, s.excludedReason[i])
+	}
+	for ; next < len(s.Included); next++ {
+		visit(s.Included[next], model.ExcludeNone)
+	}
+}
+
+// NewProvider creates a Provider for range mode: from..to (via merge-base).
+func NewProvider(repoDir, from, to string, runner *gitcmd.Runner) *Provider {
+	return &Provider{
+		repoDir: repoDir,
+		mode:    ModeRange,
+		from:    from,
+		to:      to,
+		runner:  runner,
+	}
+}
+
+// NewCommitProvider creates a Provider for commit mode: show changes introduced by a single commit.
+func NewCommitProvider(repoDir, commit string, runner *gitcmd.Runner) *Provider {
+	return &Provider{
+		repoDir: repoDir,
+		mode:    ModeCommit,
+		commit:  commit,
+		runner:  runner,
+	}
+}
+
+// NewWorkspaceProvider creates a Provider for workspace mode (current uncommitted changes).
+func NewWorkspaceProvider(repoDir string, runner *gitcmd.Runner) *Provider {
+	return &Provider{
+		repoDir: repoDir,
+		mode:    ModeWorkspace,
+		runner:  runner,
+	}
+}
+
+// InputResolution carries this run's frozen, immutable commit endpoints, per the
+// run-manifest input-mode matrix. An empty field means "not applicable or not
+// resolvable" — a root commit and an unborn workspace have an empty old tree,
+// and a workspace has no immutable head — and a
+// caller must never treat an empty value as a real endpoint or fabricate one.
+// ExactRange is populated only when both a unique base and a head resolve.
+type InputResolution struct {
+	ResolvedBase string
+	ResolvedHead string
+	ExactRange   string
+	BaseIsEmpty  bool
+}
+
+// ResolveInput freezes this run's commit endpoints by asking git, following the
+// input-mode matrix:
+//
+//   - range:     base = merge-base(from,to); head = the commit `to` resolves to;
+//     exact_range = base..head only when both resolve.
+//   - commit:    head = the commit resolved from `commit`; base is the first
+//     parent used by the diff, and exact_range = first-parent..head. A root
+//     commit has no base or exact range.
+//   - workspace: base = current HEAD when the repository has one (empty on an
+//     unborn repository); head and range stay empty (a workspace has no immutable
+//     head).
+//
+// Commit mode follows the same first-parent comparison used by GetDiff. Root
+// commits have no parent, so only their resolved head is available.
+//
+// It runs read-only git queries and never returns an error: an unresolvable
+// endpoint is reported as an empty field, never a fabricated SHA.
+func (p *Provider) ResolveInput(ctx context.Context) InputResolution {
+	switch p.mode {
+	case ModeRange:
+		base := p.MergeBase(ctx)
+		head := p.resolveCommit(ctx, p.to)
+		r := InputResolution{ResolvedBase: base, ResolvedHead: head}
+		if base != "" && head != "" {
+			r.ExactRange = base + ".." + head
+		}
+		return r
+	case ModeCommit:
+		head := p.resolveCommit(ctx, p.commit)
+		if head == "" {
+			return InputResolution{}
+		}
+		r := InputResolution{ResolvedHead: head}
+		if parents, err := p.commitParents(ctx, head); err == nil && len(parents) > 0 {
+			// GetDiff renders merge commits against their first parent, so the
+			// manifest must record that same concrete comparison base.
+			r.ResolvedBase = parents[0]
+			r.ExactRange = parents[0] + ".." + head
+		}
+		return r
+	case ModeWorkspace:
+		resolution, _ := p.ResolveWorkspaceComparison(ctx)
+		return resolution
+	default:
+		return InputResolution{}
+	}
+}
+
+// IsRangeMode returns true when comparing two refs.
+func (p *Provider) IsRangeMode() bool {
+	return p.mode == ModeRange
+}
+
+// IsCommitMode returns true when analyzing a single commit.
+func (p *Provider) IsCommitMode() bool {
+	return p.mode == ModeCommit
+}
+
+// MergeBase returns the computed merge-base commit hash for range mode.
+func (p *Provider) MergeBase(ctx context.Context) string {
+	if p.mode != ModeRange || p.mergeBase != "" {
+		return p.mergeBase
+	}
+	p.mergeBase = p.computeMergeBase(ctx, p.from, p.to)
+	return p.mergeBase
+}
+
+// GetDiff returns the changes available to a review as parsed model.Diff structs.
+func (p *Provider) GetDiff(ctx context.Context) ([]model.Diff, error) {
+	set, err := p.GetDiffSet(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return set.Included, nil
+}
+
+// GetDiffSet returns both reviewable diffs and those excluded by the provider's
+// built-in directory rules. It preserves GetDiff's filtering behavior while
+// allowing callers that report the whole Git changeset to show those exclusions.
+func (p *Provider) GetDiffSet(ctx context.Context) (DiffSet, error) {
+	var combined strings.Builder
+
+	switch p.mode {
+	case ModeRange:
+		base := p.MergeBase(ctx)
+		if base == "" {
+			return DiffSet{}, fmt.Errorf("cannot find merge-base between %s and %s", p.from, p.to)
+		}
+		out, stderr, err := p.runGitSplit(ctx, "-c", "core.quotepath=false", "diff", "--no-ext-diff", "--no-textconv", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "-U"+fmt.Sprint(DiffContextLines), "--end-of-options", base, p.to, "--")
+		if err != nil {
+			return DiffSet{}, gitFailure("git diff", stderr, err)
+		}
+		combined.WriteString(out)
+
+	case ModeCommit:
+		// --diff-merges=first-parent: for merge commits, plain `git show`
+		// emits a combined diff ("diff --cc"), which ParseDiffText cannot
+		// parse — the commit would silently yield zero reviewable diffs.
+		// Diffs against the first parent instead, in regular unified format.
+		out, stderr, err := p.runGitSplit(ctx, "-c", "core.quotepath=false", "show", "--no-ext-diff", "--no-textconv", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "--diff-merges=first-parent", "-U"+fmt.Sprint(DiffContextLines), "--end-of-options", p.commit)
+		if err != nil {
+			return DiffSet{}, gitFailure("git show", stderr, err)
+		}
+		combined.WriteString(out)
+
+	case ModeWorkspace:
+		tracked, stderr, err := p.workspaceTrackedDiff(ctx)
+		if err != nil {
+			return DiffSet{}, gitFailure("workspace tracked diff", stderr, err)
+		}
+		combined.WriteString(tracked)
+
+		untracked, err := p.untrackedFileDiffs(ctx)
+		if err != nil {
+			return DiffSet{}, fmt.Errorf("untracked file diff failed: %w", err)
+		}
+		for _, ud := range untracked {
+			combined.WriteString(ud)
+			combined.WriteString("\n\n")
+		}
+	}
+
+	var ref string
+	switch p.mode {
+	case ModeRange:
+		ref = p.to
+	case ModeCommit:
+		ref = p.commit
+	}
+
+	diffs, err := ParseDiffText(ctx, combined.String(), p.repoDir, ref, p.runner)
+	if err != nil {
+		return DiffSet{}, err
+	}
+	var patterns GitignorePatterns
+	if p.mode != ModeWorkspace && len(diffs) > 0 {
+		patterns, err = LoadGitignoreAtRef(ctx, p.repoDir, ref, p.runner)
+		if err != nil {
+			return DiffSet{}, err
+		}
+	}
+	return partitionDiffs(diffs, patterns), nil
+}
+
+// loadGitignorePatterns reads and parses .gitignore patterns from the repo root.
+func (p *Provider) loadGitignorePatterns() []string {
+	data, err := os.ReadFile(filepath.Join(p.repoDir, ".gitignore"))
+	if err != nil {
+		return nil
+	}
+	return parseGitignorePatterns(data)
+}
+
+// isPathExcluded returns true when the given relative file path should be skipped
+// based on hardcoded dir rules or .gitignore patterns.
+//
+// Patterns are resolved the way git resolves them: in file order, with the LAST
+// matching pattern deciding, and a leading "!" inverting that pattern's verdict.
+// Order matters because the "allow list" idiom (ignore everything with `*`, then
+// re-include with `!` lines — github/gitignore ships one per language) is only
+// correct under last-match-wins. Treating negations as unmatchable made every
+// file in such a repository look excluded, so a review silently covered nothing.
+func (p *Provider) isPathExcluded(relPath string, gitignorePatterns []string) bool {
+	return isProviderDirExcluded(relPath) || (GitignorePatterns{lines: gitignorePatterns}).Matches(relPath)
+}
+
+func (patterns GitignorePatterns) Matches(relPath string) bool {
+	return patterns.matches(relPath, false)
+}
+
+func (patterns GitignorePatterns) matches(relPath string, directory bool) bool {
+	if len(patterns.lines) == 0 {
+		return false
+	}
+	for {
+		for _, pattern := range slices.Backward(patterns.lines) {
+			body, negated := strings.CutPrefix(pattern, "!")
+			if matchGitignoreEntry(relPath, body, directory, patterns.ignoreCase) {
+				if !negated {
+					return true
+				}
+				break
+			}
+		}
+		lastSlash := strings.LastIndexByte(relPath, '/')
+		if lastSlash < 0 {
+			return false
+		}
+		relPath, directory = relPath[:lastSlash], true
+	}
+}
+
+// isProviderDirExcluded reports whether relPath matches the provider's
+// unconditional directory blocklist. A .gitignore negation cannot re-admit
+// one of these paths.
+func isProviderDirExcluded(relPath string) bool {
+	return ProviderDirPrefix(relPath) != ""
+}
+
+// partitionDiffs keeps provider exclusions available for reporting.
+//
+// Both kinds of exclusion go to Excluded. A path that went to neither slice
+// would be absent from the preview's counts, so a changeset that .gitignore
+// covers entirely would look the same as a commit that changed nothing.
+//
+// Whether .gitignore applies at all is the caller's decision: in workspace mode
+// it passes no patterns, because ignored untracked files are already filtered
+// out there and matching here would drop tracked changes. This only changes
+// where a path goes once that decision has said it is ignored.
+func partitionDiffs(diffs []model.Diff, patterns GitignorePatterns) DiffSet {
+	result := DiffSet{
+		Included: make([]model.Diff, 0, len(diffs)),
+		Excluded: make([]model.Diff, 0),
+	}
+	exclude := func(d model.Diff, reason model.ExcludeReason) {
+		result.excludedAt = append(result.excludedAt, len(result.Included)+len(result.Excluded))
+		result.excludedReason = append(result.excludedReason, reason)
+		result.Excluded = append(result.Excluded, d)
+	}
+	for _, d := range diffs {
+		path := d.NewPath
+		if path == "/dev/null" {
+			path = d.OldPath
+		}
+		switch {
+		case isProviderDirExcluded(path):
+			exclude(d, model.ExcludeProviderDirectory)
+		case patterns.Matches(path):
+			exclude(d, model.ExcludeGitignore)
+		default:
+			result.Included = append(result.Included, d)
+		}
+	}
+	return result
+}
+
+// ---- Internal helpers ----
+
+func (p *Provider) computeMergeBase(ctx context.Context, from, to string) string {
+	out, err := p.runGit(ctx, "merge-base", "--end-of-options", from, to)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// RemoteIdentity returns a stable, credential-free identity string for the
+// repository's "origin" remote, suitable for hashing into the run manifest's
+// repository.identity_sha256. It reads the configured origin URL and canonicalizes
+// it — dropping any embedded userinfo, query and fragment (so credentials never
+// leak), lowercasing the host while keeping any port, and trimming a trailing
+// ".git"/"/" — so the same repository yields the same identity regardless of how
+// it was cloned. It returns "" when there is no origin remote, or when origin is
+// a local-filesystem remote (the caller then omits repository identity).
+func (p *Provider) RemoteIdentity(ctx context.Context) string {
+	out, err := p.runGit(ctx, "remote", "get-url", "origin")
+	if err != nil {
+		return ""
+	}
+	return canonicalRemote(firstLine(out))
+}
+
+// canonicalRemote reduces a git remote URL to a stable, credential-free identity
+// string for hashing into repository.identity_sha256, so the same repository
+// yields the same identity regardless of transport or embedded credentials.
+//
+// Network remotes canonicalize to "host[:port]/path": the host is lowercased and
+// any port is KEPT (two remotes differing only in port are distinct endpoints),
+// while the path preserves case and loses a trailing ".git"/"/".
+//
+// Local remotes (file://, absolute/relative filesystem paths, Windows drive
+// paths, UNC shares) have no stable network identity and no credentials to
+// strip; they canonicalize to "" so the caller omits repository identity, the
+// same behavior as a missing origin.
+//
+// An empty or unrecognizable input yields "".
+func canonicalRemote(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	// Drop query (?…) and fragment (#…): never part of repository identity.
+	if i := strings.IndexAny(s, "?#"); i >= 0 {
+		s = s[:i]
+	}
+	// Local remotes carry no stable network identity (see doc comment). Detect
+	// them before the scp split so a Windows "C:\…" path is not mistaken for a
+	// "host:path" with host "c".
+	if isLocalRemote(s) {
+		return ""
+	}
+	// scheme://[user[:pass]@]host[:port]/path. url.Host is "host[:port]" and
+	// never includes userinfo, so credentials drop out and the port is kept.
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil && u.Scheme != "" && u.Host != "" {
+			return joinHostPath(strings.ToLower(u.Host), u.Path)
+		}
+		return ""
+	}
+	// scp-like: [user@]host:path. The userinfo "@" lives in the host segment,
+	// which ends at the FIRST ":"; split there first so any "@" inside the path
+	// is preserved rather than truncated as if it were userinfo.
+	colon := strings.IndexByte(s, ':')
+	if colon < 0 {
+		return ""
+	}
+	hostSeg, path := s[:colon], s[colon+1:]
+	if at := strings.LastIndexByte(hostSeg, '@'); at >= 0 {
+		hostSeg = hostSeg[at+1:]
+	}
+	host := strings.ToLower(hostSeg)
+	if host == "" {
+		return ""
+	}
+	return joinHostPath(host, path)
+}
+
+// joinHostPath assembles the canonical "host[/path]" form, trimming a leading
+// "/" and a trailing ".git"/"/" from the path while preserving its case.
+func joinHostPath(host, path string) string {
+	path = strings.TrimPrefix(path, "/")
+	path = strings.TrimSuffix(path, "/")
+	path = strings.TrimSuffix(path, ".git")
+	path = strings.TrimSuffix(path, "/")
+	if path == "" {
+		return host
+	}
+	return host + "/" + path
+}
+
+// isLocalRemote reports whether a remote URL points at the local filesystem
+// rather than a network host: a file:// URL, a POSIX absolute/relative/home
+// path, a Windows drive path (X:\ or X:/), or a UNC share (\\server\share).
+func isLocalRemote(s string) bool {
+	switch {
+	case strings.HasPrefix(s, "file://"):
+		return true
+	case strings.HasPrefix(s, "/"), strings.HasPrefix(s, "~"):
+		return true
+	case strings.HasPrefix(s, "./"), strings.HasPrefix(s, "../"), s == ".", s == "..":
+		return true
+	case strings.HasPrefix(s, `\\`): // UNC \\server\share
+		return true
+	}
+	// Windows drive path: X:\ or X:/. Require a separator after the colon so a
+	// single-letter scp host ("c:path") is not misread — real hosts have a dot.
+	if len(s) >= 3 && isASCIILetter(s[0]) && s[1] == ':' && (s[2] == '\\' || s[2] == '/') {
+		return true
+	}
+	return false
+}
+
+func isASCIILetter(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+var commitIDPattern = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// resolveCommit returns the immutable commit SHA a ref points at, or "" when the
+// ref does not resolve to a commit (e.g. an unborn HEAD, or a bad ref). The
+// ^{commit} peel collapses a tag or tree ref to its commit; --verify --quiet
+// makes an unresolvable ref exit non-zero silently rather than printing an error.
+func (p *Provider) resolveCommit(ctx context.Context, ref string) string {
+	out, _, err := p.runGitSplit(ctx, "rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}")
+	id := strings.TrimSpace(out)
+	if err != nil || !commitIDPattern.MatchString(id) {
+		return ""
+	}
+	return id
+}
+
+// A root still prints its own ID. Missing or unrelated output cannot confirm
+// that the resolved commit has no visible parents.
+func (p *Provider) commitParents(ctx context.Context, head string) ([]string, error) {
+	out, _, err := p.runGitSplit(ctx, "rev-list", "--parents", "-n", "1", "--end-of-options", head)
+	if err != nil {
+		return nil, err
+	}
+	fields := strings.Fields(firstLine(out))
+	if len(fields) == 0 || fields[0] != head {
+		return nil, fmt.Errorf("unexpected git rev-list output for %s", head)
+	}
+	for _, parent := range fields[1:] {
+		if len(parent) != len(head) || !commitIDPattern.MatchString(parent) {
+			return nil, fmt.Errorf("invalid parent ID in git rev-list output for %s", head)
+		}
+	}
+	return fields[1:], nil
+}
+
+// firstLine returns the first non-empty trimmed line of git output, so a stray
+// trailing newline or an unexpected second line never pollutes a resolved SHA.
+func firstLine(out string) string {
+	for line := range strings.SplitSeq(out, "\n") {
+		if s := strings.TrimSpace(line); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// workspaceTrackedDiff returns the tracked-file diff, git's stderr, and the
+// failure if there was one. Stderr is returned separately so the caller can
+// quote it without risking diff content in the error; see runGitSplit.
+func (p *Provider) workspaceTrackedDiff(ctx context.Context) (string, string, error) {
+	resolution, err := p.ResolveWorkspaceComparison(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	base := resolution.ResolvedBase
+	if resolution.BaseIsEmpty {
+		out, stderr, err := p.runGitSplit(ctx, "hash-object", "-t", "tree", "--stdin")
+		if err != nil {
+			return "", stderr, err
+		}
+		base = strings.TrimSpace(out)
+	}
+	return p.runGitSplit(ctx, "--no-optional-locks", "-c", "core.quotepath=false", "-c", "diff.autoRefreshIndex=false", "diff", "--no-ext-diff", "--no-textconv", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "-U"+fmt.Sprint(DiffContextLines), "--end-of-options", base, "--")
+}
+
+// binarySniffWindow is the number of leading bytes inspected when deciding
+// whether an untracked file is binary. Matches git's own heuristic and the
+// scan provider's sniff window.
+const binarySniffWindow = 8000
+
+// looksBinary reports whether content contains a NUL byte within the sniff
+// window — the same marker git uses to report a file as binary.
+func looksBinary(content []byte) bool {
+	if len(content) > binarySniffWindow {
+		content = content[:binarySniffWindow]
+	}
+	return bytes.IndexByte(content, 0) >= 0
+}
+
+func untrackedBinaryDiff(path string) string {
+	return fmt.Sprintf("diff --git a/%s b/%s\nnew file mode 100644\nBinary files /dev/null and b/%s differ\n", path, path, path)
+}
+
+func untrackedFilePatch(path string, content []byte) string {
+	if looksBinary(content) {
+		return untrackedBinaryDiff(path)
+	}
+	lineCount := bytes.Count(content, []byte{'\n'})
+	if len(content) > 0 && content[len(content)-1] != '\n' {
+		lineCount++
+	}
+	var patch strings.Builder
+	fmt.Fprintf(&patch, "diff --git a/%s b/%s\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n", path, path, path, lineCount)
+	for len(content) > 0 {
+		var line []byte
+		line, content, _ = bytes.Cut(content, []byte{'\n'})
+		patch.WriteByte('+')
+		patch.Write(line)
+		patch.WriteByte('\n')
+	}
+	return patch.String()
+}
+
+func (p *Provider) untrackedFileDiffs(ctx context.Context) ([]string, error) {
+	files, err := p.untrackedFilesList(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	var results []string
+	for _, f := range files {
+		content, rerr := readWorkspaceFileForDiffWithLimit(p.repoDir, f, model.MaxUntrackedFileBytes)
+		if errors.Is(rerr, errWorkspaceFileTooLarge) {
+			results = append(results, untrackedBinaryDiff(f))
+			continue
+		}
+		if rerr != nil {
+			continue
+		}
+
+		results = append(results, untrackedFilePatch(f, content))
+	}
+	return results, nil
+}
+
+func (p *Provider) untrackedFilesList(ctx context.Context) ([]string, error) {
+	// -z, and no trimming of the records it produces. Without it git quotes
+	// any pathname holding a tab, a newline, a quote or a backslash, so the
+	// name arrives escaped and matches nothing on disk; a newline in a name
+	// also splits one file into two entries. Trimming then removes leading and
+	// trailing spaces, which are filename bytes. Each of those drops an
+	// untracked file out of the review with no error.
+	out, stderr, err := p.runGitSplit(ctx, "-c", "core.quotepath=false", "ls-files", "-z", "--others", "--exclude-standard")
+	if err != nil {
+		return nil, gitFailure("git ls-files", stderr, err)
+	}
+	if out == "" {
+		return nil, nil
+	}
+	var files []string
+	for name := range strings.SplitSeq(strings.TrimRight(out, "\x00"), "\x00") {
+		if name == "" {
+			continue
+		}
+		if !isProviderDirExcluded(name) {
+			files = append(files, name)
+		}
+	}
+	return files, nil
+}
+
+func (p *Provider) runGit(ctx context.Context, args ...string) (string, error) {
+	if p.runner != nil {
+		return p.runner.Run(ctx, p.repoDir, args...)
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = p.repoDir
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// runGitSplit runs git with stdout and stderr kept apart, for the callers that
+// quote the failure back to the user.
+//
+// runGit's combined output cannot be quoted safely. Git writes the diff to
+// stdout and its diagnosis to stderr, so a command killed mid-write leaves a
+// tail made entirely of diff content — repository source, and whatever that
+// source happens to contain — with no diagnosis anywhere in it. That string
+// does not stay local: reviewResultError hands it to span.RecordError, so it
+// reaches whatever telemetry backend is configured. classifyItemError guards
+// the run manifest against raw error text for the same reason.
+//
+// Stderr carries the diagnosis by construction, since die() writes there, so
+// quoting it alone loses nothing a reader wants and cannot carry diff.
+//
+// Mirrors runGitGrep in internal/tool/code_search.go, cancellation guard
+// included: a killed process reports the signal rather than the reason, and
+// the reason is what the caller needs.
+func (p *Provider) runGitSplit(ctx context.Context, args ...string) (string, string, error) {
+	if p.runner != nil {
+		stdout, stderr, err := p.runner.RunSplit(ctx, p.repoDir, args...)
+		if ctx.Err() != nil && err != nil {
+			return "", "", ctx.Err()
+		}
+		return stdout, stderr, err
+	}
+
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = p.repoDir
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	if ctx.Err() != nil && err != nil && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == -1 {
+		return "", "", ctx.Err()
+	}
+	return stdout.String(), stderr.String(), err
+}
+
+// gitDiagLimit bounds how much of git's stderr is quoted back in an error.
+// Git's own diagnosis is a line or two, so the ceiling is a backstop for the
+// pathological case — a flood of warnings ahead of the fatal — rather than the
+// common one.
+const gitDiagLimit = 2000
+
+// gitFailure includes stderr because the exit status alone cannot distinguish
+// a bad revision from an unsupported option or a permission error. Never pass
+// combined output (see runGitSplit).
+func gitFailure(op, stderr string, err error) error {
+	diag := strings.TrimSpace(stderr)
+	if diag == "" {
+		return fmt.Errorf("%s failed: %w", op, err)
+	}
+	if len(diag) > gitDiagLimit {
+		// Keep the tail: die() exits the process, so the fatal git ends on is
+		// the last thing it writes, behind any warnings that preceded it.
+		diag = diag[len(diag)-gitDiagLimit:]
+		// The byte limit can split a rune in localized Git diagnostics.
+		for len(diag) > 0 && !utf8.RuneStart(diag[0]) {
+			diag = diag[1:]
+		}
+		diag = "..." + diag
+	}
+	return fmt.Errorf("%s failed: %w: %s", op, err, diag)
+}

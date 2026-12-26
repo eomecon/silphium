@@ -37,7 +37,22 @@ type BotInput struct {
 	SystemPrompt     string
 	DriverProfileKey string
 	AllowedTools     []string
+	SkillKeys        []string
 	Enabled          *bool
+}
+
+// MCPInput is the user-facing MCP server create/update payload.
+type MCPInput struct {
+	Key         string
+	Name        string
+	Description string
+	Transport   string
+	Command     string
+	Args        []string
+	URL         string
+	Env         map[string]string
+	Headers     map[string]string
+	Enabled     *bool
 }
 
 // CreateInput is the user-facing work item creation payload.
@@ -263,6 +278,184 @@ func (e *Engine) Bots(ctx context.Context) ([]sdlc.Bot, error) {
 	return bot.BuiltinBots(), nil
 }
 
+func (e *Engine) Skills(ctx context.Context) ([]sdlc.Skill, error) {
+	rows, err := e.store.SDLCSkills(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		rows = []sdlc.Skill{}
+	}
+	return rows, nil
+}
+
+func (e *Engine) MCPServers(ctx context.Context) ([]sdlc.MCPServer, error) {
+	rows, err := e.store.MCPServers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		rows = []sdlc.MCPServer{}
+	}
+	return rows, nil
+}
+
+func (e *Engine) CreateMCPServer(ctx context.Context, in MCPInput) (sdlc.MCPServer, error) {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	if e.isClosed() {
+		return sdlc.MCPServer{}, ErrClosed
+	}
+	server, err := buildMCPServer(in, nil)
+	if err != nil {
+		return sdlc.MCPServer{}, err
+	}
+	if _, err := e.store.MCPServer(ctx, server.Key); err == nil {
+		return sdlc.MCPServer{}, fmt.Errorf("%w: MCP 服务 %q 已存在", ErrAlreadyExists, server.Key)
+	} else if !errors.Is(err, ErrNotFound) && !strings.Contains(err.Error(), "不存在") {
+		return sdlc.MCPServer{}, err
+	}
+	created, err := e.store.UpsertMCPServer(ctx, server)
+	if err != nil {
+		return sdlc.MCPServer{}, mapBotStoreError(err)
+	}
+	return created, nil
+}
+
+func (e *Engine) UpdateMCPServer(ctx context.Context, key string, in MCPInput) (sdlc.MCPServer, error) {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	if e.isClosed() {
+		return sdlc.MCPServer{}, ErrClosed
+	}
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return sdlc.MCPServer{}, fmt.Errorf("%w: MCP 服务 key 不能为空", ErrInvalidInput)
+	}
+	existing, err := e.store.MCPServer(ctx, key)
+	if err != nil {
+		return sdlc.MCPServer{}, mapBotStoreError(err)
+	}
+	in.Key = key
+	server, err := buildMCPServer(in, &existing)
+	if err != nil {
+		return sdlc.MCPServer{}, err
+	}
+	updated, err := e.store.UpsertMCPServer(ctx, server)
+	if err != nil {
+		return sdlc.MCPServer{}, mapBotStoreError(err)
+	}
+	return updated, nil
+}
+
+func (e *Engine) DeleteMCPServer(ctx context.Context, key string) error {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	if e.isClosed() {
+		return ErrClosed
+	}
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return fmt.Errorf("%w: MCP 服务 key 不能为空", ErrInvalidInput)
+	}
+	return mapBotStoreError(e.store.DeleteMCPServer(ctx, key))
+}
+
+func buildMCPServer(in MCPInput, existing *sdlc.MCPServer) (sdlc.MCPServer, error) {
+	key := strings.TrimSpace(in.Key)
+	if !validBotKey(key) {
+		return sdlc.MCPServer{}, fmt.Errorf("%w: MCP 服务 key 只能使用小写字母、数字、- 和 _，且不能以符号开头", ErrInvalidInput)
+	}
+	transport := strings.ToLower(strings.TrimSpace(in.Transport))
+	if transport == "" {
+		transport = "stdio"
+	}
+	switch transport {
+	case "stdio":
+		if strings.TrimSpace(in.Command) == "" {
+			return sdlc.MCPServer{}, fmt.Errorf("%w: stdio MCP 服务需要填写启动命令", ErrInvalidInput)
+		}
+	case "sse", "http", "ws":
+		url := strings.TrimSpace(in.URL)
+		if transport == "sse" || transport == "http" {
+			if !strings.HasPrefix(strings.ToLower(url), "http://") && !strings.HasPrefix(strings.ToLower(url), "https://") {
+				return sdlc.MCPServer{}, fmt.Errorf("%w: %s MCP 服务需要填写 http(s) URL", ErrInvalidInput, transport)
+			}
+		} else if !strings.HasPrefix(strings.ToLower(url), "ws://") && !strings.HasPrefix(strings.ToLower(url), "wss://") {
+			return sdlc.MCPServer{}, fmt.Errorf("%w: ws MCP 服务需要填写 ws(s) URL", ErrInvalidInput)
+		}
+	default:
+		return sdlc.MCPServer{}, fmt.Errorf("%w: 不支持的 MCP 传输方式 %q", ErrInvalidInput, transport)
+	}
+	env, err := normalizeKV(in.Env, "环境变量")
+	if err != nil {
+		return sdlc.MCPServer{}, err
+	}
+	headers, err := normalizeKV(in.Headers, "请求头")
+	if err != nil {
+		return sdlc.MCPServer{}, err
+	}
+	enabled := true
+	if existing != nil {
+		enabled = existing.Enabled
+	}
+	if in.Enabled != nil {
+		enabled = *in.Enabled
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		name = key
+	}
+	return sdlc.MCPServer{
+		Key: key, Name: name, Description: strings.TrimSpace(in.Description),
+		Transport: transport, Command: strings.TrimSpace(in.Command),
+		Args: normalizeTools(in.Args), URL: strings.TrimSpace(in.URL),
+		Env: env, Headers: headers, Enabled: enabled,
+	}, nil
+}
+
+func normalizeKV(values map[string]string, label string) (map[string]string, error) {
+	out := make(map[string]string, len(values))
+	for key, value := range values {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			return nil, fmt.Errorf("%w: %s名称不能为空", ErrInvalidInput, label)
+		}
+		out[key] = strings.TrimSpace(value)
+	}
+	return out, nil
+}
+
+func (e *Engine) resolveMCP(ctx context.Context) ([]driver.MCP, error) {
+	rows, err := e.store.MCPServers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]driver.MCP, 0, len(rows))
+	for _, row := range rows {
+		if !row.Enabled {
+			continue
+		}
+		out = append(out, driver.MCP{
+			Key: row.Key, Transport: row.Transport, Command: row.Command,
+			Args: append([]string(nil), row.Args...), URL: row.URL,
+			Env: copyStringMap(row.Env), Headers: copyStringMap(row.Headers),
+		})
+	}
+	return out, nil
+}
+
+func copyStringMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for key, value := range in {
+		out[key] = value
+	}
+	return out
+}
+
 func (e *Engine) CreateBot(ctx context.Context, in BotInput) (sdlc.Bot, error) {
 	e.opMu.Lock()
 	defer e.opMu.Unlock()
@@ -367,6 +560,15 @@ func (e *Engine) buildBot(ctx context.Context, key string, in BotInput, existing
 	if in.AllowedTools == nil && existing != nil {
 		tools = append([]string{}, existing.AllowedTools...)
 	}
+	skillKeys := normalizeSkillKeys(in.SkillKeys)
+	if in.SkillKeys == nil && existing != nil {
+		skillKeys = append([]string{}, existing.SkillKeys...)
+	}
+	for _, skillKey := range skillKeys {
+		if _, err := e.store.SDLCSkill(ctx, skillKey); err != nil {
+			return sdlc.Bot{}, fmt.Errorf("%w: 技能 %q 不存在", ErrInvalidInput, skillKey)
+		}
+	}
 	b := sdlc.Bot{
 		Key:              key,
 		Name:             name,
@@ -375,6 +577,7 @@ func (e *Engine) buildBot(ctx context.Context, key string, in BotInput, existing
 		SystemPrompt:     strings.TrimSpace(in.SystemPrompt),
 		DriverProfileKey: profileKey,
 		AllowedTools:     tools,
+		SkillKeys:        skillKeys,
 		Enabled:          enabled,
 	}
 	if existing != nil {
@@ -417,6 +620,10 @@ func normalizeTools(tools []string) []string {
 		out = append(out, tool)
 	}
 	return out
+}
+
+func normalizeSkillKeys(keys []string) []string {
+	return normalizeTools(keys)
 }
 
 func mapBotStoreError(err error) error {
@@ -859,6 +1066,31 @@ func (e *Engine) resolveBot(ctx context.Context, role sdlc.BotRole) (sdlc.Bot, e
 	return sdlc.Bot{}, fmt.Errorf("没有可用角色 %s 的 Bot", role)
 }
 
+func (e *Engine) resolveBotSkills(ctx context.Context, keys []string) ([]driver.Skill, []prompt.SkillRef, error) {
+	skills := make([]driver.Skill, 0, len(keys))
+	refs := make([]prompt.SkillRef, 0, len(keys))
+	for _, key := range keys {
+		sk, err := e.store.SDLCSkill(ctx, key)
+		if err != nil {
+			return nil, nil, fmt.Errorf("技能 %q 不存在", key)
+		}
+		dir := strings.TrimSpace(sk.Path)
+		if dir == "" {
+			return nil, nil, fmt.Errorf("技能 %q 未安装到本地库", key)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "SKILL.md")); err != nil {
+			return nil, nil, fmt.Errorf("技能 %q 文件不可用: %w", key, err)
+		}
+		skills = append(skills, driver.Skill{Key: key, Dir: dir})
+		name := sk.Name
+		if name == "" {
+			name = key
+		}
+		refs = append(refs, prompt.SkillRef{Key: key, Name: name, Description: sk.Description, Path: dir})
+	}
+	return skills, refs, nil
+}
+
 func (e *Engine) resolveDriverProfile(ctx context.Context, key string) (sdlc.DriverProfile, error) {
 	if key == "" {
 		key = "qodercn"
@@ -1025,7 +1257,17 @@ func (e *Engine) runStage(ctx context.Context, item sdlc.WorkItem, wf sdlc.Workf
 		return resultBlocked
 	}
 
-	snap, layers, err := e.buildPrompt(pctx, item, wf, def, b, attempt, sr, task)
+	skills, skillRefs, err := e.resolveBotSkills(pctx, b.SkillKeys)
+	if err != nil {
+		e.abortStage(pctx, item, sr, task, "", "解析 Bot 技能失败: "+err.Error())
+		return resultBlocked
+	}
+	mcp, err := e.resolveMCP(pctx)
+	if err != nil {
+		e.abortStage(pctx, item, sr, task, "", "解析 MCP 工具失败: "+err.Error())
+		return resultBlocked
+	}
+	snap, layers, err := e.buildPrompt(pctx, item, wf, def, b, attempt, sr, task, skillRefs)
 	if err != nil {
 		e.abortStage(pctx, item, sr, task, "", "构建提示词失败: "+err.Error())
 		return resultBlocked
@@ -1072,7 +1314,8 @@ func (e *Engine) runStage(ctx context.Context, item sdlc.WorkItem, wf sdlc.Workf
 	events, err := drv.Run(ctx, driver.Request{
 		Prompt: snap.Rendered, Cwd: item.Workspace, SessionID: resumeSession,
 		Model: profile.Model, PermissionMode: profile.PermissionMode,
-		AllowedTools: b.AllowedTools, Timeout: time.Duration(timeoutSeconds) * time.Second,
+		AllowedTools: b.AllowedTools, Skills: skills, MCP: mcp, ConfigScope: b.Key,
+		Timeout: time.Duration(timeoutSeconds) * time.Second,
 	})
 	if err != nil {
 		if cause := context.Cause(ctx); cause != nil {

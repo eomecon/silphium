@@ -688,3 +688,176 @@ func TestEngineResolveBotSkipsDisabled(t *testing.T) {
 		t.Fatalf("resolveBot after enable = %+v, %v", got, err)
 	}
 }
+
+func TestEngineSkillBindingsAndResolution(t *testing.T) {
+	store := newFakeStore()
+	eng, _ := newTestEngine(t, store)
+	ctx := context.Background()
+
+	skillDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: Audit\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store.skills = append(store.skills, sdlc.Skill{
+		ID: "skill:audit", Key: "audit", Name: "Audit", Description: "安全审计", Path: skillDir,
+	})
+
+	skills, err := eng.Skills(ctx)
+	if err != nil || len(skills) != 1 || skills[0].Key != "audit" {
+		t.Fatalf("Skills = %+v, %v", skills, err)
+	}
+
+	if _, err := eng.CreateBot(ctx, BotInput{
+		Key: "bad-skill", Name: "Bad", Role: sdlc.RoleReviewer, SkillKeys: []string{"missing"},
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected invalid skill error, got %v", err)
+	}
+
+	created, err := eng.CreateBot(ctx, BotInput{
+		Key: "auditor", Name: "Auditor", Role: sdlc.RoleReviewer, SkillKeys: []string{" audit ", "audit", ""},
+	})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+	if len(created.SkillKeys) != 1 || created.SkillKeys[0] != "audit" {
+		t.Fatalf("SkillKeys = %#v", created.SkillKeys)
+	}
+
+	updated, err := eng.UpdateBot(ctx, "auditor", BotInput{Name: "Auditor 2"})
+	if err != nil {
+		t.Fatalf("UpdateBot preserve: %v", err)
+	}
+	if len(updated.SkillKeys) != 1 || updated.SkillKeys[0] != "audit" {
+		t.Fatalf("SkillKeys after preserve = %#v", updated.SkillKeys)
+	}
+	cleared, err := eng.UpdateBot(ctx, "auditor", BotInput{Name: "Auditor 2", SkillKeys: []string{}})
+	if err != nil || len(cleared.SkillKeys) != 0 {
+		t.Fatalf("cleared skills = %#v, %v", cleared.SkillKeys, err)
+	}
+
+	driverSkills, refs, err := eng.resolveBotSkills(ctx, []string{"audit"})
+	if err != nil || len(driverSkills) != 1 || driverSkills[0].Dir != skillDir || len(refs) != 1 || refs[0].Description != "安全审计" {
+		t.Fatalf("resolveBotSkills = %+v, %+v, %v", driverSkills, refs, err)
+	}
+	if _, _, err := eng.resolveBotSkills(ctx, []string{"missing"}); err == nil {
+		t.Fatal("expected missing skill error")
+	}
+
+	store.skills[0].Path = ""
+	if _, _, err := eng.resolveBotSkills(ctx, []string{"audit"}); err == nil {
+		t.Fatal("expected empty path error")
+	}
+	store.skills[0].Path = t.TempDir()
+	if _, _, err := eng.resolveBotSkills(ctx, []string{"audit"}); err == nil {
+		t.Fatal("expected missing SKILL.md error")
+	}
+}
+
+func TestEngineMCPCRUDAndResolution(t *testing.T) {
+	store := newFakeStore()
+	eng, _ := newTestEngine(t, store)
+	ctx := context.Background()
+
+	servers, err := eng.MCPServers(ctx)
+	if err != nil || len(servers) != 0 {
+		t.Fatalf("empty servers = %+v, %v", servers, err)
+	}
+
+	for name, in := range map[string]MCPInput{
+		"invalid key":   {Key: " Bad Key"},
+		"missing cmd":   {Key: "fs", Transport: "stdio"},
+		"bad transport": {Key: "fs", Transport: "grpc", URL: "http://x"},
+		"bad http url":  {Key: "web", Transport: "http", URL: "ftp://x"},
+		"bad ws url":    {Key: "sock", Transport: "ws", URL: "https://x"},
+		"empty env key": {Key: "fs", Command: "echo", Env: map[string]string{" ": "x"}},
+		"empty hdr key": {Key: "fs", Command: "echo", Headers: map[string]string{" ": "x"}},
+	} {
+		if _, err := eng.CreateMCPServer(ctx, in); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("%s error = %v, want ErrInvalidInput", name, err)
+		}
+	}
+	if got := buildMCPServerForTest(t, MCPInput{Key: " fs ", Command: " npx ", Args: []string{" -y ", "", "pkg"}, Env: map[string]string{" TOKEN ": " secret "}, Headers: map[string]string{" X-Test ": " 1 "}}); got.Key != "fs" || got.Name != "fs" || got.Transport != "stdio" || got.Command != "npx" || !got.Enabled || len(got.Args) != 2 || got.Args[1] != "pkg" || got.Env["TOKEN"] != "secret" || got.Headers["X-Test"] != "1" {
+		t.Fatalf("normalized server = %+v", got)
+	}
+	if got := buildMCPServerForTest(t, MCPInput{Key: "web", Transport: " SSE ", URL: " HTTPS://example/sse "}); got.Transport != "sse" || got.URL != "HTTPS://example/sse" {
+		t.Fatalf("sse server = %+v", got)
+	}
+	if got := buildMCPServerForTest(t, MCPInput{Key: "sock", Transport: "ws", URL: "wss://example/ws"}); got.URL != "wss://example/ws" {
+		t.Fatalf("ws server = %+v", got)
+	}
+
+	created, err := eng.CreateMCPServer(ctx, MCPInput{
+		Key: "fs", Name: " 文件系统 ", Description: " 本地文件 ",
+		Command: "npx", Args: []string{"-y", "server"}, Env: map[string]string{"A": "1"},
+	})
+	if err != nil {
+		t.Fatalf("CreateMCPServer: %v", err)
+	}
+	if created.ID == "" || created.Key != "fs" || created.Name != "文件系统" || created.Description != "本地文件" || created.Transport != "stdio" || !created.Enabled || created.Env["A"] != "1" || created.CreatedAt.IsZero() {
+		t.Fatalf("created = %+v", created)
+	}
+	if _, err := eng.CreateMCPServer(ctx, MCPInput{Key: "fs", Command: "echo"}); !errors.Is(err, ErrAlreadyExists) {
+		t.Fatalf("duplicate error = %v", err)
+	}
+
+	disabled := false
+	if _, err := eng.CreateMCPServer(ctx, MCPInput{Key: "remote", Transport: "http", URL: "https://mcp.example/api", Enabled: &disabled}); err != nil {
+		t.Fatalf("Create remote: %v", err)
+	}
+	resolved, err := eng.resolveMCP(ctx)
+	if err != nil || len(resolved) != 1 || resolved[0].Key != "fs" || len(resolved[0].Args) != 2 || resolved[0].Env["A"] != "1" {
+		t.Fatalf("resolveMCP = %+v, %v", resolved, err)
+	}
+	resolved[0].Args[0] = "changed"
+	resolved[0].Env["A"] = "changed"
+	again, _ := eng.resolveMCP(ctx)
+	if again[0].Args[0] != "-y" || again[0].Env["A"] != "1" {
+		t.Fatalf("resolveMCP aliased stored data: %+v", again[0])
+	}
+
+	updated, err := eng.UpdateMCPServer(ctx, " fs ", MCPInput{Key: "ignored", Name: "新名字", Command: "node", Headers: map[string]string{"H": "v"}})
+	if err != nil {
+		t.Fatalf("UpdateMCPServer: %v", err)
+	}
+	if updated.Key != "fs" || updated.Name != "新名字" || updated.Command != "node" || !updated.Enabled || updated.Headers["H"] != "v" || updated.ID != created.ID || !updated.CreatedAt.Equal(created.CreatedAt) {
+		t.Fatalf("updated = %+v", updated)
+	}
+	if _, err := eng.UpdateMCPServer(ctx, "fs", MCPInput{Key: "fs", Command: "node", Enabled: &disabled}); err != nil {
+		t.Fatalf("disable fs: %v", err)
+	}
+	enabled := true
+	if _, err := eng.UpdateMCPServer(ctx, "remote", MCPInput{Key: "remote", Transport: "sse", URL: "https://mcp.example/sse", Enabled: &enabled}); err != nil {
+		t.Fatalf("enable remote: %v", err)
+	}
+	resolved, _ = eng.resolveMCP(ctx)
+	if len(resolved) != 1 || resolved[0].Key != "remote" || resolved[0].URL != "https://mcp.example/sse" {
+		t.Fatalf("resolve after toggle = %+v", resolved)
+	}
+	if _, err := eng.UpdateMCPServer(ctx, "", MCPInput{}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("update empty key error = %v", err)
+	}
+	if _, err := eng.UpdateMCPServer(ctx, "missing", MCPInput{Command: "echo"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("update missing error = %v", err)
+	}
+	if err := eng.DeleteMCPServer(ctx, ""); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("delete empty key error = %v", err)
+	}
+	if err := eng.DeleteMCPServer(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("delete missing error = %v", err)
+	}
+	if err := eng.DeleteMCPServer(ctx, "fs"); err != nil {
+		t.Fatalf("DeleteMCPServer: %v", err)
+	}
+	if _, err := eng.UpdateMCPServer(ctx, "fs", MCPInput{Command: "echo"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("update deleted error = %v", err)
+	}
+}
+
+func buildMCPServerForTest(t *testing.T, in MCPInput) sdlc.MCPServer {
+	t.Helper()
+	server, err := buildMCPServer(in, nil)
+	if err != nil {
+		t.Fatalf("buildMCPServer(%+v): %v", in, err)
+	}
+	return server
+}

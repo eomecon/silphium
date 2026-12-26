@@ -164,14 +164,18 @@ func (s *Store) CreateBot(ctx context.Context, b sdlc.Bot) (sdlc.Bot, error) {
 	if tools == nil {
 		tools = []string{}
 	}
+	skillKeys := b.SkillKeys
+	if skillKeys == nil {
+		skillKeys = []string{}
+	}
 	rows, err := list[sdlcBotRow](ctx, s.db, `
 		CREATE bot SET key = $key, name = $name, role = $role, description = $description,
 			system_prompt = $prompt, driver_profile_key = $profile, allowed_tools = $tools,
-			enabled = $enabled, created_at = $now, updated_at = $now;`,
+			skill_keys = $skill_keys, enabled = $enabled, created_at = $now, updated_at = $now;`,
 		map[string]any{
 			"key": b.Key, "name": b.Name, "role": string(b.Role), "description": b.Description,
 			"prompt": b.SystemPrompt, "profile": b.DriverProfileKey, "tools": tools,
-			"enabled": b.Enabled, "now": now,
+			"skill_keys": skillKeys, "enabled": b.Enabled, "now": now,
 		})
 	if err != nil {
 		return sdlc.Bot{}, fmt.Errorf("创建 bot 失败: %w", err)
@@ -194,14 +198,18 @@ func (s *Store) UpdateBot(ctx context.Context, b sdlc.Bot) (sdlc.Bot, error) {
 	if tools == nil {
 		tools = []string{}
 	}
+	skillKeys := b.SkillKeys
+	if skillKeys == nil {
+		skillKeys = []string{}
+	}
 	rows, err = list[sdlcBotRow](ctx, s.db, `
 		UPDATE type::record($id) SET name = $name, role = $role, description = $description,
 			system_prompt = $prompt, driver_profile_key = $profile, allowed_tools = $tools,
-			enabled = $enabled, updated_at = $now RETURN AFTER;`,
+			skill_keys = $skill_keys, enabled = $enabled, updated_at = $now RETURN AFTER;`,
 		map[string]any{
 			"id": recordParam(recordID(rows[0].ID), "bot"), "name": b.Name, "role": string(b.Role),
 			"description": b.Description, "prompt": b.SystemPrompt, "profile": b.DriverProfileKey,
-			"tools": tools, "enabled": b.Enabled, "now": time.Now().UTC(),
+			"tools": tools, "skill_keys": skillKeys, "enabled": b.Enabled, "now": time.Now().UTC(),
 		})
 	if err != nil {
 		return sdlc.Bot{}, fmt.Errorf("更新 bot 失败: %w", err)
@@ -225,6 +233,190 @@ func (s *Store) DeleteBot(ctx context.Context, key string) error {
 		map[string]any{"id": recordParam(recordID(rows[0].ID), "bot")})
 	if err != nil {
 		return fmt.Errorf("删除 bot 失败: %w", err)
+	}
+	if len(deleted) == 0 {
+		return ErrSDLCNotFound
+	}
+	return nil
+}
+
+func (s *Store) SDLCSkills(ctx context.Context) ([]sdlc.Skill, error) {
+	rows, err := list[sdlcSkillRow](ctx, s.db, `SELECT * FROM skill ORDER BY key;`, nil)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]sdlc.Skill, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.skill())
+	}
+	return out, nil
+}
+
+func (s *Store) SDLCSkill(ctx context.Context, key string) (sdlc.Skill, error) {
+	rows, err := list[sdlcSkillRow](ctx, s.db, `SELECT * FROM skill WHERE key = $key LIMIT 1;`, map[string]any{"key": key})
+	if err != nil {
+		return sdlc.Skill{}, err
+	}
+	if len(rows) == 0 {
+		return sdlc.Skill{}, ErrSDLCNotFound
+	}
+	return rows[0].skill(), nil
+}
+
+func (s *Store) UpsertSkill(ctx context.Context, sk sdlc.Skill) (sdlc.Skill, error) {
+	existing, err := list[sdlcSkillRow](ctx, s.db, `SELECT id FROM skill WHERE key = $key LIMIT 1;`, map[string]any{"key": sk.Key})
+	if err != nil {
+		return sdlc.Skill{}, err
+	}
+	now := time.Now().UTC()
+	if len(existing) > 0 {
+		rows, err := list[sdlcSkillRow](ctx, s.db, `
+			UPDATE type::record($id) SET name = $name, description = $description,
+				path = $path, source = $source, source_path = $source_path,
+				updated_at = $now RETURN AFTER;`,
+			map[string]any{
+				"id": recordParam(recordID(existing[0].ID), "skill"), "name": sk.Name,
+				"description": sk.Description, "path": sk.Path, "source": sk.Source,
+				"source_path": sk.SourcePath, "now": now,
+			})
+		if err != nil {
+			return sdlc.Skill{}, fmt.Errorf("更新 skill 失败: %w", err)
+		}
+		if len(rows) == 0 {
+			return sdlc.Skill{}, ErrSDLCNotFound
+		}
+		return rows[0].skill(), nil
+	}
+	rows, err := list[sdlcSkillRow](ctx, s.db, `
+		CREATE skill SET key = $key, name = $name, description = $description,
+			path = $path, source = $source, source_path = $source_path,
+			created_at = $now, updated_at = $now;`,
+		map[string]any{
+			"key": sk.Key, "name": sk.Name, "description": sk.Description,
+			"path": sk.Path, "source": sk.Source, "source_path": sk.SourcePath, "now": now,
+		})
+	if err != nil {
+		return sdlc.Skill{}, fmt.Errorf("创建 skill 失败: %w", err)
+	}
+	if len(rows) == 0 {
+		return sdlc.Skill{}, fmt.Errorf("创建 skill 没有返回记录")
+	}
+	return rows[0].skill(), nil
+}
+
+func (s *Store) DeleteSkill(ctx context.Context, key string) error {
+	rows, err := list[sdlcSkillRow](ctx, s.db, `SELECT id FROM skill WHERE key = $key LIMIT 1;`, map[string]any{"key": key})
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return ErrSDLCNotFound
+	}
+	deleted, err := list[sdlcSkillRow](ctx, s.db,
+		`DELETE type::record($id) RETURN BEFORE;`,
+		map[string]any{"id": recordParam(recordID(rows[0].ID), "skill")})
+	if err != nil {
+		return fmt.Errorf("删除 skill 失败: %w", err)
+	}
+	if len(deleted) == 0 {
+		return ErrSDLCNotFound
+	}
+	return nil
+}
+
+func (s *Store) MCPServers(ctx context.Context) ([]sdlc.MCPServer, error) {
+	rows, err := list[sdlcMCPServerRow](ctx, s.db, `SELECT * FROM mcp_server ORDER BY key;`, nil)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]sdlc.MCPServer, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.server())
+	}
+	return out, nil
+}
+
+func (s *Store) MCPServer(ctx context.Context, key string) (sdlc.MCPServer, error) {
+	rows, err := list[sdlcMCPServerRow](ctx, s.db, `SELECT * FROM mcp_server WHERE key = $key LIMIT 1;`, map[string]any{"key": key})
+	if err != nil {
+		return sdlc.MCPServer{}, err
+	}
+	if len(rows) == 0 {
+		return sdlc.MCPServer{}, ErrSDLCNotFound
+	}
+	return rows[0].server(), nil
+}
+
+func (s *Store) UpsertMCPServer(ctx context.Context, m sdlc.MCPServer) (sdlc.MCPServer, error) {
+	existing, err := list[sdlcMCPServerRow](ctx, s.db, `SELECT id FROM mcp_server WHERE key = $key LIMIT 1;`, map[string]any{"key": m.Key})
+	if err != nil {
+		return sdlc.MCPServer{}, err
+	}
+	args := m.Args
+	if args == nil {
+		args = []string{}
+	}
+	env := m.Env
+	if env == nil {
+		env = map[string]string{}
+	}
+	headers := m.Headers
+	if headers == nil {
+		headers = map[string]string{}
+	}
+	now := time.Now().UTC()
+	if len(existing) > 0 {
+		rows, err := list[sdlcMCPServerRow](ctx, s.db, `
+			UPDATE type::record($id) SET name = $name, description = $description,
+				transport = $transport, command = $command, args = $args, url = $url,
+				env = $env, headers = $headers, enabled = $enabled,
+				updated_at = $now RETURN AFTER;`,
+			map[string]any{
+				"id": recordParam(recordID(existing[0].ID), "mcp_server"), "name": m.Name,
+				"description": m.Description, "transport": m.Transport, "command": m.Command,
+				"args": args, "url": m.URL, "env": env, "headers": headers,
+				"enabled": m.Enabled, "now": now,
+			})
+		if err != nil {
+			return sdlc.MCPServer{}, fmt.Errorf("更新 MCP 服务失败: %w", err)
+		}
+		if len(rows) == 0 {
+			return sdlc.MCPServer{}, ErrSDLCNotFound
+		}
+		return rows[0].server(), nil
+	}
+	rows, err := list[sdlcMCPServerRow](ctx, s.db, `
+		CREATE mcp_server SET key = $key, name = $name, description = $description,
+			transport = $transport, command = $command, args = $args, url = $url,
+			env = $env, headers = $headers, enabled = $enabled,
+			created_at = $now, updated_at = $now;`,
+		map[string]any{
+			"key": m.Key, "name": m.Name, "description": m.Description,
+			"transport": m.Transport, "command": m.Command, "args": args, "url": m.URL,
+			"env": env, "headers": headers, "enabled": m.Enabled, "now": now,
+		})
+	if err != nil {
+		return sdlc.MCPServer{}, fmt.Errorf("创建 MCP 服务失败: %w", err)
+	}
+	if len(rows) == 0 {
+		return sdlc.MCPServer{}, fmt.Errorf("创建 MCP 服务没有返回记录")
+	}
+	return rows[0].server(), nil
+}
+
+func (s *Store) DeleteMCPServer(ctx context.Context, key string) error {
+	rows, err := list[sdlcMCPServerRow](ctx, s.db, `SELECT id FROM mcp_server WHERE key = $key LIMIT 1;`, map[string]any{"key": key})
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return ErrSDLCNotFound
+	}
+	deleted, err := list[sdlcMCPServerRow](ctx, s.db,
+		`DELETE type::record($id) RETURN BEFORE;`,
+		map[string]any{"id": recordParam(recordID(rows[0].ID), "mcp_server")})
+	if err != nil {
+		return fmt.Errorf("删除 MCP 服务失败: %w", err)
 	}
 	if len(deleted) == 0 {
 		return ErrSDLCNotFound
@@ -1031,17 +1223,83 @@ type sdlcBotRow struct {
 	SystemPrompt     string           `json:"system_prompt"`
 	DriverProfileKey string           `json:"driver_profile_key"`
 	AllowedTools     []string         `json:"allowed_tools"`
+	SkillKeys        []string         `json:"skill_keys"`
 	Enabled          bool             `json:"enabled"`
 	CreatedAt        time.Time        `json:"created_at"`
 	UpdatedAt        time.Time        `json:"updated_at"`
 }
 
 func (r sdlcBotRow) bot() sdlc.Bot {
+	tools := r.AllowedTools
+	if tools == nil {
+		tools = []string{}
+	}
+	skillKeys := r.SkillKeys
+	if skillKeys == nil {
+		skillKeys = []string{}
+	}
 	return sdlc.Bot{
 		ID: recordID(r.ID), Key: r.Key, Name: r.Name, Role: sdlc.BotRole(r.Role),
 		Description: r.Description, SystemPrompt: r.SystemPrompt,
-		DriverProfileKey: r.DriverProfileKey, AllowedTools: r.AllowedTools,
+		DriverProfileKey: r.DriverProfileKey, AllowedTools: tools, SkillKeys: skillKeys,
 		Enabled: r.Enabled, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+	}
+}
+
+type sdlcSkillRow struct {
+	ID          *models.RecordID `json:"id,omitempty"`
+	Key         string           `json:"key"`
+	Name        string           `json:"name"`
+	Description string           `json:"description"`
+	Path        string           `json:"path"`
+	Source      string           `json:"source"`
+	SourcePath  string           `json:"source_path"`
+	CreatedAt   time.Time        `json:"created_at"`
+	UpdatedAt   time.Time        `json:"updated_at"`
+}
+
+func (r sdlcSkillRow) skill() sdlc.Skill {
+	return sdlc.Skill{
+		ID: recordID(r.ID), Key: r.Key, Name: r.Name, Description: r.Description,
+		Path: r.Path, Source: r.Source, SourcePath: r.SourcePath,
+		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+	}
+}
+
+type sdlcMCPServerRow struct {
+	ID          *models.RecordID  `json:"id,omitempty"`
+	Key         string            `json:"key"`
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	Transport   string            `json:"transport"`
+	Command     string            `json:"command"`
+	Args        []string          `json:"args"`
+	URL         string            `json:"url"`
+	Env         map[string]string `json:"env"`
+	Headers     map[string]string `json:"headers"`
+	Enabled     bool              `json:"enabled"`
+	CreatedAt   time.Time         `json:"created_at"`
+	UpdatedAt   time.Time         `json:"updated_at"`
+}
+
+func (r sdlcMCPServerRow) server() sdlc.MCPServer {
+	args := r.Args
+	if args == nil {
+		args = []string{}
+	}
+	env := r.Env
+	if env == nil {
+		env = map[string]string{}
+	}
+	headers := r.Headers
+	if headers == nil {
+		headers = map[string]string{}
+	}
+	return sdlc.MCPServer{
+		ID: recordID(r.ID), Key: r.Key, Name: r.Name, Description: r.Description,
+		Transport: r.Transport, Command: r.Command, Args: args, URL: r.URL,
+		Env: env, Headers: headers, Enabled: r.Enabled,
+		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
 }
 

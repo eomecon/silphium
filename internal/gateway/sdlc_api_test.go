@@ -27,6 +27,11 @@ type fakeSDLC struct {
 	templates []sdlc.WorkflowTemplate
 	bots      []sdlc.Bot
 	bot       sdlc.Bot
+	skills    []sdlc.Skill
+	skillsErr error
+	servers   []sdlc.MCPServer
+	server    sdlc.MCPServer
+	mcpErr    error
 	profiles  []sdlc.DriverProfile
 	drivers   []driver.Descriptor
 	prompt    sdlc.PromptVersion
@@ -39,6 +44,8 @@ type fakeSDLC struct {
 
 	lastCreate   orchestrator.CreateInput
 	lastBotInput orchestrator.BotInput
+	lastMCPInput orchestrator.MCPInput
+	lastMCPKey   string
 	lastBotKey   string
 	lastAction   string
 	lastGateID   string
@@ -141,6 +148,40 @@ func (f *fakeSDLC) DeleteBot(_ context.Context, key string) error {
 	return f.botErr
 }
 
+func (f *fakeSDLC) Skills(context.Context) ([]sdlc.Skill, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.skills, f.skillsErr
+}
+
+func (f *fakeSDLC) MCPServers(context.Context) ([]sdlc.MCPServer, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.servers, f.mcpErr
+}
+
+func (f *fakeSDLC) CreateMCPServer(_ context.Context, in orchestrator.MCPInput) (sdlc.MCPServer, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastMCPInput = in
+	return f.server, f.mcpErr
+}
+
+func (f *fakeSDLC) UpdateMCPServer(_ context.Context, key string, in orchestrator.MCPInput) (sdlc.MCPServer, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastMCPKey = key
+	f.lastMCPInput = in
+	return f.server, f.mcpErr
+}
+
+func (f *fakeSDLC) DeleteMCPServer(_ context.Context, key string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastMCPKey = key
+	return f.mcpErr
+}
+
 func (f *fakeSDLC) DriverProfiles(context.Context) ([]sdlc.DriverProfile, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -187,6 +228,11 @@ func TestSDLCRequiresEngine(t *testing.T) {
 		{http.MethodPost, "/api/sdlc/bots"},
 		{http.MethodPut, "/api/sdlc/bots/developer"},
 		{http.MethodDelete, "/api/sdlc/bots/developer"},
+		{http.MethodGet, "/api/sdlc/skills"},
+		{http.MethodGet, "/api/sdlc/mcp"},
+		{http.MethodPost, "/api/sdlc/mcp"},
+		{http.MethodPut, "/api/sdlc/mcp/fs"},
+		{http.MethodDelete, "/api/sdlc/mcp/fs"},
 		{http.MethodGet, "/api/sdlc/drivers"},
 		{http.MethodGet, "/api/sdlc/prompts"},
 		{http.MethodGet, "/api/sdlc/prompts/p1"},
@@ -422,6 +468,23 @@ func TestSDLCEventAndMetadataAPIs(t *testing.T) {
 	}
 	svc.botsErr = nil
 
+	svc.skills = []sdlc.Skill{{Key: "security-audit", Name: "Security Audit"}}
+	w = doChatRequest(h, http.MethodGet, "/api/sdlc/skills", "", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "security-audit") {
+		t.Fatalf("skills status=%d body=%s", w.Code, w.Body.String())
+	}
+	svc.skills = nil
+	w = doChatRequest(h, http.MethodGet, "/api/sdlc/skills", "", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"skills":[]`) {
+		t.Fatalf("empty skills body=%s", w.Body.String())
+	}
+	svc.skillsErr = errors.New("skills fail")
+	w = doChatRequest(h, http.MethodGet, "/api/sdlc/skills", "", nil)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("skills error status=%d", w.Code)
+	}
+	svc.skillsErr = nil
+
 	w = doChatRequest(h, http.MethodGet, "/api/sdlc/drivers", "", nil)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "qodercn") || !strings.Contains(w.Body.String(), `"profiles"`) {
 		t.Fatalf("drivers status=%d body=%s", w.Code, w.Body.String())
@@ -577,6 +640,7 @@ func TestSDLCHandlerMethodsAndBadInputsDirect(t *testing.T) {
 		"templates":      {s.handleSDLCTemplates, http.MethodPost, "/api/sdlc/templates"},
 		"bots":           {s.handleSDLCBots, http.MethodPut, "/api/sdlc/bots"},
 		"bot":            {s.handleSDLCBot, http.MethodGet, "/api/sdlc/bots/developer"},
+		"skills":         {s.handleSDLCSkills, http.MethodPost, "/api/sdlc/skills"},
 		"drivers":        {s.handleSDLCDrivers, http.MethodPost, "/api/sdlc/drivers"},
 		"intent":         {s.handleSDLCIntent, http.MethodGet, "/api/sdlc/intent"},
 		"prompt":         {s.handleSDLCPromptVersions, http.MethodPost, "/api/sdlc/prompts/p1"},
@@ -599,6 +663,22 @@ func TestSDLCHandlerMethodsAndBadInputsDirect(t *testing.T) {
 	if w := call(s.handleSDLCBot, http.MethodDelete, "/api/sdlc/bots/", false, ""); w.Code != http.StatusBadRequest {
 		t.Errorf("missing bot key status = %d, want 400", w.Code)
 	}
+	if w := call(s.handleSDLCServers, http.MethodPut, "/api/sdlc/mcp", false, ""); w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("servers put status = %d, want 405", w.Code)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/sdlc/mcp/", nil)
+	w := httptest.NewRecorder()
+	s.handleSDLCMCPServer(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("missing mcp key status = %d, want 400", w.Code)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/api/sdlc/mcp/fs", nil)
+	req.SetPathValue("key", "fs")
+	w = httptest.NewRecorder()
+	s.handleSDLCMCPServer(w, req)
+	if w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("mcp server get status = %d, want 405", w.Code)
+	}
 }
 
 func TestSDLCBotCRUDAPI(t *testing.T) {
@@ -610,7 +690,7 @@ func TestSDLCBotCRUDAPI(t *testing.T) {
 	s := newSDLCTestServer(svc)
 	h := s.routes()
 
-	body := `{"key":" custom ","name":" 自定义 ","role":"reviewer","description":"desc","system_prompt":"sys","driver_profile_key":" qodercn ","allowed_tools":["git","go test"],"enabled":false}`
+	body := `{"key":" custom ","name":" 自定义 ","role":"reviewer","description":"desc","system_prompt":"sys","driver_profile_key":" qodercn ","allowed_tools":["git","go test"],"skill_keys":["security-audit"],"enabled":false}`
 	w := doChatRequest(h, http.MethodPost, "/api/sdlc/bots", body, nil)
 	if w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), `"bot"`) || !strings.Contains(w.Body.String(), `"custom"`) {
 		t.Fatalf("create status=%d body=%s", w.Code, w.Body.String())
@@ -625,10 +705,14 @@ func TestSDLCBotCRUDAPI(t *testing.T) {
 	if len(in.AllowedTools) != 2 || in.AllowedTools[1] != "go test" {
 		t.Fatalf("create tools = %+v", in.AllowedTools)
 	}
+	if len(in.SkillKeys) != 1 || in.SkillKeys[0] != "security-audit" {
+		t.Fatalf("create skills = %+v", in.SkillKeys)
+	}
 
 	svc.bot.AllowedTools = nil
+	svc.bot.SkillKeys = nil
 	w = doChatRequest(h, http.MethodPost, "/api/sdlc/bots", `{"key":"custom","name":"自定义","role":"reviewer"}`, nil)
-	if w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), `"allowed_tools":[]`) {
+	if w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), `"allowed_tools":[]`) || !strings.Contains(w.Body.String(), `"skill_keys":[]`) {
 		t.Fatalf("create nil tools status=%d body=%s", w.Code, w.Body.String())
 	}
 	if svc.lastBotInput.Enabled != nil {
@@ -661,11 +745,11 @@ func TestSDLCBotCRUDAPI(t *testing.T) {
 	}
 	svc.botErr = nil
 
-	w = doChatRequest(h, http.MethodPut, "/api/sdlc/bots/custom", `{"name":"改名","role":"tester","allowed_tools":["go test"]}`, nil)
+	w = doChatRequest(h, http.MethodPut, "/api/sdlc/bots/custom", `{"name":"改名","role":"tester","allowed_tools":["go test"],"skill_keys":["security-audit"]}`, nil)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"bot"`) {
 		t.Fatalf("update status=%d body=%s", w.Code, w.Body.String())
 	}
-	if svc.lastBotKey != "custom" || svc.lastBotInput.Name != "改名" || svc.lastBotInput.Role != sdlc.RoleTester || len(svc.lastBotInput.AllowedTools) != 1 {
+	if svc.lastBotKey != "custom" || svc.lastBotInput.Name != "改名" || svc.lastBotInput.Role != sdlc.RoleTester || len(svc.lastBotInput.AllowedTools) != 1 || len(svc.lastBotInput.SkillKeys) != 1 {
 		t.Fatalf("update args key=%q input=%+v", svc.lastBotKey, svc.lastBotInput)
 	}
 	w = doChatRequest(h, http.MethodPut, "/api/sdlc/bots/custom", `{"key":"other","name":"x"}`, nil)
@@ -689,9 +773,9 @@ func TestSDLCBotCRUDAPI(t *testing.T) {
 	}
 	svc.botErr = nil
 
-	svc.bot = sdlc.Bot{Key: "custom", AllowedTools: nil}
+	svc.bot = sdlc.Bot{Key: "custom", AllowedTools: nil, SkillKeys: nil}
 	w = doChatRequest(h, http.MethodPut, "/api/sdlc/bots/custom", `{"name":"x"}`, nil)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"allowed_tools":[]`) {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"allowed_tools":[]`) || !strings.Contains(w.Body.String(), `"skill_keys":[]`) {
 		t.Fatalf("update nil tools status=%d body=%s", w.Code, w.Body.String())
 	}
 
@@ -714,5 +798,98 @@ func TestSDLCBotCRUDAPI(t *testing.T) {
 	w = doChatRequest(h, http.MethodDelete, "/api/sdlc/bots/developer", "", nil)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("delete builtin status=%d", w.Code)
+	}
+}
+
+func TestSDLCMCPCRUDAPI(t *testing.T) {
+	svc := newFakeSDLC()
+	svc.server = sdlc.MCPServer{
+		ID: "mcp_server:fs", Key: "fs", Name: "文件系统", Transport: "stdio",
+		Command: "npx", Args: []string{"-y", "server"}, Enabled: true,
+	}
+	s := newSDLCTestServer(svc)
+	h := s.routes()
+
+	w := doChatRequest(h, http.MethodGet, "/api/sdlc/mcp", "", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"servers":[]`) {
+		t.Fatalf("empty list status=%d body=%s", w.Code, w.Body.String())
+	}
+	svc.servers = []sdlc.MCPServer{svc.server}
+	w = doChatRequest(h, http.MethodGet, "/api/sdlc/mcp", "", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"key":"fs"`) {
+		t.Fatalf("list status=%d body=%s", w.Code, w.Body.String())
+	}
+	svc.mcpErr = orchestrator.ErrNotFound
+	w = doChatRequest(h, http.MethodGet, "/api/sdlc/mcp", "", nil)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("list error status=%d body=%s", w.Code, w.Body.String())
+	}
+	svc.mcpErr = nil
+
+	body := `{"key":"fs","name":"文件系统","description":"本地","transport":"stdio","command":"npx","args":["-y","server"],"env":{"TOKEN":"x"},"headers":{"H":"v"},"enabled":false}`
+	w = doChatRequest(h, http.MethodPost, "/api/sdlc/mcp", body, nil)
+	if w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), `"server"`) || !strings.Contains(w.Body.String(), `"key":"fs"`) {
+		t.Fatalf("create status=%d body=%s", w.Code, w.Body.String())
+	}
+	in := svc.lastMCPInput
+	if in.Key != "fs" || in.Name != "文件系统" || in.Description != "本地" || in.Transport != "stdio" || in.Command != "npx" || len(in.Args) != 2 || in.Args[1] != "server" || in.Env["TOKEN"] != "x" || in.Headers["H"] != "v" || in.Enabled == nil || *in.Enabled {
+		t.Fatalf("create input = %+v", in)
+	}
+	w = doChatRequest(h, http.MethodPost, "/api/sdlc/mcp", body, func(r *http.Request) {
+		r.Header.Set("Origin", "https://evil.example")
+	})
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin create status=%d body=%s", w.Code, w.Body.String())
+	}
+	w = doChatRequest(h, http.MethodPost, "/api/sdlc/mcp", `{`, nil)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("bad json create status=%d", w.Code)
+	}
+
+	w = doChatRequest(h, http.MethodPut, "/api/sdlc/mcp/fs", `{"key":"other","enabled":true}`, nil)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("key mismatch status=%d body=%s", w.Code, w.Body.String())
+	}
+	w = doChatRequest(h, http.MethodPut, "/api/sdlc/mcp/fs", `{}`, func(r *http.Request) {
+		r.Header.Set("Origin", "https://evil.example")
+	})
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin update status=%d", w.Code)
+	}
+	w = doChatRequest(h, http.MethodPut, "/api/sdlc/mcp/fs", `{`, nil)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("bad json update status=%d", w.Code)
+	}
+	w = doChatRequest(h, http.MethodPut, "/api/sdlc/mcp/fs", `{"key":"fs","name":"新名字","enabled":true}`, nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"key":"fs"`) {
+		t.Fatalf("update status=%d body=%s", w.Code, w.Body.String())
+	}
+	if svc.lastMCPKey != "fs" || svc.lastMCPInput.Key != "fs" || svc.lastMCPInput.Name != "新名字" || svc.lastMCPInput.Enabled == nil || !*svc.lastMCPInput.Enabled {
+		t.Fatalf("update key=%q input=%+v", svc.lastMCPKey, svc.lastMCPInput)
+	}
+	svc.mcpErr = orchestrator.ErrNotFound
+	w = doChatRequest(h, http.MethodPut, "/api/sdlc/mcp/missing", `{}`, nil)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("update missing status=%d", w.Code)
+	}
+	svc.mcpErr = nil
+
+	w = doChatRequest(h, http.MethodDelete, "/api/sdlc/mcp/fs", "", func(r *http.Request) {
+		r.Header.Set("Origin", "https://evil.example")
+	})
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin delete status=%d", w.Code)
+	}
+	w = doChatRequest(h, http.MethodDelete, "/api/sdlc/mcp/fs", "", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"deleted":true`) {
+		t.Fatalf("delete status=%d body=%s", w.Code, w.Body.String())
+	}
+	if svc.lastMCPKey != "fs" {
+		t.Fatalf("delete key = %q", svc.lastMCPKey)
+	}
+	svc.mcpErr = orchestrator.ErrNotFound
+	w = doChatRequest(h, http.MethodDelete, "/api/sdlc/mcp/missing", "", nil)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("delete missing status=%d", w.Code)
 	}
 }

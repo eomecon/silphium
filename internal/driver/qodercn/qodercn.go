@@ -23,7 +23,8 @@ var errTimeout = errors.New("qodercn run timeout")
 
 // Driver runs the Qoder CN CLI in headless stream-json mode.
 type Driver struct {
-	binary string
+	binary  string
+	stageMu sync.Mutex
 }
 
 func New(binary string) *Driver {
@@ -83,7 +84,12 @@ func (d *Driver) Run(ctx context.Context, req driver.Request) (<-chan driver.Eve
 		runCtx, cancel = context.WithTimeoutCause(ctx, req.Timeout, errTimeout)
 	}
 
-	cmd := exec.CommandContext(runCtx, binary, buildArgs(req)...)
+	configDir, err := d.stageConfig(req)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	cmd := exec.CommandContext(runCtx, binary, buildArgs(req, configDir)...)
 	if req.Cwd != "" {
 		cmd.Dir = req.Cwd
 	}
@@ -109,7 +115,7 @@ func (d *Driver) Run(ctx context.Context, req driver.Request) (<-chan driver.Eve
 	return ch, nil
 }
 
-func buildArgs(req driver.Request) []string {
+func buildArgs(req driver.Request, configDir string) []string {
 	mode := strings.TrimSpace(req.PermissionMode)
 	if mode == "" {
 		mode = "accept_edits"
@@ -118,6 +124,12 @@ func buildArgs(req driver.Request) []string {
 		"-p",
 		"--output-format", "stream-json",
 		"--permission-mode", mode,
+	}
+	if dir := strings.TrimSpace(configDir); dir != "" {
+		args = append(args, "--config-dir", dir)
+		if len(req.MCP) > 0 {
+			args = append(args, "--mcp-config", filepath.Join(dir, "mcp.json"))
+		}
 	}
 	if strings.TrimSpace(req.Model) != "" {
 		args = append(args, "-m", strings.TrimSpace(req.Model))
@@ -136,6 +148,206 @@ func buildArgs(req driver.Request) []string {
 	}
 	args = append(args, req.Prompt)
 	return args
+}
+
+// stageConfig builds a per-bot Qoder config directory that mirrors the user's
+// real config and exposes only the bound skills. QODER_CONFIG_DIR does not make
+// qoderclicn discover staged skills, so the directory is passed via --config-dir.
+func (d *Driver) stageConfig(req driver.Request) (string, error) {
+	if len(req.Skills) == 0 && len(req.MCP) == 0 {
+		return "", nil
+	}
+	d.stageMu.Lock()
+	defer d.stageMu.Unlock()
+
+	for _, sk := range req.Skills {
+		key := strings.TrimSpace(sk.Key)
+		dir := strings.TrimSpace(sk.Dir)
+		if !validSkillName(key) {
+			return "", fmt.Errorf("技能 key %q 无效", sk.Key)
+		}
+		if dir == "" {
+			return "", fmt.Errorf("技能 %q 目录为空", key)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "SKILL.md")); err != nil {
+			return "", fmt.Errorf("技能 %q 不可用: %w", key, err)
+		}
+	}
+	for _, server := range req.MCP {
+		key := strings.TrimSpace(server.Key)
+		if !validSkillName(key) {
+			return "", fmt.Errorf("MCP 服务 key %q 无效", server.Key)
+		}
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("获取用户目录失败: %w", err)
+	}
+	base := strings.TrimSpace(os.Getenv("QODER_CONFIG_DIR"))
+	if base == "" {
+		base = filepath.Join(home, ".qoder-cn")
+	}
+	if abs, err := filepath.Abs(base); err == nil {
+		base = abs
+	}
+	stage := filepath.Join(home, ".silphium", "sdlc", "qoder", stageScope(req.ConfigScope))
+	if err := os.MkdirAll(stage, 0o700); err != nil {
+		return "", fmt.Errorf("创建 Qoder 配置目录失败: %w", err)
+	}
+
+	entries, err := os.ReadDir(base)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("读取 Qoder 配置目录失败: %w", err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "skills" || name == "mcp.json" {
+			continue
+		}
+		dst := filepath.Join(stage, name)
+		if _, err := os.Lstat(dst); err == nil {
+			continue
+		}
+		if err := os.Symlink(filepath.Join(base, name), dst); err != nil {
+			return "", fmt.Errorf("同步 Qoder 配置 %q 失败: %w", name, err)
+		}
+	}
+	if err := syncSkillLinks(filepath.Join(stage, "skills"), req.Skills); err != nil {
+		return "", err
+	}
+	if err := syncMCPConfig(filepath.Join(stage, "mcp.json"), req.MCP); err != nil {
+		return "", err
+	}
+	return stage, nil
+}
+
+type mcpConfigFile struct {
+	MCPServers map[string]mcpConfigServer `json:"mcpServers"`
+}
+
+type mcpConfigServer struct {
+	Type    string            `json:"type,omitempty"`
+	Command string            `json:"command,omitempty"`
+	Args    []string          `json:"args,omitempty"`
+	URL     string            `json:"url,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
+}
+
+func syncMCPConfig(path string, servers []driver.MCP) error {
+	if len(servers) == 0 {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("清理 MCP 配置失败: %w", err)
+		}
+		return nil
+	}
+	cfg := mcpConfigFile{MCPServers: make(map[string]mcpConfigServer, len(servers))}
+	for _, server := range servers {
+		key := strings.TrimSpace(server.Key)
+		if !validSkillName(key) {
+			return fmt.Errorf("MCP 服务 key %q 无效", server.Key)
+		}
+		cfg.MCPServers[key] = mcpConfigServer{
+			Type: strings.TrimSpace(server.Transport), Command: strings.TrimSpace(server.Command),
+			Args: server.Args, URL: strings.TrimSpace(server.URL),
+			Env: server.Env, Headers: server.Headers,
+		}
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return fmt.Errorf("编码 MCP 配置失败: %w", err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".mcp-*.json")
+	if err != nil {
+		return fmt.Errorf("创建 MCP 配置失败: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("设置 MCP 配置权限失败: %w", err)
+	}
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("写入 MCP 配置失败: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("写入 MCP 配置失败: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("替换 MCP 配置失败: %w", err)
+	}
+	return nil
+}
+
+func stageScope(value string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(value) {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "default"
+	}
+	return b.String()
+}
+
+func validSkillName(value string) bool {
+	if value == "" || value == "." || value == ".." || len(value) > 64 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_' {
+			if i == 0 && (c == '-' || c == '_') {
+				return false
+			}
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func syncSkillLinks(skillsDir string, skills []driver.Skill) error {
+	desired := make(map[string]string, len(skills))
+	for _, sk := range skills {
+		desired[strings.TrimSpace(sk.Key)] = strings.TrimSpace(sk.Dir)
+	}
+	if err := os.MkdirAll(skillsDir, 0o700); err != nil {
+		return fmt.Errorf("创建技能目录失败: %w", err)
+	}
+	entries, err := os.ReadDir(skillsDir)
+	if err != nil {
+		return fmt.Errorf("读取技能目录失败: %w", err)
+	}
+	for _, entry := range entries {
+		if _, ok := desired[entry.Name()]; ok {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(skillsDir, entry.Name())); err != nil {
+			return fmt.Errorf("清理技能链接 %q 失败: %w", entry.Name(), err)
+		}
+	}
+	for key, dir := range desired {
+		link := filepath.Join(skillsDir, key)
+		if info, err := os.Lstat(link); err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				if target, readErr := os.Readlink(link); readErr == nil && target == dir {
+					continue
+				}
+			}
+			if err := os.RemoveAll(link); err != nil {
+				return fmt.Errorf("替换技能链接 %q 失败: %w", key, err)
+			}
+		}
+		if err := os.Symlink(dir, link); err != nil {
+			return fmt.Errorf("创建技能链接 %q 失败: %w", key, err)
+		}
+	}
+	return nil
 }
 
 func buildEnv(extra map[string]string) []string {

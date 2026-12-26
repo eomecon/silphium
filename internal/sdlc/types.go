@@ -134,9 +134,38 @@ type Bot struct {
 	SystemPrompt     string    `json:"system_prompt"`
 	DriverProfileKey string    `json:"driver_profile_key"`
 	AllowedTools     []string  `json:"allowed_tools"`
+	SkillKeys        []string  `json:"skill_keys"`
 	Enabled          bool      `json:"enabled"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+type Skill struct {
+	ID          string    `json:"id"`
+	Key         string    `json:"key"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Path        string    `json:"path"`
+	Source      string    `json:"source"`
+	SourcePath  string    `json:"source_path"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+type MCPServer struct {
+	ID          string            `json:"id"`
+	Key         string            `json:"key"`
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	Transport   string            `json:"transport"`
+	Command     string            `json:"command"`
+	Args        []string          `json:"args"`
+	URL         string            `json:"url"`
+	Env         map[string]string `json:"env"`
+	Headers     map[string]string `json:"headers"`
+	Enabled     bool              `json:"enabled"`
+	CreatedAt   time.Time         `json:"created_at"`
+	UpdatedAt   time.Time         `json:"updated_at"`
 }
 
 type DriverProfile struct {

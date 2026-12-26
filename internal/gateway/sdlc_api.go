@@ -31,6 +31,11 @@ type SDLCService interface {
 	CreateBot(ctx context.Context, in orchestrator.BotInput) (sdlc.Bot, error)
 	UpdateBot(ctx context.Context, key string, in orchestrator.BotInput) (sdlc.Bot, error)
 	DeleteBot(ctx context.Context, key string) error
+	Skills(ctx context.Context) ([]sdlc.Skill, error)
+	MCPServers(ctx context.Context) ([]sdlc.MCPServer, error)
+	CreateMCPServer(ctx context.Context, in orchestrator.MCPInput) (sdlc.MCPServer, error)
+	UpdateMCPServer(ctx context.Context, key string, in orchestrator.MCPInput) (sdlc.MCPServer, error)
+	DeleteMCPServer(ctx context.Context, key string) error
 	DriverProfiles(ctx context.Context) ([]sdlc.DriverProfile, error)
 	Drivers() []driver.Descriptor
 	PromptVersion(ctx context.Context, id string) (sdlc.PromptVersion, error)
@@ -323,6 +328,9 @@ func (s *Server) handleSDLCBots(w http.ResponseWriter, r *http.Request) {
 		if created.AllowedTools == nil {
 			created.AllowedTools = []string{}
 		}
+		if created.SkillKeys == nil {
+			created.SkillKeys = []string{}
+		}
 		writeAPIJSON(w, http.StatusCreated, map[string]any{"bot": created})
 	default:
 		w.Header().Set("Allow", "GET, POST")
@@ -338,6 +346,7 @@ type sdlcBotRequest struct {
 	SystemPrompt     string   `json:"system_prompt"`
 	DriverProfileKey string   `json:"driver_profile_key"`
 	AllowedTools     []string `json:"allowed_tools"`
+	SkillKeys        []string `json:"skill_keys"`
 	Enabled          *bool    `json:"enabled"`
 }
 
@@ -350,6 +359,7 @@ func (req sdlcBotRequest) input() orchestrator.BotInput {
 		SystemPrompt:     req.SystemPrompt,
 		DriverProfileKey: strings.TrimSpace(req.DriverProfileKey),
 		AllowedTools:     req.AllowedTools,
+		SkillKeys:        req.SkillKeys,
 		Enabled:          req.Enabled,
 	}
 }
@@ -385,6 +395,9 @@ func (s *Server) handleSDLCBot(w http.ResponseWriter, r *http.Request) {
 		if updated.AllowedTools == nil {
 			updated.AllowedTools = []string{}
 		}
+		if updated.SkillKeys == nil {
+			updated.SkillKeys = []string{}
+		}
 		writeAPIJSON(w, http.StatusOK, map[string]any{"bot": updated})
 	case http.MethodDelete:
 		if key == "" {
@@ -395,6 +408,128 @@ func (s *Server) handleSDLCBot(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.sdlc.DeleteBot(r.Context(), key); err != nil {
+			s.writeSDLCError(w, err)
+			return
+		}
+		writeAPIJSON(w, http.StatusOK, map[string]any{"deleted": true})
+	default:
+		w.Header().Set("Allow", "PUT, DELETE")
+		writeAPIError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func (s *Server) handleSDLCSkills(w http.ResponseWriter, r *http.Request) {
+	if s.sdlc == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "SDLC orchestrator not configured")
+		return
+	}
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		writeAPIError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	skills, err := s.sdlc.Skills(r.Context())
+	if err != nil {
+		s.writeSDLCError(w, err)
+		return
+	}
+	if skills == nil {
+		skills = []sdlc.Skill{}
+	}
+	writeAPIJSON(w, http.StatusOK, map[string]any{"skills": skills})
+}
+
+type sdlcMCPRequest struct {
+	Key         string            `json:"key"`
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	Transport   string            `json:"transport"`
+	Command     string            `json:"command"`
+	Args        []string          `json:"args"`
+	URL         string            `json:"url"`
+	Env         map[string]string `json:"env"`
+	Headers     map[string]string `json:"headers"`
+	Enabled     *bool             `json:"enabled"`
+}
+
+func (req sdlcMCPRequest) input() orchestrator.MCPInput {
+	return orchestrator.MCPInput{
+		Key: req.Key, Name: req.Name, Description: req.Description,
+		Transport: req.Transport, Command: req.Command, Args: req.Args,
+		URL: req.URL, Env: req.Env, Headers: req.Headers, Enabled: req.Enabled,
+	}
+}
+
+func (s *Server) handleSDLCServers(w http.ResponseWriter, r *http.Request) {
+	if s.sdlc == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "SDLC orchestrator not configured")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		servers, err := s.sdlc.MCPServers(r.Context())
+		if err != nil {
+			s.writeSDLCError(w, err)
+			return
+		}
+		if servers == nil {
+			servers = []sdlc.MCPServer{}
+		}
+		writeAPIJSON(w, http.StatusOK, map[string]any{"servers": servers})
+	case http.MethodPost:
+		if !requireSameOrigin(w, r) {
+			return
+		}
+		var req sdlcMCPRequest
+		if !decodeAPIJSON(w, r, &req) {
+			return
+		}
+		created, err := s.sdlc.CreateMCPServer(r.Context(), req.input())
+		if err != nil {
+			s.writeSDLCError(w, err)
+			return
+		}
+		writeAPIJSON(w, http.StatusCreated, map[string]any{"server": created})
+	default:
+		w.Header().Set("Allow", "GET, POST")
+		writeAPIError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func (s *Server) handleSDLCMCPServer(w http.ResponseWriter, r *http.Request) {
+	if s.sdlc == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "SDLC orchestrator not configured")
+		return
+	}
+	key := strings.TrimSpace(r.PathValue("key"))
+	if key == "" {
+		writeAPIError(w, http.StatusBadRequest, "MCP server key is required")
+		return
+	}
+	switch r.Method {
+	case http.MethodPut:
+		if !requireSameOrigin(w, r) {
+			return
+		}
+		var req sdlcMCPRequest
+		if !decodeAPIJSON(w, r, &req) {
+			return
+		}
+		if strings.TrimSpace(req.Key) != "" && strings.TrimSpace(req.Key) != key {
+			writeAPIError(w, http.StatusBadRequest, "MCP server key does not match path")
+			return
+		}
+		updated, err := s.sdlc.UpdateMCPServer(r.Context(), key, req.input())
+		if err != nil {
+			s.writeSDLCError(w, err)
+			return
+		}
+		writeAPIJSON(w, http.StatusOK, map[string]any{"server": updated})
+	case http.MethodDelete:
+		if !requireSameOrigin(w, r) {
+			return
+		}
+		if err := s.sdlc.DeleteMCPServer(r.Context(), key); err != nil {
 			s.writeSDLCError(w, err)
 			return
 		}

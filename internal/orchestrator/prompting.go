@@ -29,7 +29,7 @@ const (
 	maxGitDiffBytes = 200000
 )
 
-func (e *Engine) buildPrompt(ctx context.Context, item sdlc.WorkItem, wf sdlc.Workflow, def sdlc.StageDefinition, b sdlc.Bot, attempt int, sr sdlc.StageRun, task sdlc.Task) (prompt.Snapshot, map[string]any, error) {
+func (e *Engine) buildPrompt(ctx context.Context, item sdlc.WorkItem, wf sdlc.Workflow, def sdlc.StageDefinition, b sdlc.Bot, attempt int, sr sdlc.StageRun, task sdlc.Task, skills []prompt.SkillRef) (prompt.Snapshot, map[string]any, error) {
 	rules := readProjectRules(item.Workspace)
 	artifacts := e.promptArtifacts(ctx, item.ID)
 
@@ -60,6 +60,7 @@ func (e *Engine) buildPrompt(ctx context.Context, item sdlc.WorkItem, wf sdlc.Wo
 		FormatVersion:  prompt.FormatVersion,
 		SystemPolicy:   systemPolicy,
 		BotRole:        b.SystemPrompt,
+		Skills:         skills,
 		ProjectRules:   rules,
 		Playbook:       playbook,
 		TaskContract:   contract,

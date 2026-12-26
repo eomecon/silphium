@@ -4,6 +4,7 @@ import { HomePage } from "./pages/HomePage";
 import { ChatPage } from "./pages/ChatPage";
 import { WorkPage } from "./pages/WorkPage";
 import { BotsPage } from "./pages/BotsPage";
+import { ToolsPage } from "./pages/ToolsPage";
 import { ModelsPage } from "./pages/ModelsPage";
 import { ObservabilityPage } from "./pages/ObservabilityPage";
 
@@ -50,6 +51,12 @@ const botsRoute = createRoute({
   component: BotsPage,
 });
 
+const toolsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/tools",
+  component: ToolsPage,
+});
+
 const modelsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings/models",
@@ -62,7 +69,7 @@ const observabilityRoute = createRoute({
   component: ObservabilityPage,
 });
 
-const routeTree = rootRoute.addChildren([homeRoute, chatRoute, workRoute, botsRoute, modelsRoute, observabilityRoute]);
+const routeTree = rootRoute.addChildren([homeRoute, chatRoute, workRoute, botsRoute, toolsRoute, modelsRoute, observabilityRoute]);
 
 export const router = createRouter({
   routeTree,

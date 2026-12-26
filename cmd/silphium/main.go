@@ -65,6 +65,10 @@ func run(args []string) error {
 		return runUpdate(args[1:])
 	case "db":
 		return runDB(args[1:])
+	case "skill", "skills":
+		return runSkill(args[1:])
+	case "tool", "tools":
+		return runTool(args[1:])
 	case "gateway":
 		return runGateway(args[1:])
 	case "setup":
@@ -92,10 +96,20 @@ func usage() {
   silphium prune    释放长期没用过的会话（默认 dry-run）
   silphium update   换二进制并迁移 schema（一条命令完成升级）
   silphium db       管理 SurrealDB（start/stop/status/restart/reload/schema）
+  silphium skill    管理 Agent 技能并为 Bot 绑定技能（list/show/install/remove/bind/unbind）
+  silphium tool     内置工具（list/ocr/help）
   silphium gateway  管理 API 网关（start/stop/status/restart/reload/providers/tokens，start/restart 可带 --host/--port）
   silphium setup    新机器一键初始化（配置 + surreal + DB + schema + 网关 + agent 配置）
   silphium login    通过 device_code 登录远程 Gateway 并自动保存下发的 token
   silphium version  打印版本
+
+skill 参数:
+  list | show <key> | install <来源> [--key <key>] [--path <子目录>] [--force]
+  remove <key> [--force] | bind <bot> <skill> | unbind <bot> <skill>
+
+tool 参数:
+  list [--json]     列出内置工具
+  ocr [参数...]     代码审查工具（delegate preview / rule），无需额外配置
 
 sessions 参数:
   --limit    最多显示多少条，默认 20

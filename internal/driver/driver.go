@@ -47,6 +47,23 @@ type Event struct {
 	Usage     map[string]any `json:"usage,omitempty"`
 }
 
+// Skill is a skill package made available to a driver run.
+type Skill struct {
+	Key string
+	Dir string
+}
+
+// MCP is an MCP server configuration made available to a driver run.
+type MCP struct {
+	Key       string
+	Transport string
+	Command   string
+	Args      []string
+	URL       string
+	Env       map[string]string
+	Headers   map[string]string
+}
+
 // Request is the input to a driver run.
 type Request struct {
 	Prompt         string
@@ -55,6 +72,9 @@ type Request struct {
 	Model          string
 	PermissionMode string
 	AllowedTools   []string
+	Skills         []Skill
+	MCP            []MCP
+	ConfigScope    string
 	Env            map[string]string
 	Timeout        time.Duration
 }

@@ -16,6 +16,15 @@ type OutputContract struct {
 	Schema       json.RawMessage `json:"schema"`
 }
 
+// SkillRef tells the agent which bound skills are available and where they
+// live in the local skill library.
+type SkillRef struct {
+	Key         string `json:"key"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Path        string `json:"path"`
+}
+
 // IR is the structured prompt exchanged inside Silphium. Rendering is a pure
 // function of this value so the same input always produces the same text and
 // hash, which is what prompt version snapshots rely on.
@@ -23,6 +32,7 @@ type IR struct {
 	FormatVersion  string         `json:"format_version,omitempty"`
 	SystemPolicy   string         `json:"system_policy,omitempty"`
 	BotRole        string         `json:"bot_role,omitempty"`
+	Skills         []SkillRef     `json:"skills,omitempty"`
 	ProjectRules   string         `json:"project_rules,omitempty"`
 	Playbook       string         `json:"playbook,omitempty"`
 	TaskContract   any            `json:"task_contract,omitempty"`
@@ -42,6 +52,7 @@ type Snapshot struct {
 var SectionOrder = []string{
 	"system_policy",
 	"bot_role",
+	"skills",
 	"project_rules",
 	"playbook",
 	"task_contract",
@@ -63,6 +74,16 @@ func (ir IR) Render() (string, error) {
 			writeProseSection(&b, tag, ir.SystemPolicy)
 		case "bot_role":
 			writeProseSection(&b, tag, ir.BotRole)
+		case "skills":
+			value := ir.Skills
+			if value == nil {
+				value = []SkillRef{}
+			}
+			text, err := marshalIndented(value)
+			if err != nil {
+				return "", fmt.Errorf("渲染 skills 失败: %w", err)
+			}
+			writeRawSection(&b, tag, text)
 		case "project_rules":
 			writeProseSection(&b, tag, ir.ProjectRules)
 		case "playbook":

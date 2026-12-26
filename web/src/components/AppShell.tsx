@@ -45,6 +45,7 @@ export function AppShell() {
   const isChat = pathname === "/ui/chat" || pathname === "/chat";
   const isWork = pathname === "/ui/work" || pathname === "/work";
   const isBots = pathname === "/ui/bots" || pathname === "/bots";
+  const isTools = pathname === "/ui/tools" || pathname === "/tools";
 
   const statsQuery = useQuery({
     queryKey: ["stats"],
@@ -68,14 +69,16 @@ export function AppShell() {
       ? "观测 · Silphium Gateway"
       : isBots
         ? "机器人 · Silphium Gateway"
-        : isWork
-          ? "任务 · Silphium Gateway"
-          : isChat
-            ? "工作区 · Silphium Gateway"
-            : isSettings
-              ? "模型 · Silphium Gateway"
-              : "Silphium Gateway";
-  }, [isObservability, isBots, isChat, isWork, isSettings]);
+        : isTools
+          ? "工具 · Silphium Gateway"
+          : isWork
+            ? "任务 · Silphium Gateway"
+            : isChat
+              ? "工作区 · Silphium Gateway"
+              : isSettings
+                ? "模型 · Silphium Gateway"
+                : "Silphium Gateway";
+  }, [isObservability, isBots, isTools, isChat, isWork, isSettings]);
 
   useEffect(() => {
     const previous = previousPath.current;
@@ -204,6 +207,16 @@ export function AppShell() {
                   <path d="M8 2.5V5M5.5 9h.01M10.5 9h.01M4.5 13l-1 1.2M11.5 13l1 1.2" />
                 </svg>
                 <span className="side-nav-label">机器人</span>
+              </Link>
+              <Link
+                to="/tools"
+                className="side-nav-item"
+                aria-current={isTools ? "page" : undefined}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M9.8 2.4a3.2 3.2 0 0 0-3.1 4.1L2.6 10.6a1.5 1.5 0 0 0 2.1 2.1l4.1-4.1a3.2 3.2 0 0 0 4.1-3.1l-2 2-1.6-.4-.4-1.6z" />
+                </svg>
+                <span className="side-nav-label">工具</span>
               </Link>
             </nav>
           )}

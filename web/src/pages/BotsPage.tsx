@@ -5,9 +5,11 @@ import {
   deleteSdlcBot,
   listSdlcBots,
   listSdlcDrivers,
+  listSdlcSkills,
   updateSdlcBot,
   type SdlcBot,
   type SdlcBotInput,
+  type SdlcSkill,
 } from "../api/sdlc";
 import { fmtDateTime } from "../constants";
 
@@ -29,6 +31,7 @@ interface BotFormState {
   system_prompt: string;
   driver_profile_key: string;
   allowed_tools: string;
+  skill_keys: string;
   enabled: boolean;
 }
 
@@ -84,6 +87,7 @@ function formFromBot(bot: SdlcBot | null, defaultProfile: string): BotFormState 
       system_prompt: "",
       driver_profile_key: defaultProfile,
       allowed_tools: "",
+      skill_keys: "",
       enabled: true,
     };
   }
@@ -95,6 +99,7 @@ function formFromBot(bot: SdlcBot | null, defaultProfile: string): BotFormState 
     system_prompt: bot.system_prompt ?? "",
     driver_profile_key: bot.driver_profile_key || defaultProfile,
     allowed_tools: (bot.allowed_tools ?? []).join(", "),
+    skill_keys: (bot.skill_keys ?? []).join(", "),
     enabled: bot.enabled,
   };
 }
@@ -108,6 +113,7 @@ function botToInput(bot: SdlcBot): SdlcBotInput {
     system_prompt: bot.system_prompt ?? "",
     driver_profile_key: bot.driver_profile_key,
     allowed_tools: bot.allowed_tools ?? [],
+    skill_keys: bot.skill_keys ?? [],
     enabled: bot.enabled,
   };
 }
@@ -131,9 +137,19 @@ export function BotsPage() {
     queryFn: listSdlcDrivers,
     staleTime: 60_000,
   });
+  const skillsQuery = useQuery({
+    queryKey: ["sdlc-skills"],
+    queryFn: listSdlcSkills,
+    staleTime: 60_000,
+  });
 
   const bots = useMemo(() => botsQuery.data ?? [], [botsQuery.data]);
   const profiles = useMemo(() => driversQuery.data?.profiles ?? [], [driversQuery.data]);
+  const skills = useMemo(() => skillsQuery.data ?? [], [skillsQuery.data]);
+  const skillByKey = useMemo(
+    () => new Map(skills.map((skill) => [skill.key, skill])),
+    [skills],
+  );
   const defaultProfile = useMemo(() => {
     const qoder = profiles.find((profile) => profile.key === "qodercn");
     return qoder?.key ?? profiles[0]?.key ?? "qodercn";
@@ -260,6 +276,7 @@ export function BotsPage() {
         system_prompt: form.system_prompt,
         driver_profile_key: profileKey,
         allowed_tools: parseTools(form.allowed_tools),
+        skill_keys: parseTools(form.skill_keys),
         enabled: form.enabled,
       },
     });
@@ -285,6 +302,10 @@ export function BotsPage() {
     form.driver_profile_key !== "" &&
     !profiles.some((profile) => profile.key === form.driver_profile_key);
   const roleHint = ROLE_OPTIONS.find((item) => item.value === form.role)?.desc ?? "";
+
+  function skillSummary(skill: SdlcSkill): string {
+    return `${skill.name || skill.key}（${skill.key}）`;
+  }
 
   return (
     <section className="chat-page work-page bots-page">
@@ -454,6 +475,27 @@ export function BotsPage() {
                   </div>
                 </div>
                 <div className="bots-config-row">
+                  <span className="bots-config-label">绑定技能</span>
+                  <div className="bots-tools">
+                    {(selectedBot.skill_keys ?? []).length === 0 ? (
+                      <span className="bots-muted">未绑定</span>
+                    ) : (
+                      (selectedBot.skill_keys ?? []).map((skillKey) => {
+                        const skill = skillByKey.get(skillKey);
+                        return (
+                          <span
+                            className="bots-tool"
+                            key={skillKey}
+                            title={skill?.description || skillKey}
+                          >
+                            {skill ? `${skill.name}（${skillKey}）` : skillKey}
+                          </span>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+                <div className="bots-config-row">
                   <span className="bots-config-label">调度状态</span>
                   <span className="bots-config-value">
                     {selectedBot.enabled
@@ -596,6 +638,21 @@ export function BotsPage() {
                 onChange={(event) => setForm({ ...form, allowed_tools: event.target.value })}
               />
               <div className="bots-field-hint">留空表示不声明工具范围。</div>
+            </div>
+
+            <div className="modal-field">
+              <label htmlFor="bot-skills">绑定技能</label>
+              <input
+                id="bot-skills"
+                className="input"
+                value={form.skill_keys}
+                placeholder="security-audit, code-review（技能 Key，逗号或空格分隔）"
+                onChange={(event) => setForm({ ...form, skill_keys: event.target.value })}
+              />
+              <div className="bots-field-hint">
+                留空表示不绑定技能。用 <code>silphium skill install</code> 安装后可在此绑定
+                {skills.length > 0 ? `：${skills.map(skillSummary).join("、")}` : "。"}
+              </div>
             </div>
 
             <div className="modal-field">

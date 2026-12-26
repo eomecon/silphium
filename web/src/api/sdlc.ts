@@ -190,6 +190,7 @@ export interface SdlcBot {
   system_prompt: string;
   driver_profile_key: string;
   allowed_tools: string[];
+  skill_keys: string[];
   enabled: boolean;
   created_at?: string;
   updated_at?: string;
@@ -203,6 +204,50 @@ export interface SdlcBotInput {
   system_prompt: string;
   driver_profile_key: string;
   allowed_tools: string[];
+  skill_keys: string[];
+  enabled: boolean;
+}
+
+export interface SdlcSkill {
+  id: string;
+  key: string;
+  name: string;
+  description: string;
+  path: string;
+  source: string;
+  source_path: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export type SdlcMCPTransport = "stdio" | "http" | "sse" | "ws";
+
+export interface SdlcMCPServer {
+  id: string;
+  key: string;
+  name: string;
+  description: string;
+  transport: SdlcMCPTransport | string;
+  command: string;
+  args: string[];
+  url: string;
+  env: Record<string, string>;
+  headers: Record<string, string>;
+  enabled: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface SdlcMCPServerInput {
+  key: string;
+  name: string;
+  description: string;
+  transport: SdlcMCPTransport | string;
+  command: string;
+  args: string[];
+  url: string;
+  env: Record<string, string>;
+  headers: Record<string, string>;
   enabled: boolean;
 }
 
@@ -291,6 +336,41 @@ export async function cancelSdlcWorkItem(id: string): Promise<SdlcWorkItem> {
     { method: "POST" },
   );
   return res.work_item;
+}
+
+export async function listSdlcSkills(): Promise<SdlcSkill[]> {
+  const res = await api<{ skills: SdlcSkill[] }>("/api/sdlc/skills");
+  return res.skills;
+}
+
+export async function listSdlcMCPServers(): Promise<SdlcMCPServer[]> {
+  const res = await api<{ servers: SdlcMCPServer[] }>("/api/sdlc/mcp");
+  return res.servers;
+}
+
+export async function createSdlcMCPServer(input: SdlcMCPServerInput): Promise<SdlcMCPServer> {
+  const res = await api<{ server: SdlcMCPServer }>("/api/sdlc/mcp", {
+    method: "POST",
+    ...jsonBody(input),
+  });
+  return res.server;
+}
+
+export async function updateSdlcMCPServer(
+  key: string,
+  input: SdlcMCPServerInput,
+): Promise<SdlcMCPServer> {
+  const res = await api<{ server: SdlcMCPServer }>(`/api/sdlc/mcp/${encodeURIComponent(key)}`, {
+    method: "PUT",
+    ...jsonBody(input),
+  });
+  return res.server;
+}
+
+export async function deleteSdlcMCPServer(key: string): Promise<void> {
+  await api<{ deleted: boolean }>(`/api/sdlc/mcp/${encodeURIComponent(key)}`, {
+    method: "DELETE",
+  });
 }
 
 export async function decideSdlcGate(

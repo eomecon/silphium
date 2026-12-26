@@ -15,6 +15,12 @@ type Store interface {
 	CreateBot(ctx context.Context, bot sdlc.Bot) (sdlc.Bot, error)
 	UpdateBot(ctx context.Context, bot sdlc.Bot) (sdlc.Bot, error)
 	DeleteBot(ctx context.Context, key string) error
+	SDLCSkills(ctx context.Context) ([]sdlc.Skill, error)
+	SDLCSkill(ctx context.Context, key string) (sdlc.Skill, error)
+	MCPServers(ctx context.Context) ([]sdlc.MCPServer, error)
+	MCPServer(ctx context.Context, key string) (sdlc.MCPServer, error)
+	UpsertMCPServer(ctx context.Context, server sdlc.MCPServer) (sdlc.MCPServer, error)
+	DeleteMCPServer(ctx context.Context, key string) error
 	SDLCDriverProfiles(ctx context.Context) ([]sdlc.DriverProfile, error)
 	SDLCDriverProfile(ctx context.Context, key string) (sdlc.DriverProfile, error)
 	SDLCWorkflowTemplates(ctx context.Context) ([]sdlc.WorkflowTemplate, error)
