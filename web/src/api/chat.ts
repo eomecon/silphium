@@ -46,9 +46,10 @@ export async function listChatSessions(
   archived = false,
   limit = 50,
 ): Promise<ChatSession[]> {
-  return api<ChatSession[]>(
+  const res = await api<{ sessions: ChatSession[] }>(
     `/api/chat/sessions?archived=${archived}&limit=${limit}`,
   );
+  return res.sessions;
 }
 
 export async function createChatSession(
@@ -78,9 +79,10 @@ export async function deleteChatSession(id: string): Promise<void> {
 }
 
 export async function listChatTurns(sessionId: string): Promise<ChatTurn[]> {
-  return api<ChatTurn[]>(
+  const res = await api<{ turns: ChatTurn[] }>(
     `/api/chat/sessions/${encodeURIComponent(sessionId)}/turns`,
   );
+  return res.turns;
 }
 
 export async function listChatCLIProfiles(): Promise<ChatCLIProfilesResponse> {
