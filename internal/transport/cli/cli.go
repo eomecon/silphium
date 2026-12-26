@@ -176,6 +176,9 @@ type App struct {
 	// the first user turn may name the session, so the check never costs a
 	// second read.
 	sessionTitle string
+	// sessionPath is the project directory openSession loaded, passed to the
+	// core as environment context.
+	sessionPath string
 
 	// lastCandidates is the list /memo printed, so /adopt <n> means the row the
 	// user just read.
@@ -223,6 +226,7 @@ func (a *App) OpenSession(ctx context.Context, opts ChatOptions) (store.Session,
 	}
 	a.sessionID = session.ID
 	a.sessionTitle = session.Title
+	a.sessionPath = session.Path
 	return session, resumed, nil
 }
 
@@ -290,6 +294,7 @@ func (a *App) Chat(ctx context.Context, opts ChatOptions) error {
 	}
 	a.sessionID = session.ID
 	a.sessionTitle = session.Title
+	a.sessionPath = session.Path
 
 	if resumed {
 		turns, err := a.Store.Turns(ctx, session.ID)
@@ -545,11 +550,16 @@ func (a *App) turn(ctx context.Context, sessionID, text string) error {
 		return err
 	}
 
+	projectPath := ""
+	if sessionID == a.sessionID {
+		projectPath = a.sessionPath
+	}
 	in := core.Input{
-		SessionID: sessionID,
-		Text:      text,
-		History:   messages(history),
-		Summary:   digest,
+		SessionID:   sessionID,
+		ProjectPath: projectPath,
+		Text:        text,
+		History:     messages(history),
+		Summary:     digest,
 	}
 	// Update the DBRunner context so task_run references this turn.
 	if a.DBRunner != nil {

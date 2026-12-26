@@ -460,8 +460,9 @@ func (c *Chat) recall(ctx context.Context, in Input) []Item {
 }
 
 // wireMessages is the conversation sent to the model: the stable prefix first
-// (always-on conventions, then the compacted digest), then the replayed
-// history, then this run's dynamic background and user line last.
+// (always-on conventions, bound project directory, then the compacted digest),
+// then the replayed history, then this run's dynamic background and user line
+// last.
 //
 // Keeping recalled memories out of the stable prefix matters for prompt
 // caching: recall changes every turn, so placing it early would invalidate the
@@ -469,8 +470,11 @@ func (c *Chat) recall(ctx context.Context, in Input) []Item {
 // avoids an out-of-place system message for providers that only accept system
 // content at the start.
 func wireMessages(in Input, bg background) []llm.Message {
-	out := make([]llm.Message, 0, len(in.History)+3)
+	out := make([]llm.Message, 0, len(in.History)+4)
 	if message, ok := pinnedMessage(bg.pinned); ok {
+		out = append(out, llm.Message{Role: message.Role, Content: message.Content})
+	}
+	if message, ok := projectMessage(in.ProjectPath); ok {
 		out = append(out, llm.Message{Role: message.Role, Content: message.Content})
 	}
 	if message, ok := summaryMessage(in.Summary); ok {

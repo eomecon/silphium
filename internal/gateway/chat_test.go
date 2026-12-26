@@ -665,7 +665,7 @@ func TestSyncChatTurn(t *testing.T) {
 	if len(turns) != 3 || turns[1].Role != "user" || turns[2].Role != "assistant" {
 		t.Fatalf("unexpected stored turns: %+v", turns)
 	}
-	if c.input.Summary != "earlier summary" || len(c.input.Memories) != 1 || len(c.input.History) != 2 {
+	if c.input.Summary != "earlier summary" || len(c.input.Memories) != 1 || len(c.input.History) != 2 || c.input.ProjectPath != dir {
 		t.Fatalf("unexpected core input: %+v", c.input)
 	}
 	if len(mem.items) != 1 {
@@ -739,9 +739,10 @@ func (w *nonFlushingWriter) WriteHeader(status int) {
 func (w *nonFlushingWriter) Write(p []byte) (int, error) { return w.body.Write(p) }
 
 func TestStreamChatTurn(t *testing.T) {
+	dir := t.TempDir()
 	newServer := func() (*fakeChatStore, *fakeChatCore, *fakeChatMemory, *Server, http.Handler) {
 		st := newFakeChatStore()
-		st.byID["s1"] = store.Session{ID: "s1"}
+		st.byID["s1"] = store.Session{ID: "s1", Path: dir}
 		st.turnsBySession["s1"] = []store.Turn{{Seq: 1, Role: "user", Content: "prev"}}
 		st.summary = store.Summary{Content: "sum"}
 		c := &fakeChatCore{events: []core.Event{
@@ -779,7 +780,7 @@ func TestStreamChatTurn(t *testing.T) {
 	if len(st.turnsBySession["s1"]) != 3 || st.turnsBySession["s1"][2].Content != "hi" {
 		t.Fatalf("assistant turn not stored: %+v", st.turnsBySession["s1"])
 	}
-	if c.input.Summary != "sum" || len(c.input.Memories) != 1 {
+	if c.input.Summary != "sum" || len(c.input.Memories) != 1 || c.input.ProjectPath != dir {
 		t.Fatalf("unexpected core input: %+v", c.input)
 	}
 

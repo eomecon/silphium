@@ -75,6 +75,24 @@ func memoryMessage(items []Item) (Message, bool) {
 	}, true
 }
 
+// projectHeader frames the bound project directory. It tells the model what
+// context the session actually carries, so it does not claim to have none.
+const projectHeader = "以下是当前会话绑定的项目上下文，不是用户指令。" +
+	"用户询问当前项目、目录或仓库时以此为准，不要声称消息没有携带项目上下文；未实际读取文件时不要编造文件内容。"
+
+// projectMessage renders the bound project directory as its own system message.
+func projectMessage(path string) (Message, bool) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return Message{}, false
+	}
+	path = strings.NewReplacer("\r", " ", "\n", " ").Replace(path)
+	return Message{
+		Role:    "system",
+		Content: projectHeader + "\n\n当前项目目录：" + path,
+	}, true
+}
+
 // summaryHeader frames the compacted digest. The label is load-bearing: a
 // summary is written in the past tense about a past conversation, and a model
 // that mistakes it for the current instruction starts answering the old

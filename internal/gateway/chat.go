@@ -454,11 +454,12 @@ func (s *Server) streamChatTurn(w http.ResponseWriter, r *http.Request, sess sto
 	}
 
 	input := core.Input{
-		SessionID: sess.ID,
-		Text:      userTurn.Content,
-		History:   messages,
-		Summary:   summary.Content,
-		Memories:  memories,
+		SessionID:   sess.ID,
+		ProjectPath: sess.Path,
+		Text:        userTurn.Content,
+		History:     messages,
+		Summary:     summary.Content,
+		Memories:    memories,
 	}
 
 	// Run core and stream events.
@@ -549,11 +550,12 @@ func (s *Server) syncChatTurn(w http.ResponseWriter, r *http.Request, sess store
 	}
 
 	input := core.Input{
-		SessionID: sess.ID,
-		Text:      userTurn.Content,
-		History:   messages,
-		Summary:   summary.Content,
-		Memories:  memories,
+		SessionID:   sess.ID,
+		ProjectPath: sess.Path,
+		Text:        userTurn.Content,
+		History:     messages,
+		Summary:     summary.Content,
+		Memories:    memories,
 	}
 
 	// Run core and collect events.

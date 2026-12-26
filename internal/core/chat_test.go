@@ -237,6 +237,41 @@ func TestChatReportsStreamStartFailure(t *testing.T) {
 	}
 }
 
+func TestChatIncludesProjectPathContext(t *testing.T) {
+	client := &fakeClient{run: func(ctx context.Context, out chan<- llm.Chunk) {
+		sendChunk(ctx, out, llm.Chunk{Text: "ok"})
+		sendChunk(ctx, out, llm.Chunk{Done: true})
+	}}
+
+	events := runChat(t, NewChat(client), Input{
+		Text:        "现在在哪个项目？",
+		ProjectPath: " /tmp/demo-project ",
+	})
+	if end := lastEvent(t, events); !end.Ended() {
+		t.Fatalf("run.end = %+v, want done", end)
+	}
+
+	if len(client.req.Messages) != 2 {
+		t.Fatalf("request messages = %+v, want project context plus user line", client.req.Messages)
+	}
+	contextMessage := client.req.Messages[0]
+	if contextMessage.Role != "system" ||
+		!strings.Contains(contextMessage.Content, projectHeader) ||
+		!strings.Contains(contextMessage.Content, "当前项目目录：/tmp/demo-project") {
+		t.Fatalf("project context message = %+v", contextMessage)
+	}
+	if user := client.req.Messages[1]; user.Role != "user" || user.Content != "现在在哪个项目？" {
+		t.Fatalf("user message = %+v", user)
+	}
+}
+
+func TestProjectMessageIgnoresBlankPath(t *testing.T) {
+	messages := wireMessages(Input{Text: "hi", ProjectPath: " \n\t "}, background{})
+	if len(messages) != 1 || messages[0].Role != "user" || messages[0].Content != "hi" {
+		t.Fatalf("messages = %+v, want only the user line", messages)
+	}
+}
+
 func TestChatRequiresClient(t *testing.T) {
 	if _, err := NewChat(nil).Run(context.Background(), Input{Text: "hi"}); err == nil {
 		t.Fatal("a core without a client should fail at Run")

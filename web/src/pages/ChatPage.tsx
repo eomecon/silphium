@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLiveStatus } from "../components/LiveStatus";
+import { Markdown } from "../components/Markdown";
 import {
   ChatTurn,
   createChatSession,
@@ -341,8 +342,10 @@ export function ChatPage() {
               ))}
               {streaming && (
                 <div className={"chat-bubble assistant" + (streaming.error ? " error" : "")}>
-                  <div className="chat-content">
-                    {streaming.content || (
+                  <div className="chat-content md-content">
+                    {streaming.content ? (
+                      <Markdown content={streaming.content} />
+                    ) : (
                       <span className="chat-cursor">思考中…</span>
                     )}
                     {!streaming.done && streaming.content && (
@@ -633,11 +636,12 @@ export function ChatPage() {
 }
 
 function TurnBubble({ turn }: { turn: ChatTurn }) {
+  const isUser = turn.role === "user";
   return (
     <div className={"chat-bubble " + turn.role}>
-      <div className="chat-role">{turn.role === "user" ? "你" : "助手"}</div>
-      <div className="chat-content">
-        {renderContent(turn.content)}
+      <div className="chat-role">{isUser ? "你" : "助手"}</div>
+      <div className={"chat-content" + (isUser ? "" : " md-content")}>
+        {isUser ? renderContent(turn.content) : <Markdown content={turn.content} />}
         {turn.interrupted && <span className="chat-interrupted">（已中断）</span>}
       </div>
     </div>

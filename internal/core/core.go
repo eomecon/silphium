@@ -54,8 +54,11 @@ type Tool struct {
 type Input struct {
 	RunID     string
 	SessionID string
-	Text      string
-	History   []Message
+	// ProjectPath is the project directory bound to the session, empty for
+	// chat-only sessions. It is environment context, not user input.
+	ProjectPath string
+	Text        string
+	History     []Message
 	// Summary is the compacted digest of the turns that are no longer sent
 	// verbatim. It travels as its own system message, labelled as background:
 	// a summary that reads like an instruction makes the model act on the past
