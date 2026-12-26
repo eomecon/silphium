@@ -9,6 +9,7 @@ const (
 	Volcengine = "volcengine"
 	MiniMax    = "minimax"
 	Moonshot   = "moonshot"
+	Gemini     = "gemini"
 	Zhipu      = "zhipu"
 	OpenAI     = "openai"
 	Anthropic  = "anthropic"
@@ -22,6 +23,7 @@ var known = map[string]struct{}{
 	Volcengine: {},
 	MiniMax:    {},
 	Moonshot:   {},
+	Gemini:     {},
 	Zhipu:      {},
 	OpenAI:     {},
 	Anthropic:  {},

@@ -13,7 +13,7 @@ import (
 // requiredTables are the tables schema/0001_init.surql must have created.
 var requiredTables = []string{
 	"session", "turn", "attach", "run_event", "memory", "doc",
-	"derived_from", "cites", "about", "task_run",
+	"derived_from", "cites", "about", "task_run", "gateway_usage",
 }
 
 // requiredAnalyzers are the analyzers fulltext indexes depend on.
@@ -30,6 +30,8 @@ var requiredIndexes = map[string][]string{
 	"task_run":  {"task_run_session", "task_run_turn"},
 	// 0012: one locked row per session is enforced by this unique index.
 	"conversation_summary": {"conversation_summary_locked_slot"},
+	// 0014: retention queries filter and prune by created_at.
+	"gateway_usage": {"gateway_usage_created_at"},
 }
 
 // requiredFields maps a table to fields doctor expects on it. Fields added by a
@@ -54,6 +56,11 @@ var requiredFields = map[string][]string{
 	// rejects every locked write and the 0012 backfill cannot mark a row.
 	"conversation_summary": {"version", "locked", "locked_slot", "kind", "stub_map",
 		"input_hash", "cache_key", "prompt_version", "watermark_pct"},
+	// 0014 gateway token/cache history: every field is written on each row, so
+	// a missing definition rejects the insert on a SCHEMAFULL table.
+	"gateway_usage": {"created_at", "endpoint", "vendor", "model",
+		"prompt_tokens", "completion_tokens", "total_tokens",
+		"cached_tokens", "cache_write_tokens"},
 }
 
 // SchemaStatus reports what the database is missing.

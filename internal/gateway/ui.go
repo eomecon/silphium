@@ -313,6 +313,10 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
       <div class="tile"><div class="label">响应字节</div><div class="value" id="t-resp">0 B</div></div>
       <div class="tile"><div class="label">错误</div><div class="value" id="t-errors">0</div></div>
       <div class="tile"><div class="label">上游错误</div><div class="value" id="t-upstream">0</div></div>
+      <div class="tile"><div class="label">输入 Token</div><div class="value" id="t-prompt">0</div></div>
+      <div class="tile"><div class="label">输出 Token</div><div class="value" id="t-completion">0</div></div>
+      <div class="tile"><div class="label">缓存命中</div><div class="value" id="t-cached">0</div></div>
+      <div class="tile"><div class="label">缓存命中率</div><div class="value" id="t-cache-rate">0.0%</div></div>
     </div>
     <div class="stack">
       <div class="panel">
@@ -322,6 +326,26 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
           <table>
             <thead><tr><th>端点</th><th>请求</th><th>压缩</th><th>输入</th><th>输出</th><th>节省率</th></tr></thead>
             <tbody id="endpoints"><tr><td colspan="6" class="muted">暂无数据</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="panel">
+        <h2>按厂商统计</h2>
+        <p>按实际路由厂商汇总的 Token 与缓存命中情况。</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>厂商</th><th>请求</th><th>输入 Token</th><th>输出 Token</th><th>缓存命中</th><th>缓存写入</th><th>命中率</th></tr></thead>
+            <tbody id="vendors"><tr><td colspan="7" class="muted">暂无数据</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="panel">
+        <h2>按模型统计</h2>
+        <p>按实际转发的模型汇总的 Token 与缓存命中情况。</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>模型</th><th>请求</th><th>输入 Token</th><th>输出 Token</th><th>缓存命中</th><th>缓存写入</th><th>命中率</th></tr></thead>
+            <tbody id="models"><tr><td colspan="7" class="muted">暂无数据</td></tr></tbody>
           </table>
         </div>
       </div>
@@ -390,6 +414,7 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
           <option value="volcengine">火山引擎</option>
           <option value="minimax">MiniMax</option>
           <option value="moonshot">Moonshot / Kimi</option>
+          <option value="gemini">Google Gemini</option>
           <option value="zhipu">智谱 GLM</option>
           <option value="openai">OpenAI</option>
           <option value="anthropic">Anthropic</option>
@@ -444,6 +469,7 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
     {value: "volcengine", label: "火山引擎"},
     {value: "minimax", label: "MiniMax"},
     {value: "moonshot", label: "Moonshot / Kimi"},
+    {value: "gemini", label: "Google Gemini"},
     {value: "zhipu", label: "智谱 GLM"},
     {value: "openai", label: "OpenAI"},
     {value: "anthropic", label: "Anthropic"},
@@ -1122,6 +1148,10 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
       $("t-errors").className = "value" + (s.errors > 0 ? " bad" : "");
       $("t-upstream").textContent = fmtInt(s.upstream_errors);
       $("t-upstream").className = "value" + (s.upstream_errors > 0 ? " bad" : "");
+      $("t-prompt").textContent = fmtInt(s.prompt_tokens);
+      $("t-completion").textContent = fmtInt(s.completion_tokens);
+      $("t-cached").textContent = fmtInt(s.cached_tokens);
+      $("t-cache-rate").textContent = ((Number(s.cache_hit_rate) || 0) * 100).toFixed(1) + "%";
 
       var eps = s.by_endpoint || {};
       var keys = Object.keys(eps).sort();
@@ -1136,6 +1166,25 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}
           '<td>' + pct(e.bytes_in, e.bytes_out) + '</td>' +
         '</tr>';
       }).join("") : '<tr><td colspan="6" class="muted">暂无数据</td></tr>';
+
+      function renderTokenStats(id, data) {
+        var stats = data || {};
+        var keys = Object.keys(stats).sort();
+        $(id).innerHTML = keys.length ? keys.map(function (key) {
+          var t = stats[key] || {};
+          return '<tr>' +
+            '<td class="mono">' + esc(key) + '</td>' +
+            '<td>' + fmtInt(t.requests) + '</td>' +
+            '<td>' + fmtInt(t.prompt_tokens) + '</td>' +
+            '<td>' + fmtInt(t.completion_tokens) + '</td>' +
+            '<td>' + fmtInt(t.cached_tokens) + '</td>' +
+            '<td>' + fmtInt(t.cache_write_tokens) + '</td>' +
+            '<td>' + ((Number(t.cache_hit_rate) || 0) * 100).toFixed(1) + '%</td>' +
+          '</tr>';
+        }).join("") : '<tr><td colspan="7" class="muted">暂无数据</td></tr>';
+      }
+      renderTokenStats("vendors", s.by_vendor);
+      renderTokenStats("models", s.by_model);
 
       var recent = Array.isArray(s.recent) ? s.recent.slice().reverse() : [];
       $("recent").innerHTML = recent.length ? recent.map(function (r) {

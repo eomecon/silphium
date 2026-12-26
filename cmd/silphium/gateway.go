@@ -8,9 +8,11 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/eomecon/silphium/internal/gateway"
 	"github.com/eomecon/silphium/internal/service"
+	"github.com/eomecon/silphium/internal/store"
 )
 
 func runGateway(args []string) error {
@@ -135,6 +137,14 @@ func runGatewayServer(args []string) error {
 
 	srv := gateway.NewServer(gwCfg)
 
+	if db := attachUsageStore(ctx, srv, cfg); db != nil {
+		defer func() {
+			cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = db.Close(cctx)
+		}()
+	}
+
 	// `silphium gateway reload` sends SIGHUP. Without a handler the default
 	// action terminates the process, so trap it and hot-reload the config.
 	sighup := make(chan os.Signal, 1)
@@ -147,6 +157,35 @@ func runGatewayServer(args []string) error {
 	}()
 
 	return srv.Start(ctx)
+}
+
+// attachUsageStore connects the gateway to SurrealDB for 30-day usage history.
+// Persistence is best-effort: if the database or schema is unavailable, the
+// gateway keeps serving with in-memory stats only.
+func attachUsageStore(ctx context.Context, srv *gateway.Server, cfg *service.Config) *store.Store {
+	storeCfg := store.Config{
+		Endpoint:  "ws://" + cfg.DB.Bind,
+		Username:  cfg.DB.User,
+		Password:  cfg.DB.Pass,
+		Namespace: cfg.DB.NS,
+		Database:  cfg.DB.DB,
+	}
+	db, err := store.Open(ctx, storeCfg)
+	if err != nil {
+		fmt.Printf("gateway: usage history disabled (open db: %v); run `silphium db schema` after starting the database\n", err)
+		return nil
+	}
+	if _, err := db.ApplySchema(ctx); err != nil {
+		fmt.Printf("gateway: usage history disabled (apply schema: %v); run `silphium db schema`\n", err)
+		_ = db.Close(ctx)
+		return nil
+	}
+	if err := srv.SetUsageStore(ctx, db); err != nil {
+		fmt.Printf("gateway: usage history disabled (load history: %v)\n", err)
+		_ = db.Close(ctx)
+		return nil
+	}
+	return db
 }
 
 // applyGatewayStartFlags parses the start/restart overrides. Flags apply to this

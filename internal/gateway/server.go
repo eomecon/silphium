@@ -18,6 +18,7 @@ import (
 	"github.com/eomecon/silphium/internal/bailian"
 	"github.com/eomecon/silphium/internal/compress"
 	"github.com/eomecon/silphium/internal/deepseek"
+	"github.com/eomecon/silphium/internal/gemini"
 	"github.com/eomecon/silphium/internal/minimax"
 	"github.com/eomecon/silphium/internal/moonshot"
 	"github.com/eomecon/silphium/internal/protocol"
@@ -55,6 +56,9 @@ type Server struct {
 	configPath    string
 	configMu      sync.Mutex
 	bailianUsage  *bailianUsageFetcher
+
+	usageMu    sync.RWMutex
+	usageStore UsageStore
 }
 
 // runtimeConfig holds the settings that can change while the gateway runs.
@@ -179,6 +183,9 @@ func (t proxyTarget) effectiveVendor() string {
 	}
 	if moonshot.IsEndpoint(t.upstream) {
 		return vendor.Moonshot
+	}
+	if gemini.IsEndpoint(t.upstream) {
+		return vendor.Gemini
 	}
 	return vendor.Generic
 }
@@ -460,6 +467,10 @@ func (s *Server) Start(ctx context.Context) error {
 			"or --gateway-auth device for device_code login)\n")
 	}
 
+	if s.currentUsageStore() != nil {
+		go s.usageRetentionLoop(ctx)
+	}
+
 	// Serve in the background so both a listen failure and a shutdown request
 	// can finish Start. Shutdown waits up to 5s for in-flight requests; any
 	// connection still streaming after that is closed forcibly.
@@ -580,9 +591,12 @@ func (s *Server) proxy(
 		status      = http.StatusOK
 		errMsg      string
 		upstreamErr bool
+		vendorName  string
+		modelName   string
+		usage       protocol.Usage
 	)
 	defer func() {
-		s.metrics.RecordRequest(RequestRecord{
+		rec := RequestRecord{
 			Endpoint:    path,
 			Status:      status,
 			InBytes:     inBytes,
@@ -592,7 +606,12 @@ func (s *Server) proxy(
 			Latency:     time.Since(start),
 			ErrMsg:      errMsg,
 			UpstreamErr: upstreamErr,
-		})
+			Vendor:      vendorName,
+			Model:       modelName,
+			Usage:       usage,
+		}
+		s.metrics.RecordRequest(rec)
+		s.persistUsage(rec)
 	}()
 
 	// Read request body with a cap so a runaway client cannot exhaust memory.
@@ -637,6 +656,11 @@ func (s *Server) proxy(
 		req["model"] = forwardedModel
 	}
 	effectiveVendor := target.effectiveVendor()
+	vendorName = string(effectiveVendor)
+	modelName = forwardedModel
+	if modelName == "" {
+		modelName = model
+	}
 
 	// Compress if enabled. Bailian, DeepSeek, Volcengine, MiniMax, and Moonshot
 	// rely on prefix caching, so use a quantized boundary that keeps cached
@@ -644,7 +668,7 @@ func (s *Server) proxy(
 	// each turn.
 	if rt.compress {
 		compressor := rt.compressor
-		if effectiveVendor == vendor.Bailian || effectiveVendor == vendor.DeepSeek || effectiveVendor == vendor.Volcengine || effectiveVendor == vendor.MiniMax || effectiveVendor == vendor.Moonshot {
+		if effectiveVendor == vendor.Bailian || effectiveVendor == vendor.DeepSeek || effectiveVendor == vendor.Volcengine || effectiveVendor == vendor.MiniMax || effectiveVendor == vendor.Moonshot || effectiveVendor == vendor.Gemini {
 			compressor = compressor.Stable()
 		}
 		if compressedReq, ok := compressFn(compressor, req); ok {
@@ -683,6 +707,8 @@ func (s *Server) proxy(
 		minimax.AdaptRequest(upstreamProto, forwardedModel, req)
 	case vendor.Moonshot:
 		moonshot.AdaptRequest(upstreamProto, forwardedModel, req)
+	case vendor.Gemini:
+		gemini.AdaptRequest(upstreamProto, forwardedModel, req)
 	}
 
 	// Forward to the selected provider; strip trailing /v1 to avoid double /v1/v1 path.
@@ -742,6 +768,7 @@ func (s *Server) proxy(
 		respBytes = outcome.respBytes
 		errMsg = outcome.errMsg
 		upstreamErr = outcome.upstreamErr
+		usage = outcome.usage
 		return
 	}
 
@@ -763,10 +790,15 @@ func (s *Server) proxy(
 	w.WriteHeader(resp.StatusCode)
 
 	if isSSE {
+		sniffer := newSSEUsageSniffer(upstreamProto)
+		defer func() {
+			usage = sniffer.Usage()
+		}()
 		buf := make([]byte, 32*1024)
 		for {
 			n, readErr := resp.Body.Read(buf)
 			if n > 0 {
+				_, _ = sniffer.Write(buf[:n])
 				written, writeErr := w.Write(buf[:n])
 				respBytes += int64(written)
 				if writeErr != nil {
@@ -790,9 +822,11 @@ func (s *Server) proxy(
 		}
 	}
 
-	// Stream non-SSE response
-	n, err := io.Copy(w, resp.Body)
+	// Stream non-SSE response while retaining a bounded copy for usage parsing.
+	capture := &usageBuffer{}
+	n, err := io.Copy(w, io.TeeReader(resp.Body, capture))
 	respBytes = n
+	usage = extractResponseUsage(upstreamProto, capture.Bytes())
 	if err != nil {
 		if r.Context().Err() == nil {
 			fmt.Printf("copy response body: %v\n", err)
@@ -807,6 +841,7 @@ type bridgedOutcome struct {
 	respBytes   int64
 	errMsg      string
 	upstreamErr bool
+	usage       protocol.Usage
 }
 
 type countingResponseWriter struct {
@@ -908,6 +943,9 @@ func (s *Server) writeBridgedResponse(
 				outcome.respBytes = cw.written
 				return outcome
 			}
+			if result.Usage != nil {
+				outcome.usage = *result.Usage
+			}
 			writer.SetMeta(result.ID, result.Model)
 			if err := writer.Finish(result.FinishReason, result.Usage); err != nil {
 				if r.Context().Err() == nil {
@@ -946,6 +984,7 @@ func (s *Server) writeBridgedResponse(
 			outcome.respBytes = cw.written
 			return outcome
 		}
+		outcome.usage = decoded.Usage
 		writer.SetMeta(decoded.ID, decoded.Model)
 		chunk := protocol.Chunk{ID: decoded.ID, Model: decoded.Model, Content: decoded.Content, Reasoning: decoded.Reasoning}
 		for i, tc := range decoded.ToolCalls {
@@ -988,6 +1027,7 @@ func (s *Server) writeBridgedResponse(
 		}
 		return outcome
 	}
+	outcome.usage = extractResponseUsage(upstreamProto, upstreamBody)
 	converted, convErr := protocol.ConvertResponse(clientProto, upstreamProto, upstreamBody)
 	if convErr != nil {
 		if r.Context().Err() == nil {
@@ -1020,6 +1060,7 @@ func upstreamTarget(upstream, path string) string {
 	base := strings.TrimRight(upstream, "/")
 	base = strings.TrimSuffix(base, "/v1")
 	path = volcengine.NormalizePath(base, path)
+	path = gemini.NormalizePath(base, path)
 	return base + path
 }
 

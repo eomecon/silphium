@@ -3,6 +3,8 @@ package gateway
 import (
 	"sync"
 	"time"
+
+	"github.com/eomecon/silphium/internal/protocol"
 )
 
 // Metrics collects gateway observability data: request counts, byte savings,
@@ -27,8 +29,18 @@ type Metrics struct {
 	LatencySumMs int64
 	LatencyN     int64
 
+	// Token usage and cache hit totals
+	PromptTokens     int64
+	CompletionTokens int64
+	CachedTokens     int64
+	CacheWriteTokens int64
+
 	// Per-endpoint breakdown
 	ByEndpoint map[string]*EndpointStats
+
+	// Per-vendor and per-model token/cache breakdowns
+	ByVendor map[string]*TokenStats
+	ByModel  map[string]*TokenStats
 
 	// Ring buffer of recent requests (newest last)
 	Recent    []RecentRequest
@@ -44,6 +56,16 @@ type EndpointStats struct {
 	BytesOut   int64 `json:"bytes_out"`
 }
 
+// TokenStats is the per-vendor or per-model token usage breakdown.
+type TokenStats struct {
+	Requests         int64   `json:"requests"`
+	PromptTokens     int64   `json:"prompt_tokens"`
+	CompletionTokens int64   `json:"completion_tokens"`
+	CachedTokens     int64   `json:"cached_tokens"`
+	CacheWriteTokens int64   `json:"cache_write_tokens"`
+	CacheHitRate     float64 `json:"cache_hit_rate"`
+}
+
 // RequestRecord is the outcome of one proxied request. It is a struct rather
 // than positional arguments so new counters cannot be silently misordered.
 type RequestRecord struct {
@@ -56,6 +78,9 @@ type RequestRecord struct {
 	Latency     time.Duration
 	ErrMsg      string
 	UpstreamErr bool
+	Vendor      string
+	Model       string
+	Usage       protocol.Usage
 }
 
 // RecentRequest is one entry in the recent-requests ring shown in the UI.
@@ -80,6 +105,8 @@ func NewMetrics(maxRecent int) *Metrics {
 	return &Metrics{
 		startTime:  time.Now(),
 		ByEndpoint: make(map[string]*EndpointStats),
+		ByVendor:   make(map[string]*TokenStats),
+		ByModel:    make(map[string]*TokenStats),
 		Recent:     make([]RecentRequest, 0, maxRecent),
 		maxRecent:  maxRecent,
 	}
@@ -118,6 +145,8 @@ func (m *Metrics) RecordRequest(rec RequestRecord) {
 		es.Compressed++
 	}
 
+	m.recordUsageLocked(rec.Vendor, rec.Model, rec.Usage)
+
 	m.RecentSeq++
 	entry := RecentRequest{
 		Seq:        m.RecentSeq,
@@ -139,21 +168,55 @@ func (m *Metrics) RecordRequest(rec RequestRecord) {
 	}
 }
 
+// AddUsage seeds token/cache totals from persisted history, without touching
+// process-level request, byte, or latency counters.
+func (m *Metrics) AddUsage(vendor, model string, u protocol.Usage) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.recordUsageLocked(vendor, model, u)
+}
+
+func (m *Metrics) recordUsageLocked(vendor, model string, u protocol.Usage) {
+	m.PromptTokens += int64(nonNegative(u.PromptTokens))
+	m.CompletionTokens += int64(nonNegative(u.CompletionTokens))
+	m.CachedTokens += int64(nonNegative(u.CachedTokens))
+	m.CacheWriteTokens += int64(nonNegative(u.CacheWriteTokens))
+
+	if vendor == "" && model == "" {
+		return
+	}
+	if vendor == "" {
+		vendor = "unknown"
+	}
+	if model == "" {
+		model = "unknown"
+	}
+	addTokenStats(m.ByVendor, vendor, u)
+	addTokenStats(m.ByModel, model, u)
+}
+
 // Snapshot is a point-in-time view for the /stats JSON and the UI.
 type Snapshot struct {
-	Uptime         string                    `json:"uptime"`
-	Requests       int64                     `json:"requests"`
-	Compressed     int64                     `json:"compressed"`
-	Errors         int64                     `json:"errors"`
-	UpstreamErrors int64                     `json:"upstream_errors"`
-	BytesIn        int64                     `json:"bytes_in"`
-	BytesOut       int64                     `json:"bytes_out"`
-	RespBytes      int64                     `json:"resp_bytes"`
-	BytesSaved     int64                     `json:"bytes_saved"`
-	SaveRate       float64                   `json:"save_rate"`
-	AvgLatMs       int64                     `json:"avg_latency_ms"`
-	ByEndpoint     map[string]*EndpointStats `json:"by_endpoint"`
-	Recent         []RecentRequest           `json:"recent"`
+	Uptime           string                    `json:"uptime"`
+	Requests         int64                     `json:"requests"`
+	Compressed       int64                     `json:"compressed"`
+	Errors           int64                     `json:"errors"`
+	UpstreamErrors   int64                     `json:"upstream_errors"`
+	BytesIn          int64                     `json:"bytes_in"`
+	BytesOut         int64                     `json:"bytes_out"`
+	RespBytes        int64                     `json:"resp_bytes"`
+	BytesSaved       int64                     `json:"bytes_saved"`
+	SaveRate         float64                   `json:"save_rate"`
+	AvgLatMs         int64                     `json:"avg_latency_ms"`
+	PromptTokens     int64                     `json:"prompt_tokens"`
+	CompletionTokens int64                     `json:"completion_tokens"`
+	CachedTokens     int64                     `json:"cached_tokens"`
+	CacheWriteTokens int64                     `json:"cache_write_tokens"`
+	CacheHitRate     float64                   `json:"cache_hit_rate"`
+	ByEndpoint       map[string]*EndpointStats `json:"by_endpoint"`
+	ByVendor         map[string]*TokenStats    `json:"by_vendor"`
+	ByModel          map[string]*TokenStats    `json:"by_model"`
+	Recent           []RecentRequest           `json:"recent"`
 }
 
 // Snapshot returns a copy of the current metrics.
@@ -175,22 +238,68 @@ func (m *Metrics) Snapshot() Snapshot {
 		cp := *v
 		byEp[k] = &cp
 	}
+	byVendor := copyTokenStats(m.ByVendor)
+	byModel := copyTokenStats(m.ByModel)
 	recent := make([]RecentRequest, len(m.Recent))
 	copy(recent, m.Recent)
 
 	return Snapshot{
-		Uptime:         time.Since(m.startTime).Truncate(time.Second).String(),
-		Requests:       m.Requests,
-		Compressed:     m.Compressed,
-		Errors:         m.Errors,
-		UpstreamErrors: m.UpstreamErrors,
-		BytesIn:        m.BytesIn,
-		BytesOut:       m.BytesOut,
-		RespBytes:      m.RespBytes,
-		BytesSaved:     saved,
-		SaveRate:       rate,
-		AvgLatMs:       avgLat,
-		ByEndpoint:     byEp,
-		Recent:         recent,
+		Uptime:           time.Since(m.startTime).Truncate(time.Second).String(),
+		Requests:         m.Requests,
+		Compressed:       m.Compressed,
+		Errors:           m.Errors,
+		UpstreamErrors:   m.UpstreamErrors,
+		BytesIn:          m.BytesIn,
+		BytesOut:         m.BytesOut,
+		RespBytes:        m.RespBytes,
+		BytesSaved:       saved,
+		SaveRate:         rate,
+		AvgLatMs:         avgLat,
+		PromptTokens:     m.PromptTokens,
+		CompletionTokens: m.CompletionTokens,
+		CachedTokens:     m.CachedTokens,
+		CacheWriteTokens: m.CacheWriteTokens,
+		CacheHitRate:     cacheHitRate(m.CachedTokens, m.PromptTokens),
+		ByEndpoint:       byEp,
+		ByVendor:         byVendor,
+		ByModel:          byModel,
+		Recent:           recent,
 	}
+}
+
+func nonNegative(v int) int {
+	if v < 0 {
+		return 0
+	}
+	return v
+}
+
+func cacheHitRate(cached, prompt int64) float64 {
+	if prompt <= 0 || cached <= 0 {
+		return 0
+	}
+	return float64(cached) / float64(prompt)
+}
+
+func addTokenStats(dst map[string]*TokenStats, key string, u protocol.Usage) {
+	stats := dst[key]
+	if stats == nil {
+		stats = &TokenStats{}
+		dst[key] = stats
+	}
+	stats.Requests++
+	stats.PromptTokens += int64(nonNegative(u.PromptTokens))
+	stats.CompletionTokens += int64(nonNegative(u.CompletionTokens))
+	stats.CachedTokens += int64(nonNegative(u.CachedTokens))
+	stats.CacheWriteTokens += int64(nonNegative(u.CacheWriteTokens))
+}
+
+func copyTokenStats(src map[string]*TokenStats) map[string]*TokenStats {
+	dst := make(map[string]*TokenStats, len(src))
+	for k, v := range src {
+		cp := *v
+		cp.CacheHitRate = cacheHitRate(cp.CachedTokens, cp.PromptTokens)
+		dst[k] = &cp
+	}
+	return dst
 }
