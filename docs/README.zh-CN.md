@@ -154,7 +154,7 @@ SILPHIUM_PRUNE_AFTER=168h                     # 多久没动过的会话在启�
 
 请求必须显式选厂商：`models` 精确匹配，或 `<provider>/<model>`（转发前会去掉厂商前缀）；只有一个厂商且未配置 `models` 时接受任意模型。未知模型直接报错，不做自动路由或兜底。
 
-`vendor` 可选 `auto`（默认按 Base URL 识别）、`bailian`、`deepseek`、`volcengine`、`minimax`、`moonshot`、`zhipu`、`openai`、`anthropic`、`generic`，也可用 `model_vendors` 按模型覆盖；显式 `generic` 关闭厂商适配。火山引擎方舟 OpenAI 兼容地址为 `https://ark.cn-beijing.volces.com/api/v3`，Anthropic Messages 兼容地址为 `https://ark.cn-beijing.volces.com/api/compatible`；MiniMax OpenAI 兼容地址为 `https://api.minimax.cn/v1`，Anthropic Messages 兼容地址为 `https://api.minimax.cn/anthropic`。
+`vendor` 可选 `auto`（默认按 Base URL 识别）、`bailian`、`deepseek`、`volcengine`、`minimax`、`moonshot`、`zhipu`、`openai`、`anthropic`、`generic`，也可用 `model_vendors` 按模型覆盖；显式 `generic` 关闭厂商适配。火山引擎方舟 OpenAI 兼容地址为 `https://ark.cn-beijing.volces.com/api/v3`，Anthropic Messages 兼容地址为 `https://ark.cn-beijing.volces.com/api/compatible`；MiniMax OpenAI 兼容地址为 `https://api.minimax.cn/v1`，Anthropic Messages 兼容地址为 `https://api.minimax.cn/anthropic`；Kimi / Moonshot OpenAI 兼容地址为 `https://api.moonshot.cn/v1`（国际 `https://api.moonshot.ai/v1`），Kimi Code 为 `https://api.kimi.ai/coding/`，Anthropic Messages 兼容地址为 `https://api.moonshot.cn/anthropic`。Kimi K3 始终开启推理（`low|high|max`，默认 `max`），K2 使用 `thinking` 参数，缓存与思考内容按官方规则保留。
 
 也可以在浏览器打开 Gateway 仪表盘 `http://127.0.0.1:20188/ui`（远程 Gateway 用对应地址）添加、编辑、删除厂商并设置默认模型。API Key 只写不读，页面仅显示是否已设置；保存后立即热生效，无需 `gateway reload`。
 

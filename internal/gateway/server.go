@@ -19,6 +19,7 @@ import (
 	"github.com/eomecon/silphium/internal/compress"
 	"github.com/eomecon/silphium/internal/deepseek"
 	"github.com/eomecon/silphium/internal/minimax"
+	"github.com/eomecon/silphium/internal/moonshot"
 	"github.com/eomecon/silphium/internal/protocol"
 	"github.com/eomecon/silphium/internal/service"
 	"github.com/eomecon/silphium/internal/vendor"
@@ -176,6 +177,9 @@ func (t proxyTarget) effectiveVendor() string {
 	if minimax.IsEndpoint(t.upstream) {
 		return vendor.MiniMax
 	}
+	if moonshot.IsEndpoint(t.upstream) {
+		return vendor.Moonshot
+	}
 	return vendor.Generic
 }
 
@@ -189,7 +193,11 @@ func applyProviderAuth(h http.Header, target proxyTarget) {
 	if protocol.UpstreamProtocol(target.apiType) == protocol.Anthropic {
 		h.Del("Authorization")
 		h.Del("x-api-key")
-		h.Set("x-api-key", target.apiKey)
+		if target.effectiveVendor() == vendor.Moonshot {
+			h.Set("Authorization", "Bearer "+target.apiKey)
+		} else {
+			h.Set("x-api-key", target.apiKey)
+		}
 		h.Set("Anthropic-Version", "2023-06-01")
 		return
 	}
@@ -630,12 +638,13 @@ func (s *Server) proxy(
 	}
 	effectiveVendor := target.effectiveVendor()
 
-	// Compress if enabled. Bailian, DeepSeek, Volcengine, and MiniMax rely on
-	// prefix caching, so use a quantized boundary that keeps cached history
-	// byte-identical across turns instead of rewriting one old result each turn.
+	// Compress if enabled. Bailian, DeepSeek, Volcengine, MiniMax, and Moonshot
+	// rely on prefix caching, so use a quantized boundary that keeps cached
+	// history byte-identical across turns instead of rewriting one old result
+	// each turn.
 	if rt.compress {
 		compressor := rt.compressor
-		if effectiveVendor == vendor.Bailian || effectiveVendor == vendor.DeepSeek || effectiveVendor == vendor.Volcengine || effectiveVendor == vendor.MiniMax {
+		if effectiveVendor == vendor.Bailian || effectiveVendor == vendor.DeepSeek || effectiveVendor == vendor.Volcengine || effectiveVendor == vendor.MiniMax || effectiveVendor == vendor.Moonshot {
 			compressor = compressor.Stable()
 		}
 		if compressedReq, ok := compressFn(compressor, req); ok {
@@ -672,6 +681,8 @@ func (s *Server) proxy(
 		volcengine.AdaptRequest(upstreamProto, forwardedModel, req)
 	case vendor.MiniMax:
 		minimax.AdaptRequest(upstreamProto, forwardedModel, req)
+	case vendor.Moonshot:
+		moonshot.AdaptRequest(upstreamProto, forwardedModel, req)
 	}
 
 	// Forward to the selected provider; strip trailing /v1 to avoid double /v1/v1 path.

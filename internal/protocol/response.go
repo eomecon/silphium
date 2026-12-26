@@ -15,7 +15,8 @@ type openAIUsageJSON struct {
 	PromptCacheHitTokens  int `json:"prompt_cache_hit_tokens"`
 	PromptCacheMissTokens int `json:"prompt_cache_miss_tokens"`
 	PromptTokensDetails   *struct {
-		CachedTokens int `json:"cached_tokens"`
+		CachedTokens     int `json:"cached_tokens"`
+		CacheWriteTokens int `json:"cache_write_tokens"`
 	} `json:"prompt_tokens_details"`
 	CompletionTokensDetails *struct {
 		ReasoningTokens int `json:"reasoning_tokens"`
@@ -27,13 +28,16 @@ func (u *openAIUsageJSON) canonical() Usage {
 		return Usage{}
 	}
 	cached := 0
+	cacheWrite := 0
 	if u.PromptTokensDetails != nil {
 		cached = u.PromptTokensDetails.CachedTokens
+		cacheWrite = u.PromptTokensDetails.CacheWriteTokens
 	}
 	if cached == 0 {
 		cached = u.PromptCacheHitTokens
 	}
 	usage := usageFromOpenAI(u.PromptTokens, u.CompletionTokens, u.TotalTokens, cached)
+	usage.CacheWriteTokens = cacheWrite
 	if u.CompletionTokensDetails != nil {
 		usage.ReasoningTokens = u.CompletionTokensDetails.ReasoningTokens
 	}

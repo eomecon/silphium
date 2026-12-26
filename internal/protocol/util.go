@@ -192,8 +192,12 @@ func usageToOpenAI(u Usage) map[string]any {
 		"completion_tokens": u.CompletionTokens,
 		"total_tokens":      total,
 	}
-	if u.CachedTokens > 0 {
-		out["prompt_tokens_details"] = map[string]any{"cached_tokens": u.CachedTokens}
+	if u.CachedTokens > 0 || u.CacheWriteTokens > 0 {
+		details := map[string]any{"cached_tokens": u.CachedTokens}
+		if u.CacheWriteTokens > 0 {
+			details["cache_write_tokens"] = u.CacheWriteTokens
+		}
+		out["prompt_tokens_details"] = details
 	}
 	if u.ReasoningTokens > 0 {
 		out["completion_tokens_details"] = map[string]any{"reasoning_tokens": u.ReasoningTokens}

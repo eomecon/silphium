@@ -130,7 +130,7 @@ api_type = "openai"        # openai（默认）或 anthropic
 models = ["deepseek-chat"]
 ```
 
-`vendor` 可选 `auto`（默认，按 Base URL 识别）、`bailian`、`deepseek`、`volcengine`、`minimax`、`moonshot`、`zhipu`、`openai`、`anthropic`、`generic`；也可用 `model_vendors` 为单个模型覆盖厂商，适合统一透明代理网关。显式 `generic` 会关闭厂商适配。火山引擎方舟的 OpenAI 兼容地址为 `https://ark.cn-beijing.volces.com/api/v3`，Anthropic Messages 兼容地址为 `https://ark.cn-beijing.volces.com/api/compatible`；MiniMax 的 OpenAI 兼容地址为 `https://api.minimax.cn/v1`，Anthropic Messages 兼容地址为 `https://api.minimax.cn/anthropic`。适配层会规范路径、深度思考与 effort、工具选择、developer 角色及上下文缓存标记。
+`vendor` 可选 `auto`（默认，按 Base URL 识别）、`bailian`、`deepseek`、`volcengine`、`minimax`、`moonshot`、`zhipu`、`openai`、`anthropic`、`generic`；也可用 `model_vendors` 为单个模型覆盖厂商，适合统一透明代理网关。显式 `generic` 会关闭厂商适配。火山引擎方舟的 OpenAI 兼容地址为 `https://ark.cn-beijing.volces.com/api/v3`，Anthropic Messages 兼容地址为 `https://ark.cn-beijing.volces.com/api/compatible`；MiniMax 的 OpenAI 兼容地址为 `https://api.minimax.cn/v1`，Anthropic Messages 兼容地址为 `https://api.minimax.cn/anthropic`。Kimi / Moonshot 的 OpenAI 兼容地址为 `https://api.moonshot.cn/v1`（国际 `https://api.moonshot.ai/v1`），Kimi Code 为 `https://api.kimi.ai/coding/`，Anthropic Messages 兼容地址为 `https://api.moonshot.cn/anthropic`；Anthropic 协议使用 Bearer 鉴权。Kimi K3 始终开启推理，按协议使用 `reasoning_effort`、`reasoning.effort` 或 `output_config.effort`（`low|high|max`，默认 `max`），K2.6 支持 `thinking.type` 与 `thinking.keep`，K2.7 code 仅支持开启；隐式缓存通过 `prompt_cache_options` 或顶层 `cache_control` 表达。适配层会规范路径、深度思考与 effort、工具选择、developer 角色及上下文缓存标记。
 
 ### 命令行参数（覆盖配置文件）
 
