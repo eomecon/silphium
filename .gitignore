@@ -1,6 +1,7 @@
 # local runtime data: database files, downloaded binaries
 /var/
 /bin/
+/silphium
 
 # the surreal sql CLI writes this into its working directory
 history.txt
