@@ -221,6 +221,9 @@ func (m *Metrics) Snapshot() Snapshot {
 	defer m.mu.RUnlock()
 
 	saved := m.BytesIn - m.BytesOut
+	if saved < 0 {
+		saved = 0
+	}
 	var rate float64
 	if m.BytesIn > 0 {
 		rate = float64(saved) / float64(m.BytesIn)

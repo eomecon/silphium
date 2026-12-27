@@ -419,7 +419,7 @@ export function ObservabilityPage() {
                         <td className="col-optional">{fmtBytes(request.resp_bytes)}</td>
                         <td>{fmtInt(request.latency_ms)} ms</td>
                         <td className="col-optional muted">
-                          {request.error || (request.compressed ? "已压缩" : "")}
+                          {request.error || (request.compressed ? "已压缩" : "未压缩")}
                         </td>
                       </tr>
                     );

@@ -58,6 +58,21 @@ func TestMetricsRecordAndSnapshot(t *testing.T) {
 	}
 }
 
+func TestMetricsSnapshotClampsNegativeSavings(t *testing.T) {
+	m := NewMetrics(5)
+	m.RecordRequest(RequestRecord{Endpoint: "/v1/chat/completions", Status: 200, InBytes: 1000, OutBytes: 1200, Latency: time.Millisecond})
+	s := m.Snapshot()
+	if s.BytesSaved != 0 {
+		t.Errorf("BytesSaved = %d, want 0", s.BytesSaved)
+	}
+	if s.SaveRate != 0 {
+		t.Errorf("SaveRate = %v, want 0", s.SaveRate)
+	}
+	if s.BytesIn != 1000 || s.BytesOut != 1200 {
+		t.Errorf("raw bytes changed: in=%d out=%d", s.BytesIn, s.BytesOut)
+	}
+}
+
 func TestMetricsRingBufferBounded(t *testing.T) {
 	m := NewMetrics(3)
 	for i := 0; i < 5; i++ {
