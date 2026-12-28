@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -632,6 +634,54 @@ func TestSetupFlagValidationFailsBeforeSideEffects(t *testing.T) {
 	}
 	if err := runSetup([]string{"--gateway-auth", "bogus"}); err == nil {
 		t.Error("unknown --gateway-auth value should be rejected")
+	}
+}
+
+func TestSetupRemoteGatewaySkipsLocalDatabase(t *testing.T) {
+	// A client pointed at a shared gateway must never install SurrealDB or
+	// start a local DB/gateway: the remote host owns those. SILPHIUM_NO_INSTALL
+	// turns any accidental EnsureSurrealBin call into a loud error.
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/auth/status" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"auth_required":false,"device_login":true}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer ts.Close()
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SILPHIUM_NO_INSTALL", "1")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("QODER_CONFIG_DIR", "")
+	t.Setenv("HERMES_HOME", "")
+	t.Setenv("DSH_HOME", "")
+
+	if err := runSetup([]string{"--gateway", ts.URL, "--no-agents"}); err != nil {
+		t.Fatalf("runSetup remote gateway: %v", err)
+	}
+	// Re-running setup with a stored gateway.url stays in remote mode and is
+	// just as free of local DB side effects.
+	if err := runSetup([]string{"--no-agents"}); err != nil {
+		t.Fatalf("second runSetup remote gateway: %v", err)
+	}
+
+	cfg, err := service.LoadConfig(service.ConfigPath())
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	if cfg.Gateway.URL != ts.URL {
+		t.Errorf("gateway.url = %q, want %q", cfg.Gateway.URL, ts.URL)
+	}
+	for _, path := range []string{
+		filepath.Join(home, ".silphium", "db"),
+		filepath.Join(home, ".silphium", "gateway"),
+	} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("%s should not be created in remote gateway mode (stat err = %v)", path, err)
+		}
 	}
 }
 

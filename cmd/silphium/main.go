@@ -131,7 +131,8 @@ setup 参数:
   --no-agents   跳过修改 agent 配置
   --gateway-host  Gateway 监听地址写入配置；远程访问用 0.0.0.0（本机 agent 仍连 127.0.0.1）
   --gateway      Gateway 地址；多台电脑共享远程 Gateway 时指定（如 http://192.168.1.10:20188），
-                 本机地址则清空远程配置、恢复本地 Gateway
+                 本机地址则清空远程配置、恢复本地 Gateway；使用远程 Gateway 时不下载
+                 SurrealDB、不启动本地 DB 与 Gateway
   --gateway-token  Gateway 共享访问 token（服务端与客户端填同一个值，至少 8 个字符；
                  显式传空字符串可清除）
   --gateway-auth   Gateway 认证模式：device 启用 device_code 登录并要求远程请求带 token；

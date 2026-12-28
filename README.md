@@ -90,7 +90,7 @@ silphium setup --gateway http://192.168.1.10:20188 --gateway-token <token>
 silphium setup --gateway http://127.0.0.1:20188
 ```
 
-`--gateway` persists `gateway.url` in `~/.silphium/config.toml`; `silphium chat` probes that address when `SILPHIUM_BASE_URL` is unset.
+`--gateway` persists `gateway.url` in `~/.silphium/config.toml`; `silphium chat` probes that address when `SILPHIUM_BASE_URL` is unset. A machine using a remote Gateway is a client only: `silphium setup` skips the local SurrealDB download, local DB startup and schema migration, and does not start a local Gateway.
 
 `--gateway-auth device` persists `gateway.auth`: remote requests must carry a valid token, and clients log in through the RFC 8628 Device Authorization Grant (`POST /auth/device/code`, `POST /auth/device/token`, and the `/auth/device` browser verification page). The user code expires after 5 minutes, is single-use, and approval attempts are rate-limited. On approval the Gateway issues an `sph_...` token, storing only its SHA-256 hash in `~/.silphium/gateway/tokens.json` (`0600`); the client saves the plaintext token as `gateway.token` and writes it into the agent configs. Use `silphium gateway tokens list` to inspect issued tokens and `silphium gateway tokens revoke <id>` to revoke one (effective immediately in a running Gateway). `silphium setup --gateway <remote-url>` probes the remote `/auth/status`: when auth is required and no valid token is saved it runs device_code login automatically, and skips it when the saved token is still valid. `silphium login --gateway <remote-url>` re-runs the login at any time.
 
@@ -233,7 +233,7 @@ Configuration file: `~/.silphium/config.toml` (created with defaults on first ru
   models = ["deepseek-chat"]
 ```
 
-With `gateway.host = "0.0.0.0"` the Gateway accepts connections from other machines; local health checks, `silphium chat`, and the agent URLs written by `silphium setup` automatically use `127.0.0.1`. When `gateway.url` is set, `silphium setup` and `silphium chat` prefer that shared address.
+With `gateway.host = "0.0.0.0"` the Gateway accepts connections from other machines; local health checks, `silphium chat`, and the agent URLs written by `silphium setup` automatically use `127.0.0.1`. When `gateway.url` is set, `silphium setup` and `silphium chat` prefer that shared address; the machine does not install SurrealDB or start a local DB or Gateway.
 
 ## Sessions
 

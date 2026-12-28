@@ -91,7 +91,7 @@ silphium setup --gateway http://192.168.1.10:20188 --gateway-token <token>
 silphium setup --gateway http://127.0.0.1:20188
 ```
 
-`--gateway` 指定的地址会写入 `~/.silphium/config.toml` 的 `gateway.url`；`silphium chat` 未设置 `SILPHIUM_BASE_URL` 时会自动探测该地址。
+`--gateway` 指定的地址会写入 `~/.silphium/config.toml` 的 `gateway.url`；`silphium chat` 未设置 `SILPHIUM_BASE_URL` 时会自动探测该地址。使用远程 Gateway 的机器只做客户端：`silphium setup` 会跳过本地 SurrealDB 下载、DB 启动与 schema 迁移，也不会启动本地 Gateway。
 
 `--gateway-auth device` 会写入 `gateway.auth`：远程请求必须携带有效 token，客户端通过 RFC 8628 设备授权流程（`POST /auth/device/code`、`POST /auth/device/token` 与浏览器验证页 `/auth/device`）登录。验证码 5 分钟有效、一次性使用，验证页对错误尝试有限流；批准后网关签发 `sph_...` 形式的 token，服务端只把 SHA-256 哈希保存在 `~/.silphium/gateway/tokens.json`（`0600`），客户端把明文 token 写入本机 `gateway.token` 并同步到各 agent 配置。`silphium gateway tokens list` 查看已签发 token，`silphium gateway tokens revoke <id>` 吊销（运行中的 Gateway 会立即生效）。`silphium setup --gateway <远程地址>` 会自动探测远程 `/auth/status`：需要鉴权且本地没有有效 token 时自动走 device_code 登录，已有有效 token 则跳过；`silphium login --gateway <远程地址>` 可随时重新登录。
 
@@ -240,7 +240,7 @@ silphium gateway restart --host 0.0.0.0 --port 20188
   models = ["deepseek-chat"]
 ```
 
-`gateway.host` 设为 `0.0.0.0` 时 Gateway 接受其他机器的连接；本机健康检查、`silphium chat` 与 `silphium setup` 写进 agent 配置的地址会自动改用 `127.0.0.1`。`gateway.url` 非空时，`silphium setup` 与 `silphium chat` 都优先使用该共享地址。
+`gateway.host` 设为 `0.0.0.0` 时 Gateway 接受其他机器的连接；本机健康检查、`silphium chat` 与 `silphium setup` 写进 agent 配置的地址会自动改用 `127.0.0.1`。`gateway.url` 非空时，`silphium setup` 与 `silphium chat` 都优先使用该共享地址；此时本机不安装 SurrealDB，也不启动本地 DB 与 Gateway。
 
 ## 会话
 

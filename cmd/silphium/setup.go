@@ -79,12 +79,15 @@ func hasString(list []string, want string) bool {
 // runSetup brings a fresh machine to a working state in one command:
 //
 //  1. write ~/.silphium/config.toml with defaults if missing
-//  2. install surreal if it is missing
-//  3. start DB (if not already running)
-//  4. apply schema (embedded migrations)
-//  5. start Gateway (which also ensures DB)
+//  2. install surreal if it is missing (local gateway mode only)
+//  3. start DB (if not already running; local gateway mode only)
+//  4. apply schema (embedded migrations; local gateway mode only)
+//  5. start Gateway (which also ensures DB; skipped for a shared gateway)
 //  6. point Claude Code, Codex, opencode, Qoder CN, Hermes and dsh config files at the Gateway
 //
+// When the machine is configured to use a shared/remote gateway (gateway.url),
+// steps 2-4 are skipped: the remote gateway owns its database and schema, so
+// this machine never downloads SurrealDB or starts a local DB or gateway.
 // It is idempotent: every step checks the current state first.
 func runSetup(args []string) error {
 	fs := newFlagSet("setup")
@@ -182,48 +185,53 @@ func runSetup(args []string) error {
 	}
 	fmt.Printf("✓ config: %s\n", service.ConfigPath())
 
-	// 2. surreal binary.
-	if _, err := service.EnsureSurrealBin(func(format string, args ...any) {
-		fmt.Printf("  "+format+"\n", args...)
-	}); err != nil {
-		return fmt.Errorf("surreal: %w", err)
-	}
-
+	// A shared (remote) gateway is used as-is: the remote host owns the DB and
+	// schema, so this machine needs neither SurrealDB nor a local database.
+	remoteGateway := gatewayChange.remoteGateway
 	ctx := context.Background()
-
-	// 3. DB service.
-	dbSvc := service.NewDBService(&cfg.DB)
-	if dbSvc.IsRunning() {
-		fmt.Printf("✓ DB: already running\n")
+	if remoteGateway {
+		fmt.Printf("✓ remote gateway: %s (local SurrealDB, DB and schema skipped)\n", cfg.Gateway.URL)
 	} else {
-		if err := dbSvc.Start(ctx); err != nil {
-			return fmt.Errorf("start DB: %w", err)
+		// 2. surreal binary.
+		if _, err := service.EnsureSurrealBin(func(format string, args ...any) {
+			fmt.Printf("  "+format+"\n", args...)
+		}); err != nil {
+			return fmt.Errorf("surreal: %w", err)
 		}
-		fmt.Printf("✓ DB: started on %s\n", cfg.DB.Bind)
-	}
 
-	// 4. Schema.
-	scfg := store.Config{
-		Endpoint:  "ws://" + cfg.DB.Bind,
-		Username:  cfg.DB.User,
-		Password:  cfg.DB.Pass,
-		Namespace: cfg.DB.NS,
-		Database:  cfg.DB.DB,
+		// 3. DB service.
+		dbSvc := service.NewDBService(&cfg.DB)
+		if dbSvc.IsRunning() {
+			fmt.Printf("✓ DB: already running\n")
+		} else {
+			if err := dbSvc.Start(ctx); err != nil {
+				return fmt.Errorf("start DB: %w", err)
+			}
+			fmt.Printf("✓ DB: started on %s\n", cfg.DB.Bind)
+		}
+
+		// 4. Schema.
+		scfg := store.Config{
+			Endpoint:  "ws://" + cfg.DB.Bind,
+			Username:  cfg.DB.User,
+			Password:  cfg.DB.Pass,
+			Namespace: cfg.DB.NS,
+			Database:  cfg.DB.DB,
+		}
+		s, err := store.Open(ctx, scfg)
+		if err != nil {
+			return fmt.Errorf("open store: %w", err)
+		}
+		applied, err := s.ApplySchema(ctx)
+		_ = s.Close(ctx)
+		if err != nil {
+			return fmt.Errorf("apply schema: %w", err)
+		}
+		fmt.Printf("✓ schema: applied (%d statements)\n", applied)
 	}
-	s, err := store.Open(ctx, scfg)
-	if err != nil {
-		return fmt.Errorf("open store: %w", err)
-	}
-	applied, err := s.ApplySchema(ctx)
-	_ = s.Close(ctx)
-	if err != nil {
-		return fmt.Errorf("apply schema: %w", err)
-	}
-	fmt.Printf("✓ schema: applied (%d statements)\n", applied)
 
 	// 5. Gateway service. A shared (remote) gateway is used as-is; only a local
 	// gateway is started and managed here.
-	remoteGateway := gatewayChange.remoteGateway
 	gwSvc := service.NewGatewayService(cfg)
 	switch {
 	case remoteGateway:
