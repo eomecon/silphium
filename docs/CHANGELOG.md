@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.3 - 2026-12-28
+
+这一版修复仅配置远程 Gateway 的客户端仍会触发本地 SurrealDB 下载与启动的问题。
+
+- **远程 Gateway 客户端模式**：`silphium setup --gateway <远程地址>`（以及配置中已有 `gateway.url` 时）判定为纯客户端，跳过 SurrealDB 安装、本地 DB 启动和 schema 迁移，也不再启动本地 Gateway；仅保留配置写入、远程鉴权探测/device_code 登录和 agent 配置更新。
+- **文档与帮助**：更新 `silphium setup` 帮助文本与中英文 README，说明远程 Gateway 模式下不会下载 SurrealDB，也不会启动本地 DB 与 Gateway；补充 `setup` 远程模式回归测试。
+
 ## 0.6.2 - 2026-12-28
 
 这一版完成 Windows 平台适配，并新增 PowerShell `irm` 一键安装与 Windows 发行包。
