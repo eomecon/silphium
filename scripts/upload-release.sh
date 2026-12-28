@@ -43,14 +43,14 @@ echo ""
 echo "=== GitHub ==="
 if gh release view "$TAG" -R "$GITHUB_REPO" >/dev/null 2>&1; then
     echo "Release $TAG exists, uploading assets..."
-    gh release upload "$TAG" "$DIST_DIR"/*.tar.gz "$DIST_DIR/checksums.txt" -R "$GITHUB_REPO" --clobber
+    gh release upload "$TAG" "$DIST_DIR"/*.tar.gz "$DIST_DIR"/*.zip "$DIST_DIR/checksums.txt" -R "$GITHUB_REPO" --clobber
 else
     echo "Release $TAG not found, creating..."
     gh release create "$TAG" \
         -R "$GITHUB_REPO" \
         --title "silphium $VERSION" \
         --notes "$(release_notes)" \
-        "$DIST_DIR"/*.tar.gz "$DIST_DIR/checksums.txt"
+        "$DIST_DIR"/*.tar.gz "$DIST_DIR"/*.zip "$DIST_DIR/checksums.txt"
 fi
 echo "GitHub done."
 echo ""
@@ -84,7 +84,8 @@ EXISTING=$(curl -s -H "Authorization: token $GITEE_TOKEN" \
     "https://gitee.com/api/v5/repos/$GITEE_REPO/releases/$RELEASE_ID/attach_files" \
     | jq -r '.[].name' 2>/dev/null || true)
 
-for f in "$DIST_DIR"/*.tar.gz "$DIST_DIR/checksums.txt"; do
+for f in "$DIST_DIR"/*.tar.gz "$DIST_DIR"/*.zip "$DIST_DIR/checksums.txt"; do
+    [ -f "$f" ] || continue
     name=$(basename "$f")
     if echo "$EXISTING" | grep -qx "$name"; then
         echo "  $name (exists, skipped)"
@@ -127,7 +128,8 @@ fi
 EXISTING_GC=$(gc release view "$TAG" -R "$GITCODE_REPO" --json 2>/dev/null \
     | grep -o '"name": "[^"]*"' | sed 's/.*: "//;s/"$//' || true)
 
-for f in "$DIST_DIR"/*.tar.gz "$DIST_DIR/checksums.txt"; do
+for f in "$DIST_DIR"/*.tar.gz "$DIST_DIR"/*.zip "$DIST_DIR/checksums.txt"; do
+    [ -f "$f" ] || continue
     name=$(basename "$f")
     if echo "$EXISTING_GC" | grep -qx "$name"; then
         echo "  $name (exists, skipped)"

@@ -31,25 +31,34 @@ fi
 rm -rf dist
 mkdir -p dist
 
-# Build for each platform
-for os in linux darwin; do
+# Build for each platform. Unix ships tar.gz archives; Windows ships zip
+# archives carrying silphium.exe, matching internal/update's asset naming.
+for os in linux darwin windows; do
     for arch in amd64 arm64; do
         name="silphium_${VERSION}_${os}_${arch}"
+        binary="silphium"
+        if [ "$os" = "windows" ]; then
+            binary="silphium.exe"
+        fi
         echo "Building $name..."
         
         mkdir -p "dist/$name"
         CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build \
             -trimpath -buildvcs=false -ldflags "-s -w -X main.version=$VERSION" \
-            -o "dist/$name/silphium" ./cmd/silphium
+            -o "dist/$name/$binary" ./cmd/silphium
         
         cp LICENSE README.md "dist/$name/"
-        tar -C dist -czf "dist/$name.tar.gz" "$name"
+        if [ "$os" = "windows" ]; then
+            (cd dist && zip -qr "$name.zip" "$name")
+        else
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+        fi
         rm -rf "dist/$name"
     done
 done
 
 # Generate checksums
-(cd dist && sha256sum silphium_*.tar.gz > checksums.txt)
+(cd dist && sha256sum silphium_*.tar.gz silphium_*.zip > checksums.txt)
 
 echo ""
 echo "Build complete. Artifacts in dist/:"

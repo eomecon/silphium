@@ -6,7 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"syscall"
+	"runtime"
 	"time"
 )
 
@@ -71,13 +71,13 @@ func (s *DBService) Start(ctx context.Context) error {
 
 	// Write PID file
 	if err := s.pidFile.Write(pid); err != nil {
-		syscall.Kill(pid, syscall.SIGKILL)
+		_ = KillProcess(pid)
 		return fmt.Errorf("write PID: %w", err)
 	}
 
 	// Wait for DB to be ready
 	if err := WaitForSurrealDB(s.config.Bind, 10*time.Second); err != nil {
-		syscall.Kill(pid, syscall.SIGKILL)
+		_ = KillProcess(pid)
 		s.pidFile.Remove()
 		return fmt.Errorf("wait for DB: %w", err)
 	}
@@ -189,12 +189,18 @@ func (s *DBService) EnsureRunning(ctx context.Context) error {
 
 // findSurrealBin finds the surreal binary.
 func findSurrealBin() (string, error) {
+	name := surrealBinName()
 	// Check common locations
 	paths := []string{
-		"surreal",
-		filepath.Join(HomeDir(), ".local", "bin", "surreal"),
-		"/usr/local/bin/surreal",
-		"/opt/homebrew/bin/surreal",
+		name,
+		filepath.Join(surrealInstallDir(), name),
+	}
+	if runtime.GOOS != "windows" {
+		paths = append(paths,
+			filepath.Join(HomeDir(), ".local", "bin", name),
+			"/usr/local/bin/"+name,
+			"/opt/homebrew/bin/"+name,
+		)
 	}
 
 	for _, p := range paths {

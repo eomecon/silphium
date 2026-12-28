@@ -26,6 +26,7 @@ package update
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -50,6 +51,28 @@ const DefaultBaseURL = "https://github.com/eomecon/silphium"
 // binaryName is the only file inside a release tarball that gets installed.
 const binaryName = "silphium"
 
+// windowsBinaryName is the file name inside a Windows release archive.
+const windowsBinaryName = "silphium.exe"
+
+// binaryNameFor returns the executable name inside the release archive for
+// platform ("<goos>_<goarch>"). Windows archives carry silphium.exe.
+func binaryNameFor(platform string) string {
+	if strings.HasPrefix(platform, "windows_") {
+		return windowsBinaryName
+	}
+	return binaryName
+}
+
+// assetNameFor returns the release archive name for platform. Unix builds are
+// tar.gz archives; Windows builds are zip archives.
+func assetNameFor(target, platform string) string {
+	ext := ".tar.gz"
+	if strings.HasPrefix(platform, "windows_") {
+		ext = ".zip"
+	}
+	return fmt.Sprintf("%s_%s_%s%s", binaryName, target, platform, ext)
+}
+
 // maxAssetBytes caps the release tarball as it streams to disk.
 const maxAssetBytes = 64 << 20
 
@@ -70,11 +93,6 @@ var ErrChecksum = errors.New("校验和不匹配")
 // needs an explicit opt-in, so a typo in --version cannot roll a working
 // install back.
 var ErrDowngrade = errors.New("拒绝降级")
-
-// ErrUnsupportedPlatform marks a target whose running executable cannot be
-// replaced in place. Windows locks the file it is running, so the rename would
-// fail there; the release archives do not cover it either.
-var ErrUnsupportedPlatform = errors.New("当前平台不支持自替换二进制")
 
 // Options configures one binary replacement.
 type Options struct {
@@ -149,9 +167,6 @@ func Run(ctx context.Context, opts Options, current, executable string) (Result,
 	if platform == "" {
 		platform = runtime.GOOS + "_" + runtime.GOARCH
 	}
-	if runtime.GOOS == "windows" {
-		return Result{}, ErrUnsupportedPlatform
-	}
 
 	target := strings.TrimPrefix(strings.TrimSpace(opts.Version), "v")
 	explicit := target != ""
@@ -173,7 +188,7 @@ func Run(ctx context.Context, opts Options, current, executable string) (Result,
 		Current: current,
 		Latest:  latest,
 		Target:  target,
-		Asset:   fmt.Sprintf("%s_%s_%s.tar.gz", binaryName, target, platform),
+		Asset:   assetNameFor(target, platform),
 		Checked: opts.Check,
 		Source:  base,
 	}
@@ -256,14 +271,25 @@ func Run(ctx context.Context, opts Options, current, executable string) (Result,
 			ErrChecksum, res.Asset, got, want)
 	}
 
-	stagedFile, err := os.CreateTemp(dir, ".silphium-staged-*")
+	stagedPattern := ".silphium-staged-*"
+	if runtime.GOOS == "windows" {
+		// Windows resolves the executable type by extension; the version probe
+		// runs the staged file directly.
+		stagedPattern = ".silphium-staged-*.exe"
+	}
+	stagedFile, err := os.CreateTemp(dir, stagedPattern)
 	if err != nil {
 		return Result{}, fmt.Errorf("在 %s 创建待安装文件失败: %w", dir, err)
 	}
 	stagedPath := stagedFile.Name()
 	defer os.Remove(stagedPath)
 
-	if err := extractBinary(downloadPath, stagedFile); err != nil {
+	if strings.HasSuffix(res.Asset, ".zip") {
+		err = extractZipBinary(downloadPath, stagedFile, binaryNameFor(platform))
+	} else {
+		err = extractBinaryFor(downloadPath, stagedFile, binaryNameFor(platform))
+	}
+	if err != nil {
 		stagedFile.Close()
 		return Result{}, err
 	}
@@ -284,17 +310,13 @@ func Run(ctx context.Context, opts Options, current, executable string) (Result,
 		return Result{}, err
 	}
 
-	// The backup goes first: if copying fails, the rename has not happened and
-	// the working binary is still in place.
-	backup := ""
-	if !opts.NoBackup && current != "" {
-		backup = real + ".bak-" + current
-		if err := copyFile(real, backup); err != nil {
-			return Result{}, fmt.Errorf("备份 %s 失败: %w", real, err)
-		}
-	}
-	if err := os.Rename(stagedPath, real); err != nil {
-		return Result{}, fmt.Errorf("替换 %s 失败: %w", real, err)
+	// Replace the binary. The platform helper decides how the backup and swap
+	// are ordered: Unix copies the backup then renames over the old file;
+	// Windows has to move the running executable aside first because it cannot
+	// be overwritten while it is still mapped.
+	backup, err := replaceBinary(real, stagedPath, current, opts.NoBackup)
+	if err != nil {
+		return Result{}, err
 	}
 	res.Installed = real
 	if real != executable {
@@ -419,10 +441,15 @@ func get(ctx context.Context, client *http.Client, url string) (io.ReadCloser, e
 }
 
 // extractBinary pulls the single silphium binary out of the release tarball.
+func extractBinary(tarball string, out io.Writer) error {
+	return extractBinaryFor(tarball, out, binaryName)
+}
+
+// extractBinaryFor pulls the named executable out of the release tarball.
 // The entry is bounded twice: a header that already declares more than
 // maxBinaryBytes aborts before anything is written, and the copy itself stops
 // at the same bound so a lying header cannot grow the staged file either.
-func extractBinary(tarball string, out io.Writer) error {
+func extractBinaryFor(tarball string, out io.Writer, wantName string) error {
 	file, err := os.Open(tarball)
 	if err != nil {
 		return fmt.Errorf("打开 %s 失败: %w", tarball, err)
@@ -437,12 +464,12 @@ func extractBinary(tarball string, out io.Writer) error {
 	for {
 		header, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return fmt.Errorf("%s 里没有 %s 文件", tarball, binaryName)
+			return fmt.Errorf("%s 里没有 %s 文件", tarball, wantName)
 		}
 		if err != nil {
 			return fmt.Errorf("%s 不是有效的 tar: %w", tarball, err)
 		}
-		if header.Typeflag != tar.TypeReg || path.Base(header.Name) != binaryName {
+		if header.Typeflag != tar.TypeReg || path.Base(header.Name) != wantName {
 			continue
 		}
 		if header.Size > maxBinaryBytes {
@@ -459,6 +486,43 @@ func extractBinary(tarball string, out io.Writer) error {
 		}
 		return nil
 	}
+}
+
+// extractZipBinary pulls the named executable out of a Windows release zip
+// with the same two bounds as extractBinaryFor.
+func extractZipBinary(archive string, out io.Writer, wantName string) error {
+	zr, err := zip.OpenReader(archive)
+	if err != nil {
+		return fmt.Errorf("%s 不是有效的 zip: %w", archive, err)
+	}
+	defer zr.Close()
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() || path.Base(f.Name) != wantName {
+			continue
+		}
+		if f.UncompressedSize64 > maxBinaryBytes {
+			return fmt.Errorf("压缩包内 %s 声明 %d 字节，超过 %d 字节的二进制上限",
+				f.Name, f.UncompressedSize64, int64(maxBinaryBytes))
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return fmt.Errorf("从 %s 解出 %s 失败: %w", archive, f.Name, err)
+		}
+		written, copyErr := io.Copy(out, io.LimitReader(rc, maxBinaryBytes+1))
+		closeErr := rc.Close()
+		if copyErr != nil {
+			return fmt.Errorf("从 %s 解出 %s 失败: %w", archive, f.Name, copyErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("从 %s 解出 %s 失败: %w", archive, f.Name, closeErr)
+		}
+		if written > maxBinaryBytes {
+			return fmt.Errorf("压缩包内 %s 超过 %d 字节的二进制上限（已读 %d 字节）",
+				f.Name, int64(maxBinaryBytes), written)
+		}
+		return nil
+	}
+	return fmt.Errorf("%s 里没有 %s 文件", archive, wantName)
 }
 
 // verifyStagedVersion runs the downloaded build's own "version" subcommand and

@@ -60,10 +60,15 @@ printf "安装（脚本按 \`uname\` 选平台，校验 SHA-256 后装到 \`/usr
 printf '```sh\n'
 printf 'curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- v%s\n' "$version"
 printf '```\n'
+printf '\nWindows（PowerShell）：\n\n'
+printf '```powershell\n'
+printf '$env:SILPHIUM_VERSION = "v%s"; irm https://eomecon.com/silphium/install.ps1 | iex\n' "$version"
+printf '```\n'
+printf '\nWindows 用户也可在 Git Bash 中运行上面的 curl 命令，或下载 `silphium_%s_windows_amd64.zip`，解压后将 `silphium.exe` 加入 PATH。\n' "$version"
 
 if [ -f "$dist/checksums.txt" ]; then
 	printf '\n| 文件 | SHA-256 |\n| --- | --- |\n'
-	for f in "$dist"/silphium_*.tar.gz; do
+	for f in "$dist"/silphium_*.tar.gz "$dist"/silphium_*.zip; do
 		[ -f "$f" ] || continue
 		name=$(basename -- "$f")
 		# sha256sum writes "<hash>  <name>", some tools prefix the name with "*".

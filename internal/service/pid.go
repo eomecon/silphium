@@ -41,7 +41,7 @@ func (p *PIDFile) Lock() (func(), error) {
 		return nil, fmt.Errorf("open pid lock file: %w", err)
 	}
 
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := lockFileExclusive(f); err != nil {
 		f.Close()
 		return nil, fmt.Errorf("acquire pid lock: %w", err)
 	}
@@ -50,7 +50,7 @@ func (p *PIDFile) Lock() (func(), error) {
 
 	unlock := func() {
 		if p.lockFile != nil {
-			syscall.Flock(int(p.lockFile.Fd()), syscall.LOCK_UN)
+			unlockFile(p.lockFile)
 			p.lockFile.Close()
 			p.lockFile = nil
 		}
@@ -63,19 +63,18 @@ func (p *PIDFile) Lock() (func(), error) {
 // Returns true if another process holds the lock, false if no lock is held
 // or if the lock holder has exited (stale lock).
 func (p *PIDFile) IsLocked() bool {
-	f, err := os.OpenFile(p.lockPath, os.O_RDONLY, 0644)
+	f, err := os.OpenFile(p.lockPath, os.O_RDWR, 0644)
 	if err != nil {
 		return false // No lock file exists
 	}
 	defer f.Close()
 
-	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-	if err != nil {
+	if err := lockFileExclusive(f); err != nil {
 		return true // Lock is held by another process
 	}
 
 	// We got the lock, release it immediately
-	syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	unlockFile(f)
 	return false
 }
 
@@ -123,13 +122,18 @@ func IsRunning(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	// Send signal 0 to check if process exists
-	return syscall.Kill(pid, 0) == nil
+	return processRunning(pid)
 }
 
-// SendSignal sends a signal to a process.
+// KillProcess forces a process to exit immediately, cross-platform.
+func KillProcess(pid int) error {
+	return killProcess(pid)
+}
+
+// SendSignal sends a signal to a process. On Windows only termination signals
+// (SIGTERM, SIGKILL, SIGINT) are supported and map to TerminateProcess.
 func SendSignal(pid int, sig syscall.Signal) error {
-	return syscall.Kill(pid, sig)
+	return sendSignal(pid, sig)
 }
 
 // StopProcess stops a process gracefully, then forcefully if needed.
@@ -138,8 +142,8 @@ func StopProcess(pid int, waitMs int) error {
 		return nil
 	}
 
-	// Send SIGTERM
-	if err := SendSignal(pid, syscall.SIGTERM); err != nil {
+	// Ask the process to exit.
+	if err := terminateProcess(pid); err != nil {
 		return err
 	}
 
@@ -152,7 +156,7 @@ func StopProcess(pid int, waitMs int) error {
 	}
 
 	// Force kill
-	return SendSignal(pid, syscall.SIGKILL)
+	return killProcess(pid)
 }
 
 func sleepMs(ms int) {

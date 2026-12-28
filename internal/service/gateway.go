@@ -3,14 +3,18 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 )
+
+// ErrReloadUnsupported is returned when the platform cannot signal a running
+// gateway to reload its configuration.
+var ErrReloadUnsupported = errors.New("当前平台不支持热重载信号")
 
 // GatewayService manages the gateway service.
 type GatewayService struct {
@@ -82,14 +86,14 @@ func (s *GatewayService) Start(ctx context.Context) error {
 
 	// Write PID file
 	if err := s.pidFile.Write(pid); err != nil {
-		syscall.Kill(pid, syscall.SIGKILL)
+		_ = KillProcess(pid)
 		return fmt.Errorf("write PID: %w", err)
 	}
 
 	// Wait for gateway to be ready
 	healthURL := s.config.Gateway.LocalBaseURL() + "/health"
 	if err := WaitForHTTP(healthURL, 10*time.Second); err != nil {
-		syscall.Kill(pid, syscall.SIGKILL)
+		_ = KillProcess(pid)
 		s.pidFile.Remove()
 		return fmt.Errorf("wait for gateway: %w", err)
 	}
@@ -215,8 +219,12 @@ func (s *GatewayService) Reload() error {
 		return fmt.Errorf("gateway not running (stale PID file)")
 	}
 
-	if err := SendSignal(pid, syscall.SIGHUP); err != nil {
-		return fmt.Errorf("send SIGHUP: %w", err)
+	if err := reloadProcess(pid); err != nil {
+		if errors.Is(err, ErrReloadUnsupported) {
+			fmt.Println("当前平台不支持信号热重载，改为重启 Gateway...")
+			return s.Restart(context.Background())
+		}
+		return fmt.Errorf("reload gateway: %w", err)
 	}
 
 	fmt.Printf("Gateway reload signal sent (PID %d)\n", pid)

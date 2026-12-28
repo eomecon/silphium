@@ -6,18 +6,19 @@ require (
 	charm.land/bubbles/v2 v2.2.2
 	charm.land/bubbletea/v2 v2.2.0
 	charm.land/lipgloss/v2 v2.1.1
+	github.com/BurntSushi/toml v1.6.0
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/charmbracelet/x/term v0.2.2
 	github.com/eomecon/heron v0.0.1
 	github.com/surrealdb/surrealdb.go/v2 v2.0.1
+	golang.org/x/sys v0.47.0
 )
 
-// heron v0.0.1 already carries Mode/Confirm, so no local replace is needed.
-// When heron changes during silphium work, add a temporary
-// `replace github.com/eomecon/heron => ../heron` locally and never commit it.
+// heron is forked under third_party/heron so its command runner compiles and
+// works on Windows (the upstream release hard-codes Unix process groups).
+replace github.com/eomecon/heron => ./third_party/heron
 
 require (
-	github.com/BurntSushi/toml v1.6.0 // indirect
 	github.com/atotto/clipboard v0.1.4 // indirect
 	github.com/bytedance/gopkg v0.1.3 // indirect
 	github.com/bytedance/sonic v1.15.5 // indirect
@@ -42,5 +43,4 @@ require (
 	github.com/xo/terminfo v1.0.0 // indirect
 	golang.org/x/arch v0.0.0-20210923205945-b76863e36670 // indirect
 	golang.org/x/sync v0.22.0 // indirect
-	golang.org/x/sys v0.47.0 // indirect
 )

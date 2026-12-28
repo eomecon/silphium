@@ -20,7 +20,7 @@
 #   SILPHIUM_INSTALL_DIR  directory for the binary (default: /usr/local/bin when
 #                         writable, otherwise ~/.local/bin)
 #   SILPHIUM_BASE_URL     mirror root that serves silphium_<version>_<os>_<arch>.tar.gz
-#                         and checksums.txt; requires SILPHIUM_VERSION
+#                         (or .zip on Windows) and checksums.txt; requires SILPHIUM_VERSION
 #   SILPHIUM_REPO         owner/repo to download from (default: eomecon/silphium)
 #
 # The tarball is verified against the release's checksums.txt before anything is
@@ -97,10 +97,13 @@ case "$repo_name" in
         ;;
 esac
 
+archive_ext=tar.gz
+binary_name=silphium
 case $(uname -s) in
 Darwin) os=darwin ;;
 Linux) os=linux ;;
-*) die "unsupported operating system: $(uname -s); releases cover linux and darwin" ;;
+MINGW* | MSYS* | CYGWIN*) os=windows; archive_ext=zip; binary_name=silphium.exe ;;
+*) die "unsupported operating system: $(uname -s); releases cover linux, darwin and windows" ;;
 esac
 
 case $(uname -m) in
@@ -150,7 +153,7 @@ if [ -z "$base" ]; then
     esac
 fi
 
-tarball="silphium_${version}_${os}_${arch}.tar.gz"
+tarball="silphium_${version}_${os}_${arch}.${archive_ext}"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/silphium-install.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
@@ -174,12 +177,17 @@ else
     printf 'silphium: warning: no sha256 tool found, skipping checksum verification\n' >&2
 fi
 
-tar -xzf "$tmp/$tarball" -C "$tmp" || die "cannot extract $tarball"
-binary="$tmp/silphium_${version}_${os}_${arch}/silphium"
+if [ "$archive_ext" = zip ]; then
+    command -v unzip >/dev/null 2>&1 || die "unzip is required to extract $tarball"
+    unzip -q "$tmp/$tarball" -d "$tmp" || die "cannot extract $tarball"
+else
+    tar -xzf "$tmp/$tarball" -C "$tmp" || die "cannot extract $tarball"
+fi
+binary="$tmp/silphium_${version}_${os}_${arch}/$binary_name"
 [ -f "$binary" ] || die "$tarball does not contain the silphium binary"
 
 if [ -z "$install_dir" ]; then
-    if [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then
+    if [ "$os" != windows ] && [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then
         install_dir=/usr/local/bin
     else
         install_dir=$HOME/.local/bin
@@ -188,10 +196,10 @@ fi
 mkdir -p "$install_dir" || die "cannot create $install_dir"
 
 if command -v install >/dev/null 2>&1; then
-    install -m 0755 "$binary" "$install_dir/silphium" || die "cannot write $install_dir/silphium"
+    install -m 0755 "$binary" "$install_dir/$binary_name" || die "cannot write $install_dir/$binary_name"
 else
-    cp "$binary" "$install_dir/silphium" || die "cannot write $install_dir/silphium"
-    chmod 0755 "$install_dir/silphium" || die "cannot chmod $install_dir/silphium"
+    cp "$binary" "$install_dir/$binary_name" || die "cannot write $install_dir/$binary_name"
+    chmod 0755 "$install_dir/$binary_name" || die "cannot chmod $install_dir/$binary_name"
 fi
 
 case :$PATH: in
@@ -202,4 +210,4 @@ case :$PATH: in
     printf 'Add %s to PATH:\n  export PATH="%s:$PATH"\n' "$install_dir" "$install_dir"
     ;;
 esac
-printf 'Installed silphium %s to %s/silphium\n' "$version" "$install_dir"
+printf 'Installed silphium %s to %s/%s\n' "$version" "$install_dir" "$binary_name"

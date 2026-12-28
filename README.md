@@ -22,13 +22,21 @@ A single-user personal agent on your machine: chat in the terminal, content land
 
 ## Install
 
-### Pre-built binaries (Linux / macOS)
+### Pre-built binaries (Linux / macOS / Windows)
 
 ```sh
 curl -fsSL https://eomecon.com/silphium/install.sh | sh
 ```
 
-The script selects platform by `uname`, downloads `checksums.txt` from the same directory to verify SHA-256, installs to `/usr/local/bin` (falls back to `~/.local/bin` if not writable). Interactive runs prompt for download source (GitHub or Gitee); piped input defaults to GitHub. GitHub and Gitee repos are from the same source; GitCode is a mirror of the same code.
+The script selects platform by `uname`, downloads `checksums.txt` from the same directory to verify SHA-256, installs to `/usr/local/bin` (falls back to `~/.local/bin` if not writable). Interactive runs prompt for download source (GitHub or Gitee); piped input defaults to GitHub. GitHub and Gitee repos are from the same source; GitCode is a mirror of the same code. Windows builds ship as `.zip` archives containing `silphium.exe`; other platforms ship as `.tar.gz`.
+
+On Windows, install from PowerShell:
+
+```powershell
+irm https://eomecon.com/silphium/install.ps1 | iex
+```
+
+It selects `windows_amd64` or `windows_arm64`, verifies SHA-256 against `checksums.txt`, installs `silphium.exe` to `%USERPROFILE%\.local\bin` (override with `SILPHIUM_INSTALL_DIR`), and adds that directory to your user `PATH`. In Git Bash you can also run the `curl` command above.
 
 Specify download source or version:
 
@@ -38,13 +46,15 @@ curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- --repo gitcode
 curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- v0.1.0
 ```
 
-Environment variables: `SILPHIUM_INSTALL_DIR`, `SILPHIUM_VERSION`, `SILPHIUM_REPO`. `SILPHIUM_BASE_URL` can point to a mirror (must also provide `SILPHIUM_VERSION`); the script only recognizes `silphium_<version>_<os>_<arch>.tar.gz` and `checksums.txt` filenames.
+Environment variables: `SILPHIUM_INSTALL_DIR`, `SILPHIUM_VERSION`, `SILPHIUM_REPO`; the PowerShell script also accepts `SILPHIUM_SOURCE` (`github`, `gitee` or `gitcode`). `SILPHIUM_BASE_URL` can point to a mirror (must also provide `SILPHIUM_VERSION`); the scripts only recognize `silphium_<version>_<os>_<arch>.tar.gz` (`.zip` on Windows) and `checksums.txt` filenames.
 
 ### From source
 
 ```sh
 make build     # produces bin/silphium, version prints as dev
 ```
+
+On Windows, build with `go build -o bin\silphium.exe .\cmd\silphium` (or `make build` under Git Bash) and run `bin\silphium.exe`. Service management, PID locks, auto-installing SurrealDB (Windows amd64), `exec_task` and `silphium update` are supported; `silphium gateway reload` restarts the Gateway because Windows has no SIGHUP.
 
 ### New machine: one command
 

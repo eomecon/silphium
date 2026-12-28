@@ -2,6 +2,7 @@ package update
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -561,6 +562,72 @@ func TestRunRejectsUnrunnableStagedBinary(t *testing.T) {
 		t.Errorf("message = %q, want it to name the failing probe", err)
 	}
 	assertUntouched(t, path, "old-binary")
+}
+
+func TestReleaseNamesPerPlatform(t *testing.T) {
+	cases := []struct {
+		platform, asset, binary string
+	}{
+		{"linux_amd64", "silphium_9.9.9_linux_amd64.tar.gz", "silphium"},
+		{"darwin_arm64", "silphium_9.9.9_darwin_arm64.tar.gz", "silphium"},
+		{"windows_amd64", "silphium_9.9.9_windows_amd64.zip", "silphium.exe"},
+		{"windows_arm64", "silphium_9.9.9_windows_arm64.zip", "silphium.exe"},
+	}
+	for _, c := range cases {
+		if got := assetNameFor(testVersion, c.platform); got != c.asset {
+			t.Errorf("assetNameFor(%q) = %q, want %q", c.platform, got, c.asset)
+		}
+		if got := binaryNameFor(c.platform); got != c.binary {
+			t.Errorf("binaryNameFor(%q) = %q, want %q", c.platform, got, c.binary)
+		}
+	}
+}
+
+func TestExtractZipBinary(t *testing.T) {
+	archive := filepath.Join(t.TempDir(), "release.zip")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatalf("create zip: %v", err)
+	}
+	zw := zip.NewWriter(f)
+	if _, err := zw.Create("silphium_9.9.9_windows_amd64/"); err != nil {
+		t.Fatalf("write dir entry: %v", err)
+	}
+	w, err := zw.Create("silphium_9.9.9_windows_amd64/silphium.exe")
+	if err != nil {
+		t.Fatalf("write binary entry: %v", err)
+	}
+	want := "windows-binary"
+	if _, err := w.Write([]byte(want)); err != nil {
+		t.Fatalf("write binary body: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close zip: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close zip file: %v", err)
+	}
+
+	var out bytes.Buffer
+	if err := extractZipBinary(archive, &out, windowsBinaryName); err != nil {
+		t.Fatalf("extractZipBinary: %v", err)
+	}
+	if out.String() != want {
+		t.Errorf("extracted = %q, want %q", out.String(), want)
+	}
+
+	var missing bytes.Buffer
+	if err := extractZipBinary(archive, &missing, "other.exe"); err == nil {
+		t.Error("extractZipBinary accepted an archive without the requested entry")
+	}
+
+	bad := filepath.Join(t.TempDir(), "bad.zip")
+	if err := os.WriteFile(bad, []byte("not a zip"), 0o644); err != nil {
+		t.Fatalf("write bad zip: %v", err)
+	}
+	if err := extractZipBinary(bad, &missing, windowsBinaryName); err == nil {
+		t.Error("extractZipBinary accepted invalid zip data")
+	}
 }
 
 // assertUntouched proves a failed run left the installed binary as it was.

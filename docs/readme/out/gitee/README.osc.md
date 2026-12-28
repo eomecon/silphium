@@ -19,7 +19,7 @@
 
 ## 安装
 
-### 预编译二进制（Linux / macOS）
+### 预编译二进制（Linux / macOS / Windows）
 
 ```sh
 curl -fsSL https://eomecon.com/silphium/install.sh | sh
@@ -27,6 +27,17 @@ curl -fsSL https://eomecon.com/silphium/install.sh | sh
 
 脚本按 `uname` 选平台，下载同目录的 `checksums.txt` 校验 SHA-256，装到 `/usr/local/bin`
 （不可写时退回 `~/.local/bin`）。
+Windows 发行包为包含 `silphium.exe` 的 `.zip`，其他平台为 `.tar.gz`。
+
+Windows 上在 PowerShell 中安装：
+
+```powershell
+irm https://eomecon.com/silphium/install.ps1 | iex
+```
+
+脚本会按 `windows_amd64` / `windows_arm64` 选包，用 `checksums.txt` 校验 SHA-256，把
+`silphium.exe` 装到 `%USERPROFILE%\.local\bin`（可用 `SILPHIUM_INSTALL_DIR` 覆盖），并把该目录
+加入用户 `PATH`。也可以在 Git Bash 中运行上面的 `curl` 命令。
 
 指定版本：
 
@@ -34,15 +45,20 @@ curl -fsSL https://eomecon.com/silphium/install.sh | sh
 curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- v0.1.0
 ```
 
-环境变量：`SILPHIUM_INSTALL_DIR`、`SILPHIUM_VERSION`、`SILPHIUM_REPO`。`SILPHIUM_BASE_URL`
+环境变量：`SILPHIUM_INSTALL_DIR`、`SILPHIUM_VERSION`、`SILPHIUM_REPO`；PowerShell 脚本另外支持
+`SILPHIUM_SOURCE`（`github`、`gitee` 或 `gitcode`）。`SILPHIUM_BASE_URL`
 可指向镜像（需同时给 `SILPHIUM_VERSION`），脚本只认
-`silphium_<version>_<os>_<arch>.tar.gz` 和 `checksums.txt` 两个文件名。
+`silphium_<version>_<os>_<arch>.tar.gz`（Windows 为 `.zip`）和 `checksums.txt` 两个文件名。
 
 ### 从源码
 
 ```sh
 make build     # 产出 bin/silphium，版本打印为 dev
 ```
+
+Windows 上可用 `go build -o bin\silphium.exe .\cmd\silphium`（或在 Git Bash 中 `make build`），
+然后运行 `bin\silphium.exe`。服务管理、PID 锁、自动安装 SurrealDB（Windows amd64）、`exec_task`
+和 `silphium update` 均支持；Windows 没有 SIGHUP，`silphium gateway reload` 会改为重启 Gateway。
 
 ### 新机器一键初始化
 

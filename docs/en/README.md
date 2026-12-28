@@ -23,7 +23,7 @@ A single-user personal agent running on your machine: chat in the terminal, ever
 
 ## Installing
 
-### Prebuilt binaries (Linux / macOS)
+### Prebuilt binaries (Linux / macOS / Windows)
 
 ```sh
 curl -fsSL https://eomecon.com/silphium/install.sh | sh
@@ -34,6 +34,17 @@ The script picks the platform from `uname`, verifies SHA-256 against the release
 Interactive runs offer a download source (GitHub or Gitee); piped input uses GitHub.
 GitHub and Gitee hold the same code; the GitCode repository is a mirror.
 
+On Windows, install from PowerShell:
+
+```powershell
+irm https://eomecon.com/silphium/install.ps1 | iex
+```
+
+It selects `windows_amd64` or `windows_arm64`, verifies SHA-256 against `checksums.txt`,
+installs `silphium.exe` to `%USERPROFILE%\.local\bin` (override with
+`SILPHIUM_INSTALL_DIR`), and adds that directory to your user `PATH`. In Git Bash you can
+also run the `curl` command above.
+
 Choose a source or a version:
 
 ```sh
@@ -42,15 +53,18 @@ curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- --repo gitcode
 curl -fsSL https://eomecon.com/silphium/install.sh | sh -s -- v0.1.0
 ```
 
-Environment variables: `SILPHIUM_INSTALL_DIR`, `SILPHIUM_VERSION`, `SILPHIUM_REPO`.
-`SILPHIUM_BASE_URL` points at a mirror (requires `SILPHIUM_VERSION`); the script only
-knows `silphium_<version>_<os>_<arch>.tar.gz` and `checksums.txt`.
+Environment variables: `SILPHIUM_INSTALL_DIR`, `SILPHIUM_VERSION`, `SILPHIUM_REPO`; the
+PowerShell script also accepts `SILPHIUM_SOURCE` (`github`, `gitee` or `gitcode`).
+`SILPHIUM_BASE_URL` points at a mirror (requires `SILPHIUM_VERSION`); the scripts only
+know `silphium_<version>_<os>_<arch>.tar.gz` (`.zip` on Windows) and `checksums.txt`.
 
 ### From source
 
 ```sh
 make build     # produces bin/silphium, which reports its version as dev
 ```
+
+On Windows, build with `go build -o bin\silphium.exe .\cmd\silphium` (or `make build` under Git Bash) and run `bin\silphium.exe`. Service management, PID locks, auto-installing SurrealDB (Windows amd64), `exec_task` and `silphium update` are supported; `silphium gateway reload` restarts the Gateway because Windows has no SIGHUP.
 
 ## Dependencies
 

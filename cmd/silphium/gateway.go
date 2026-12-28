@@ -175,16 +175,19 @@ func runGatewayServer(args []string) error {
 		}()
 	}
 
-	// `silphium gateway reload` sends SIGHUP. Without a handler the default
-	// action terminates the process, so trap it and hot-reload the config.
-	sighup := make(chan os.Signal, 1)
-	signal.Notify(sighup, syscall.SIGHUP)
-	defer signal.Stop(sighup)
-	go func() {
-		for range sighup {
-			reloadGatewayFromFile(srv)
-		}
-	}()
+	// `silphium gateway reload` sends SIGHUP on Unix. Without a handler the
+	// default action terminates the process, so trap it and hot-reload the
+	// config. Windows has no SIGHUP; there reload restarts the service.
+	if sigs := gatewayReloadSignals(); len(sigs) > 0 {
+		sighup := make(chan os.Signal, 1)
+		signal.Notify(sighup, sigs...)
+		defer signal.Stop(sighup)
+		go func() {
+			for range sighup {
+				reloadGatewayFromFile(srv)
+			}
+		}()
+	}
 
 	return srv.Start(ctx)
 }
