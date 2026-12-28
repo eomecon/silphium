@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.4 - 2026-12-28
+
+这一版为远程 Gateway 客户端补齐数据库代理能力，并新增 omp（oh-my-pi）Agent 支持。
+
+- **远程数据库代理**：Gateway 新增受鉴权保护的 `/api/remote/db/rpc` 与 `/api/remote/db/health` 接口，由主机侧代签 SurrealDB 凭据并固定 namespace/database，客户端无需接触数据库密码；`silphium chat` 在远程 Gateway 模式下通过 HTTP RPC 访问远端数据库，启用记忆、上下文压缩与任务/调试审计表，旧版 Gateway 自动降级为本地会话文件。
+- **omp 支持**：`silphium setup` 与 `silphium login` 新增 `--agent omp`（别名 `oh-my-pi`），更新 `$PI_CODING_AGENT_DIR`（默认 `~/.omp/agent`）下 `config.yml` 的默认模型角色与 `models.yml` 的 `silphium` provider（含 Gateway token）。
+- **远程连接修复**：`silphium chat` 始终连接配置的 Gateway 地址，不再回退到 `127.0.0.1`；未指定模型时从 Gateway `/v1/models` 获取；`device_code` 探测与 `/auth/status` 返回更清晰的错误提示，并校验目标地址确为 Silphium Gateway。
+- **文档与测试**：更新中英文 README 与 Gateway 设计文档，补充数据库代理、远程探测、omp 配置及端到端验证测试。
+
 ## 0.6.3 - 2026-12-28
 
 这一版修复仅配置远程 Gateway 的客户端仍会触发本地 SurrealDB 下载与启动的问题。
