@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.2 - 2026-12-28
+
+这一版完成 Windows 平台适配，并新增 PowerShell `irm` 一键安装与 Windows 发行包。
+
+- **Windows 服务与进程管理**：新增 Windows 实现，PID 文件锁改用 `LockFileEx`，进程存活检测与终止改用 `OpenProcess`/`WaitForSingleObject`/`TerminateProcess`，后台服务以 `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW` 启动；`silphium gateway reload` 在无 SIGHUP 的 Windows 上自动改为重启 Gateway。
+- **Windows 自动安装与更新**：SurrealDB 自动安装支持 Windows amd64（下载 `surreal.exe`），Unix `.tgz` 改为进程内解压；`silphium update` 支持 Windows `.zip` 发行包与 `silphium.exe`，通过重命名运行中可执行文件完成替换。
+- **执行器 Windows 支持**：将 heron 内置到 `third_party/heron` 并通过 `replace` 引入，Windows 上使用 PowerShell（`pwsh`/`powershell`）或 `cmd.exe` 执行，超时/取消时用 `taskkill /T /F` 终止进程树。
+- **安装与发布**：新增 `scripts/install.ps1`，支持 `irm https://eomecon.com/silphium/install.ps1 | iex` 一键安装（按架构选包、校验 SHA-256、安装到 `%USERPROFILE%\.local\bin` 并加入用户 PATH）；`install.sh` 支持 Git Bash/MSYS/Cygwin；发布产物新增 `windows_amd64`、`windows_arm64` zip，CI 增加 Windows 交叉编译与 `go vet`。
+- **修复**：修复 qodercn 取消对话时仍发送运行开始与终态事件的问题。
+
 ## 0.6.1 - 2026-12-28
 
 这一版打通知识库治理与归因、SDLC 任务控制平面和 Web Agent 聊天，并补齐工具注册、调用调试与质量反馈闭环。
