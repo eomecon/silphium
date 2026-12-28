@@ -1,0 +1,106 @@
+api_version = "ops.silphium/v1"
+package = "aws-cli-kit"
+
+[[capabilities]]
+key = "aws.identity.caller"
+version = 1
+name = "读取 AWS 调用身份"
+description = "只读：返回当前凭证对应的账号与调用者 ARN。"
+effect = "read"
+risk = "low"
+idempotent = true
+timeout_sec = 30
+input_schema = '{"type":"object","properties":{},"additionalProperties":false}'
+output_schema = '{"type":"object","properties":{"Account":{"type":"string"},"Arn":{"type":"string"},"UserId":{"type":"string"}},"required":["Account","Arn"],"additionalProperties":true}'
+docs = "SKILL.md"
+
+[[capabilities]]
+key = "aws.s3.list_buckets"
+version = 1
+name = "列出 S3 存储桶"
+description = "只读：列出当前账号可见的 S3 存储桶。"
+effect = "read"
+risk = "low"
+idempotent = true
+timeout_sec = 30
+input_schema = '{"type":"object","properties":{},"additionalProperties":false}'
+output_schema = '{"type":"object","properties":{"Buckets":{"type":"array"}},"required":["Buckets"],"additionalProperties":true}'
+docs = "SKILL.md"
+
+[[capabilities]]
+key = "aws.ecs.describe_service"
+version = 1
+name = "查看 ECS 服务"
+description = "只读：查看指定 ECS 服务的当前配置状态。"
+effect = "read"
+risk = "low"
+idempotent = true
+timeout_sec = 30
+input_schema = '{"type":"object","properties":{"cluster":{"type":"string","minLength":1},"service":{"type":"string","minLength":1}},"required":["cluster","service"],"additionalProperties":false}'
+output_schema = '{"type":"object","properties":{"services":{"type":"array"},"failures":{"type":"array"}},"required":["services"],"additionalProperties":true}'
+docs = "SKILL.md"
+
+[[capabilities]]
+key = "aws.ecs.update_service"
+version = 1
+name = "更新 ECS 服务期望副本数"
+description = "写入：更新指定 ECS 服务的期望副本数。"
+effect = "write"
+risk = "medium"
+idempotent = true
+timeout_sec = 60
+input_schema = '{"type":"object","properties":{"cluster":{"type":"string","minLength":1},"service":{"type":"string","minLength":1},"desired_count":{"type":"integer","minimum":0}},"required":["cluster","service","desired_count"],"additionalProperties":false}'
+output_schema = '{"type":"object","properties":{"service":{"type":"object"}},"required":["service"],"additionalProperties":true}'
+docs = "SKILL.md"
+
+[[adapters]]
+key = "aws-cli.identity.caller"
+version = 1
+capability = "aws.identity.caller"
+capability_version = 1
+kind = "cli"
+command = "aws"
+args_template = ["sts", "get-caller-identity", "--output", "json"]
+env_allowlist = ["AWS_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"]
+workdir = "temp"
+timeout_sec = 30
+max_output_bytes = 262144
+
+[[adapters]]
+key = "aws-cli.s3.list_buckets"
+version = 1
+capability = "aws.s3.list_buckets"
+capability_version = 1
+kind = "cli"
+command = "aws"
+args_template = ["s3api", "list-buckets", "--output", "json"]
+env_allowlist = ["AWS_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"]
+workdir = "temp"
+timeout_sec = 30
+max_output_bytes = 262144
+
+[[adapters]]
+key = "aws-cli.ecs.describe_service"
+version = 1
+capability = "aws.ecs.describe_service"
+capability_version = 1
+kind = "cli"
+command = "aws"
+args_template = ["ecs", "describe-services", "--cluster", "{{input.cluster}}", "--service", "{{input.service}}", "--output", "json"]
+env_allowlist = ["AWS_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"]
+workdir = "temp"
+timeout_sec = 30
+max_output_bytes = 262144
+
+[[adapters]]
+key = "aws-cli.ecs.update_service"
+version = 1
+capability = "aws.ecs.update_service"
+capability_version = 1
+kind = "cli"
+command = "aws"
+args_template = ["ecs", "update-service", "--cluster", "{{input.cluster}}", "--service", "{{input.service}}", "--desired-count", "{{input.desired_count}}"]
+env_allowlist = ["AWS_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"]
+workdir = "temp"
+timeout_sec = 60
+max_output_bytes = 262144

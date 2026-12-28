@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"text/tabwriter"
 
 	"github.com/eomecon/silphium/internal/bot"
+	"github.com/eomecon/silphium/internal/ops"
 	"github.com/eomecon/silphium/internal/sdlc"
 	"github.com/eomecon/silphium/internal/skill"
 	"github.com/eomecon/silphium/internal/store"
@@ -185,34 +187,69 @@ func runSkillInstall(args []string) error {
 	if err != nil {
 		return err
 	}
+	destPath := filepath.Join(libraryDir, key)
+	pkg, hasOps, err := ops.LoadPackage(candidate.Dir, key, destPath)
+	if err != nil {
+		return fmt.Errorf("能力包声明无效: %w", err)
+	}
 
 	ctx, s, closeStore, err := openSkillCommand(db)
 	if err != nil {
 		return err
 	}
 	defer closeStore()
-	_, existingErr := s.SDLCSkill(ctx, key)
+	existing, existingErr := s.SDLCSkill(ctx, key)
 	hadExisting := existingErr == nil
 	if existingErr != nil && !errors.Is(existingErr, store.ErrSDLCNotFound) {
 		return fmt.Errorf("查询技能失败: %w", existingErr)
 	}
-	dest, err := skill.InstallLibrary(libraryDir, key, candidate.Dir, *force)
+	staged, err := skill.StageLibrary(libraryDir, key, candidate.Dir, *force)
 	if err != nil {
 		return err
 	}
 	installed, err := s.UpsertSkill(ctx, sdlc.Skill{
 		Key: key, Name: meta.Name, Description: meta.Description,
-		Path: dest, Source: source, SourcePath: candidate.Rel,
+		Path: staged.Dest, Source: source, SourcePath: candidate.Rel,
 	})
 	if err != nil {
-		if !hadExisting {
-			_ = os.RemoveAll(dest)
-		}
+		_ = staged.Rollback()
 		return fmt.Errorf("保存技能失败: %w", err)
 	}
+	var registration ops.PackageRegistration
+	if hasOps {
+		registration, err = ops.NewStore(s).RegisterPackage(ctx, pkg, opsActorFromEnv())
+		if err != nil {
+			var restoreErr error
+			if hadExisting {
+				_, restoreErr = s.UpsertSkill(ctx, existing)
+			} else {
+				restoreErr = s.DeleteSkill(ctx, key)
+			}
+			rollbackErr := staged.Rollback()
+			if restoreErr != nil || rollbackErr != nil {
+				return fmt.Errorf("注册能力包失败: %w（回滚技能记录失败: %v，回滚技能目录失败: %v）", err, restoreErr, rollbackErr)
+			}
+			return fmt.Errorf("注册能力包失败: %w", err)
+		}
+	}
+	staged.Commit()
 	fmt.Printf("已安装技能 %s（%s）\n", installed.Key, installed.Name)
 	fmt.Printf("path: %s\n", installed.Path)
+	if hasOps {
+		fmt.Printf("ops 能力包: %s（hash: %s）\n", registration.Package, registration.PackageHash)
+		fmt.Printf("ops 注册: capability 新增 %d / 已存在 %d；adapter 新增 %d / 已存在 %d\n",
+			registration.CapabilitiesCreated, registration.CapabilitiesExisting,
+			registration.AdaptersCreated, registration.AdaptersExisting)
+	}
 	return nil
+}
+
+func opsActorFromEnv() ops.Actor {
+	a := actorFromEnv()
+	return ops.Actor{
+		SessionID: a.SessionID, TurnID: a.TurnID, BotKey: a.BotKey,
+		WorkItemID: a.WorkItemID, StageRunID: a.StageRunID, DispatchID: a.DispatchID,
+	}
 }
 
 func runSkillRemove(args []string) error {
@@ -423,7 +460,7 @@ func parseSkillArgs(fs *flag.FlagSet, args []string) error {
 				continue
 			}
 		}
-		if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+		if i+1 < len(args) && (!strings.HasPrefix(args[i+1], "-") || args[i+1] == "-") {
 			i++
 			reordered = append(reordered, args[i])
 		}

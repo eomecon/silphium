@@ -1,0 +1,35 @@
+{
+  "api_version": "ops.silphium/v1",
+  "key": "aws-account-preflight",
+  "name": "AWS 账号只读预检",
+  "description": "上线前确认当前 AWS 调用身份与目标账号，不产生资源写入。",
+  "inputs": {
+    "type": "object",
+    "properties": {
+      "expected_account_id": {
+        "type": "string",
+        "pattern": "^[0-9]{12}$"
+      }
+    },
+    "required": ["expected_account_id"],
+    "additionalProperties": false
+  },
+  "steps": [
+    {
+      "id": "caller",
+      "capability": "aws.identity.caller",
+      "version": 1,
+      "with": {},
+      "expect": {
+        "Account": "{{params.expected_account_id}}"
+      }
+    },
+    {
+      "id": "buckets",
+      "depends_on": ["caller"],
+      "capability": "aws.s3.list_buckets",
+      "version": 1,
+      "with": {}
+    }
+  ]
+}

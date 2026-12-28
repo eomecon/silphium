@@ -18,6 +18,8 @@ var requiredTables = []string{
 	"stage_run", "task", "gate", "artifact", "dispatch", "dispatch_event",
 	"inbox_message", "prompt_template", "prompt_version", "skill", "mcp_server",
 	"debug_call", "debug_feedback", "kb_event",
+	"ops_capability", "ops_adapter", "ops_profile", "ops_playbook", "ops_playbook_version",
+	"ops_run", "ops_step_run", "ops_gate", "ops_evidence", "ops_event", "ops_lock",
 }
 
 // requiredAnalyzers are the analyzers fulltext indexes depend on.
@@ -63,6 +65,18 @@ var requiredIndexes = map[string][]string{
 	"debug_feedback": {"debug_feedback_call_id", "debug_feedback_updated_at"},
 	// 0023: KB governance event stream and attribution counters.
 	"kb_event": {"kb_event_ts", "kb_event_session_turn", "kb_event_origin_kind", "kb_event_target_ids"},
+	// 0025: ops orchestration ledger.
+	"ops_capability":       {"ops_capability_key_version"},
+	"ops_adapter":          {"ops_adapter_key_version", "ops_adapter_capability"},
+	"ops_profile":          {"ops_profile_key"},
+	"ops_playbook":         {"ops_playbook_key"},
+	"ops_playbook_version": {"ops_playbook_version_key_version", "ops_playbook_version_status"},
+	"ops_run":              {"ops_run_profile_status", "ops_run_idempotency", "ops_run_target"},
+	"ops_step_run":         {"ops_step_run_attempt", "ops_step_run_status"},
+	"ops_gate":             {"ops_gate_run_step_status", "ops_gate_run_status"},
+	"ops_evidence":         {"ops_evidence_run_created"},
+	"ops_event":            {"ops_event_ts", "ops_event_run_ts", "ops_event_kind_ts"},
+	"ops_lock":             {"ops_lock_target_key", "ops_lock_expires"},
 }
 
 // requiredFields maps a table to fields doctor expects on it. Fields added by a
@@ -135,6 +149,36 @@ var requiredFields = map[string][]string{
 	"kb_event": {"ts", "kind", "tool", "origin", "session_id", "turn_id", "bot_key",
 		"work_item_id", "stage_run_id", "dispatch_id", "query", "target_ids",
 		"hit_ids", "payload", "outcome", "latency_ms"},
+	// 0025 ops orchestration ledger.
+	"ops_capability": {"key", "version", "name", "description", "input_schema", "output_schema",
+		"effect", "risk", "idempotent", "timeout_sec", "docs", "source_skill", "package_hash",
+		"created_at", "created_by"},
+	"ops_adapter": {"key", "version", "capability", "capability_version", "kind", "command",
+		"args_template", "url", "method", "headers_ref", "env_allowlist", "workdir", "mounts",
+		"network", "image", "timeout_sec", "max_output_bytes", "source_skill", "package_path",
+		"package_hash", "created_at", "created_by"},
+	"ops_profile": {"key", "project", "env", "bindings", "vars", "secret_refs", "policy", "rev",
+		"created_at", "created_by", "updated_at", "updated_by"},
+	"ops_playbook": {"key", "name", "description", "rev", "created_at", "created_by",
+		"updated_at", "updated_by"},
+	"ops_playbook_version": {"playbook_key", "version", "status", "definition", "content_hash",
+		"validation_summary", "confirmed_at", "confirmed_by", "rev", "created_at", "created_by"},
+	"ops_run": {"playbook_key", "playbook_version", "profile_key", "profile_snapshot", "params",
+		"status", "idempotency_key", "target_key", "current_step", "failure_step", "cancel_reason",
+		"summary", "started_at", "updated_at", "ended_at", "session_id", "turn_id", "bot_key",
+		"work_item_id", "stage_run_id", "dispatch_id", "rev"},
+	"ops_step_run": {"run", "step_id", "capability", "capability_version", "adapter",
+		"adapter_version", "attempt", "status", "input_digest", "output_summary", "error_kind",
+		"retryable", "checkpoint", "evidence_refs", "started_at", "ended_at"},
+	"ops_gate": {"run", "step_id", "status", "prompt", "risk_summary", "requested_at",
+		"decided_at", "decided_by", "comment", "session_id", "turn_id", "bot_key",
+		"work_item_id", "stage_run_id", "dispatch_id"},
+	"ops_evidence": {"run", "step_id", "kind", "media_type", "content", "original_bytes",
+		"truncated", "content_sha256", "created_at"},
+	"ops_event": {"ts", "kind", "run", "step_id", "gate_id", "playbook_key", "playbook_version",
+		"profile_key", "session_id", "turn_id", "bot_key", "work_item_id", "stage_run_id",
+		"dispatch_id", "reason", "payload"},
+	"ops_lock": {"target_key", "run_id", "acquired_at", "heartbeat_at", "expires_at"},
 }
 
 // SchemaStatus reports what the database is missing.

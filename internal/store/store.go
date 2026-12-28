@@ -981,9 +981,15 @@ func list[T any](ctx context.Context, db *surrealdb.DB, query string, vars map[s
 	return single[[]T](ctx, db, query, vars)
 }
 
-// QueryMany is the seam for packages that own tables of their own (memory): it
-// runs one statement on this connection and decodes the rows, so the SDK, the
-// auth and the error shape stay in one place instead of being copied.
+// QueryMany is the seam for packages that own tables of their own (memory,
+// ops): it runs one statement on this connection and decodes the rows, so the
+// SDK, the auth and the error shape stay in one place instead of being copied.
 func QueryMany[T any](ctx context.Context, s *Store, query string, vars map[string]any) ([]T, error) {
 	return list[T](ctx, s.db, query, vars)
+}
+
+// QueryRaw is the transaction seam for those same packages: it runs multiple
+// statements on this connection and fills each statement's raw result.
+func QueryRaw(ctx context.Context, s *Store, queries *[]surrealdb.QueryStmt) error {
+	return surrealdb.QueryRaw(ctx, s.db, queries)
 }

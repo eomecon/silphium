@@ -17,12 +17,23 @@ import (
 	"github.com/eomecon/silphium/internal/store"
 )
 
-// runMCP serves built-in MCP servers over stdio. Only `kb` exists for now.
+// runMCP serves built-in MCP servers over stdio: `kb` for the knowledge base
+// and `ops` for the ops orchestration summary envelope.
 func runMCP(args []string) error {
-	if len(args) == 0 || args[0] != "kb" {
-		return fmt.Errorf("usage: silphium mcp kb [--endpoint ...]")
+	if len(args) == 0 {
+		return fmt.Errorf("usage: silphium mcp <kb|ops> [--endpoint ...]")
 	}
+	switch args[0] {
+	case "kb":
+		return runKBMCP(args[1:])
+	case "ops":
+		return runOpsMCP(args[1:])
+	default:
+		return fmt.Errorf("usage: silphium mcp <kb|ops> [--endpoint ...]")
+	}
+}
 
+func runKBMCP(args []string) error {
 	cfg, err := service.LoadConfig(service.ConfigPath())
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
@@ -30,7 +41,7 @@ func runMCP(args []string) error {
 
 	fs := newFlagSet("mcp kb")
 	dbFlags := registerDBFlags(fs)
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

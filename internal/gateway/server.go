@@ -82,6 +82,9 @@ type Server struct {
 	// Built-in knowledge-base governance
 	kb KBService
 
+	// Ops orchestration control plane
+	ops OpsService
+
 	// Authenticated proxy to the host-local database for remote clients.
 	dbProxy *dbProxy
 }
@@ -735,6 +738,30 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/sdlc/intent", s.handleSDLCIntent)
 	mux.HandleFunc("GET /api/sdlc/prompts", s.handleSDLCPromptList)
 	mux.HandleFunc("GET /api/sdlc/prompts/{id}", s.handleSDLCPromptVersions)
+
+	// Ops orchestration API.
+	mux.HandleFunc("GET /api/ops/capabilities", s.handleOpsCapabilities)
+	mux.HandleFunc("GET /api/ops/capabilities/{key}", s.handleOpsCapability)
+	mux.HandleFunc("GET /api/ops/profiles", s.handleOpsProfiles)
+	mux.HandleFunc("GET /api/ops/profiles/{key}", s.handleOpsProfile)
+	mux.HandleFunc("PUT /api/ops/profiles/{key}", s.handleOpsProfile)
+	mux.HandleFunc("GET /api/ops/playbooks", s.handleOpsPlaybooks)
+	mux.HandleFunc("POST /api/ops/playbooks", s.handleOpsPlaybooks)
+	mux.HandleFunc("GET /api/ops/playbooks/{key}", s.handleOpsPlaybook)
+	mux.HandleFunc("POST /api/ops/playbooks/{key}/versions", s.handleOpsPlaybookVersions)
+	mux.HandleFunc("PUT /api/ops/playbooks/{key}/versions/{version}", s.handleOpsPlaybookVersion)
+	mux.HandleFunc("POST /api/ops/playbooks/{key}/versions/{version}/validate", s.handleOpsPlaybookValidate)
+	mux.HandleFunc("POST /api/ops/playbooks/{key}/versions/{version}/confirm", s.handleOpsPlaybookConfirm)
+	mux.HandleFunc("GET /api/ops/runs", s.handleOpsRuns)
+	mux.HandleFunc("POST /api/ops/runs", s.handleOpsRuns)
+	mux.HandleFunc("GET /api/ops/runs/{id}", s.handleOpsRun)
+	mux.HandleFunc("POST /api/ops/runs/{id}/resume", s.handleOpsRunResume)
+	mux.HandleFunc("POST /api/ops/runs/{id}/cancel", s.handleOpsRunCancel)
+	mux.HandleFunc("GET /api/ops/runs/{id}/evidence", s.handleOpsRunEvidence)
+	mux.HandleFunc("GET /api/ops/runs/{id}/events", s.handleOpsRunEvents)
+	mux.HandleFunc("GET /api/ops/evidence/{id}", s.handleOpsEvidence)
+	mux.HandleFunc("GET /api/ops/events", s.handleOpsEvents)
+	mux.HandleFunc("POST /api/ops/gates/{id}/decide", s.handleOpsGateDecide)
 
 	// Knowledge-base governance API.
 	mux.HandleFunc("GET /api/kb/tools", s.handleKBTools)

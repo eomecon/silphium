@@ -461,24 +461,66 @@ func DefaultLibraryDir() (string, error) {
 	return filepath.Join(home, ".agent", "skills"), nil
 }
 
-// InstallLibrary copies src into library/key atomically, replacing an
-// existing install when replace is true.
-func InstallLibrary(libraryDir, key, src string, replace bool) (string, error) {
+// StagedInstall is an install that can still be rolled back. Commit removes the
+// backup of a replaced install; Rollback restores the previous directory or
+// removes the new one.
+type StagedInstall struct {
+	Dest   string
+	backup string
+	done   bool
+}
+
+// Commit makes the staged install permanent.
+func (s *StagedInstall) Commit() {
+	if s == nil || s.done {
+		return
+	}
+	s.done = true
+	if s.backup != "" {
+		_ = os.RemoveAll(s.backup)
+	}
+}
+
+// Rollback reverses the staged install.
+func (s *StagedInstall) Rollback() error {
+	if s == nil || s.done {
+		return nil
+	}
+	s.done = true
+	var errs []error
+	if err := os.RemoveAll(s.Dest); err != nil {
+		errs = append(errs, err)
+	}
+	if s.backup != "" {
+		if err := os.Rename(s.backup, s.Dest); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// StageLibrary copies src into library/key and keeps the previous install
+// aside so the caller can roll back after dependent registration succeeds.
+func StageLibrary(libraryDir, key, src string, replace bool) (*StagedInstall, error) {
 	if !ValidateKey(key) {
-		return "", fmt.Errorf("无效技能 key: %s", key)
+		return nil, fmt.Errorf("无效技能 key: %s", key)
 	}
 	if err := os.MkdirAll(libraryDir, 0o700); err != nil {
-		return "", err
+		return nil, err
 	}
 	dest := filepath.Join(libraryDir, key)
-	if _, err := os.Stat(dest); err == nil && !replace {
-		return "", fmt.Errorf("技能已安装: %s（使用 --force 覆盖）", key)
-	} else if err != nil && !os.IsNotExist(err) {
-		return "", err
+	hadDest := false
+	if _, err := os.Stat(dest); err == nil {
+		if !replace {
+			return nil, fmt.Errorf("技能已安装: %s（使用 --force 覆盖）", key)
+		}
+		hadDest = true
+	} else if !os.IsNotExist(err) {
+		return nil, err
 	}
 	tmp, err := os.MkdirTemp(libraryDir, ".install-"+key+"-")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	cleanup := true
 	defer func() {
@@ -487,26 +529,34 @@ func InstallLibrary(libraryDir, key, src string, replace bool) (string, error) {
 		}
 	}()
 	if err := CopyTree(src, tmp); err != nil {
-		return "", err
+		return nil, err
 	}
 	backup := ""
-	if _, err := os.Stat(dest); err == nil {
+	if hadDest {
 		backup = tmp + ".old"
 		if err := os.Rename(dest, backup); err != nil {
-			return "", err
+			return nil, err
 		}
 	}
 	if err := os.Rename(tmp, dest); err != nil {
 		if backup != "" {
 			_ = os.Rename(backup, dest)
 		}
-		return "", err
+		return nil, err
 	}
 	cleanup = false
-	if backup != "" {
-		_ = os.RemoveAll(backup)
+	return &StagedInstall{Dest: dest, backup: backup}, nil
+}
+
+// InstallLibrary copies src into library/key atomically, replacing an
+// existing install when replace is true.
+func InstallLibrary(libraryDir, key, src string, replace bool) (string, error) {
+	staged, err := StageLibrary(libraryDir, key, src, replace)
+	if err != nil {
+		return "", err
 	}
-	return dest, nil
+	staged.Commit()
+	return staged.Dest, nil
 }
 
 // RemoveLibrary deletes an installed skill directory.

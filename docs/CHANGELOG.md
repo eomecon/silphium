@@ -1,5 +1,10 @@
 # Changelog
 
+## 未发布
+
+- **运维编排（Ops）**：新增能力包/适配器登记、项目环境 profile、不可变剧本版本、人工确认门、Docker/本地沙箱执行、脱敏证据、追加式审计事件与并发写锁；提供 `/api/ops/*`、`silphium ops` CLI 与 `silphium mcp ops`（9 个只返回摘要信封的工具）。
+- **试点与门禁**：使用 `testdata/ops/` 夹具完成只读预检与非生产“确认→写入→验证失败→回滚”全链路试点；新增 `make check`（`fmt-check + vet + test + lint`）。使用与交接说明见 `docs/ops/README.md`，试点记录见 `docs/ops/pilot-2026-12-29.md`。
+
 ## 0.6.4 - 2026-12-28
 
 这一版为远程 Gateway 客户端补齐数据库代理能力，并新增 omp（oh-my-pi）Agent 支持。

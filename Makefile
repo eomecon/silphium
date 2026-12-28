@@ -3,6 +3,7 @@ SHELL := /bin/sh
 # This machine's shell may export a stale GOROOT; dropping it keeps `go` on the
 # toolchain that matches the installed binary.
 GO := env -u GOROOT go
+GOFMT := env -u GOROOT gofmt
 
 # Minimum toolchain. Below it the build fails with confusing "package X is not
 # in GOROOT" errors, because this machine also has a 2022-era go1.17.8 that
@@ -19,9 +20,13 @@ DB_PASS ?= root
 NS ?= silphium
 DB ?= main
 
-.PHONY: check-go db schema web-install web-build build update-local run test cover cover-check release-build release-notes release-upload eval-memory
+.PHONY: check-go fmt-check vet lint check db schema web-install web-build build update-local run test cover cover-check release-build release-notes release-upload eval-memory
 
 COVER_PROFILE ?= var/coverage.out
+
+# Packages with endpoint-gated integration tests share one local test DB and
+# migrate schema on startup; serializing them avoids concurrent schema writes.
+GO_TEST_ARGS ?= $(if $(SILPHIUM_TEST_ENDPOINT),-p 1,)
 
 # Refuse a toolchain this module cannot compile on. `go` below may be 1.17 from
 # /usr/local/go when this runs without the interactive shell's PATH.
@@ -80,7 +85,30 @@ run: build
 
 test: check-go web-build
 	$(GO) vet ./...
-	$(GO) test ./...
+	$(GO) test $(GO_TEST_ARGS) ./...
+
+fmt-check: check-go
+	@files=$$(find . -type f -name '*.go' -not -path './.git/*' -not -path './web/node_modules/*' -not -path './var/*' -not -path './dist/*' -exec $(GOFMT) -l {} +); \
+	if [ -n "$$files" ]; then \
+		echo "gofmt 未通过，请格式化以下文件：" >&2; \
+		echo "$$files" >&2; \
+		exit 1; \
+	fi
+
+vet: check-go
+	$(GO) vet ./...
+
+# Prefer golangci-lint when it is already installed locally; otherwise fall back
+# to go vet so the check gate never downloads tools from the public network.
+lint: check-go
+	@if command -v golangci-lint >/dev/null 2>&1; then \
+		golangci-lint run ./...; \
+	else \
+		echo "lint: 未找到 golangci-lint，使用 go vet ./..."; \
+		$(GO) vet ./...; \
+	fi
+
+check: fmt-check vet test lint
 
 # Unit tests with a coverage profile, then the per-package table and the
 # worst-covered functions (100% ones are left out of the function list).

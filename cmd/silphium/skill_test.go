@@ -1,8 +1,14 @@
 package main
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/eomecon/silphium/internal/ops"
 )
 
 func TestParseSkillArgsReordersFlags(t *testing.T) {
@@ -44,5 +50,33 @@ func TestParseSkillArgsErrorsAndHelpers(t *testing.T) {
 	}
 	if got := oneLine("  hello\n\tworld  "); got != "hello world" {
 		t.Fatalf("oneLine = %q", got)
+	}
+}
+
+func TestRunSkillInstallRejectsInvalidOpsManifest(t *testing.T) {
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "SKILL.md"), []byte("---\nname: demo-kit\ndescription: Demo\n---\n# Demo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "ops.toml"), []byte("api_version = \"ops.silphium/v1\"\npackage = \"demo-kit\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	library := filepath.Join(t.TempDir(), "skills")
+	t.Setenv("SILPHIUM_SKILLS_DIR", library)
+	err := runSkillInstall([]string{src, "--endpoint", "ws://127.0.0.1:1"})
+	if err == nil {
+		t.Fatal("expected invalid manifest error")
+	}
+	if !errors.Is(err, ops.ErrValidation) {
+		t.Fatalf("expected validation error, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "能力包声明无效") {
+		t.Fatalf("error lacks manifest context: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(library, "demo-kit")); !os.IsNotExist(statErr) {
+		t.Fatalf("invalid manifest polluted library: %v", statErr)
+	}
+	if entries, readErr := os.ReadDir(library); readErr == nil && len(entries) > 0 {
+		t.Fatalf("library should stay empty, got %d entries", len(entries))
 	}
 }

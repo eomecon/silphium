@@ -1,0 +1,79 @@
+{
+  "api_version": "ops.silphium/v1",
+  "key": "aws-ecs-guarded-scale",
+  "name": "AWS ECS 服务受保护扩缩容",
+  "description": "读取当前期望副本数，经人工确认后更新，并在验证失败时回滚到原值。",
+  "inputs": {
+    "type": "object",
+    "properties": {
+      "cluster": {
+        "type": "string",
+        "minLength": 1
+      },
+      "service": {
+        "type": "string",
+        "minLength": 1
+      },
+      "desired_count": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "required": ["cluster", "service", "desired_count"],
+    "additionalProperties": false
+  },
+  "steps": [
+    {
+      "id": "before",
+      "capability": "aws.ecs.describe_service",
+      "version": 1,
+      "with": {
+        "cluster": "{{params.cluster}}",
+        "service": "{{params.service}}"
+      }
+    },
+    {
+      "id": "scale",
+      "depends_on": ["before"],
+      "capability": "aws.ecs.update_service",
+      "version": 1,
+      "with": {
+        "cluster": "{{params.cluster}}",
+        "service": "{{params.service}}",
+        "desired_count": "{{params.desired_count}}"
+      },
+      "gate": {
+        "reason": "写入 ECS 服务期望副本数",
+        "risk_summary": "将服务 {{params.service}} 的期望副本数从当前值改为 {{params.desired_count}}；批准同时授权验证失败时回滚到原值。"
+      }
+    },
+    {
+      "id": "verify",
+      "depends_on": ["scale"],
+      "capability": "aws.ecs.describe_service",
+      "version": 1,
+      "with": {
+        "cluster": "{{params.cluster}}",
+        "service": "{{params.service}}"
+      },
+      "expect": {
+        "services[0].desiredCount": "{{params.desired_count}}"
+      }
+    }
+  ],
+  "on_failure": {
+    "trigger_steps": ["verify"],
+    "steps": [
+      {
+        "id": "rollback",
+        "capability": "aws.ecs.update_service",
+        "version": 1,
+        "with": {
+          "cluster": "{{params.cluster}}",
+          "service": "{{params.service}}",
+          "desired_count": "{{steps.before.output.services[0].desiredCount}}"
+        }
+      }
+    ]
+  }
+}

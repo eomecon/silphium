@@ -17,6 +17,7 @@ import (
 	"github.com/eomecon/silphium/internal/gateway"
 	"github.com/eomecon/silphium/internal/kb"
 	"github.com/eomecon/silphium/internal/memory"
+	"github.com/eomecon/silphium/internal/ops"
 	"github.com/eomecon/silphium/internal/orchestrator"
 	"github.com/eomecon/silphium/internal/service"
 	"github.com/eomecon/silphium/internal/store"
@@ -177,6 +178,15 @@ func runGatewayServer(args []string) error {
 				}
 			}()
 		}
+		if engine := attachOps(ctx, srv, db); engine != nil {
+			defer func() {
+				sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := engine.Shutdown(sctx); err != nil {
+					fmt.Printf("gateway: ops shutdown: %v\n", err)
+				}
+			}()
+		}
 		defer func() {
 			cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
@@ -256,6 +266,24 @@ func attachSDLC(ctx context.Context, srv *gateway.Server, db *store.Store) *orch
 		fmt.Printf("gateway: SDLC recovered %d interrupted work item(s) (blocked, retryable)\n", recovered)
 	}
 	srv.SetSDLCEngine(engine)
+	return engine
+}
+
+// attachOps starts the ops run engine inside the gateway process and recovers
+// unfinished runs left by a previous process.
+func attachOps(ctx context.Context, srv *gateway.Server, db *store.Store) *ops.Engine {
+	st := ops.NewStore(db)
+	ex := ops.NewExecutor(st, ops.ExecutorOptions{})
+	engine := ops.NewEngine(st, ex, ops.EngineOptions{})
+	recovered, err := engine.Init(ctx)
+	if err != nil {
+		fmt.Printf("gateway: ops disabled (init: %v)\n", err)
+		return nil
+	}
+	if recovered > 0 {
+		fmt.Printf("gateway: ops recovered %d interrupted run(s) (interrupted, resumable)\n", recovered)
+	}
+	srv.SetOps(gateway.NewLocalOpsService(st, engine))
 	return engine
 }
 

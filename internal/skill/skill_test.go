@@ -262,6 +262,86 @@ func TestCopyTreeAndInstall(t *testing.T) {
 	}
 }
 
+func TestStageLibraryRollbackAndCommit(t *testing.T) {
+	src := t.TempDir()
+	writeFile(t, filepath.Join(src, SkillFile), "---\nname: demo\n---\nnew", 0o644)
+	writeFile(t, filepath.Join(src, "new.txt"), "new", 0o644)
+	library := t.TempDir()
+
+	staged, err := StageLibrary(library, "demo", src, false)
+	if err != nil {
+		t.Fatalf("StageLibrary: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(staged.Dest, "new.txt")); err != nil {
+		t.Fatalf("staged file missing: %v", err)
+	}
+	if err := staged.Rollback(); err != nil {
+		t.Fatalf("Rollback new install: %v", err)
+	}
+	if _, err := os.Stat(staged.Dest); !os.IsNotExist(err) {
+		t.Fatalf("rolled back new install still exists: %v", err)
+	}
+	if err := staged.Rollback(); err != nil {
+		t.Fatalf("second Rollback should be no-op: %v", err)
+	}
+
+	installed, err := InstallLibrary(library, "demo", src, false)
+	if err != nil {
+		t.Fatalf("InstallLibrary: %v", err)
+	}
+	prev := t.TempDir()
+	writeFile(t, filepath.Join(prev, SkillFile), "---\nname: demo\n---\nold", 0o644)
+	writeFile(t, filepath.Join(prev, "old.txt"), "old", 0o644)
+	if err := CopyTree(prev, installed); err != nil {
+		t.Fatalf("seed previous install: %v", err)
+	}
+
+	updatedSrc := t.TempDir()
+	writeFile(t, filepath.Join(updatedSrc, SkillFile), "---\nname: demo\n---\nupdated", 0o644)
+	writeFile(t, filepath.Join(updatedSrc, "updated.txt"), "updated", 0o644)
+	replacement, err := StageLibrary(library, "demo", updatedSrc, true)
+	if err != nil {
+		t.Fatalf("StageLibrary replace: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(replacement.Dest, "updated.txt")); err != nil {
+		t.Fatalf("replacement file missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(replacement.Dest, "old.txt")); !os.IsNotExist(err) {
+		t.Fatalf("old file should not exist in replacement: %v", err)
+	}
+	if err := replacement.Rollback(); err != nil {
+		t.Fatalf("Rollback replacement: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(replacement.Dest, "old.txt")); err != nil {
+		t.Fatalf("previous install not restored: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(replacement.Dest, "updated.txt")); !os.IsNotExist(err) {
+		t.Fatalf("replacement file still present after rollback: %v", err)
+	}
+
+	replacement, err = StageLibrary(library, "demo", updatedSrc, true)
+	if err != nil {
+		t.Fatalf("StageLibrary replace for commit: %v", err)
+	}
+	backup := replacement.backup
+	if _, err := os.Stat(backup); err != nil {
+		t.Fatalf("expected backup dir: %v", err)
+	}
+	replacement.Commit()
+	if _, err := os.Stat(backup); !os.IsNotExist(err) {
+		t.Fatalf("backup not removed after commit: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(replacement.Dest, "updated.txt")); err != nil {
+		t.Fatalf("committed replacement missing: %v", err)
+	}
+	if err := replacement.Rollback(); err != nil {
+		t.Fatalf("rollback after commit should be no-op: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(replacement.Dest, "updated.txt")); err != nil {
+		t.Fatalf("commit should make rollback a no-op: %v", err)
+	}
+}
+
 func TestCopyTreeRejectsUnsafeEntries(t *testing.T) {
 	src := t.TempDir()
 	writeFile(t, filepath.Join(src, SkillFile), "---\nname: demo\n---\n", 0o644)
