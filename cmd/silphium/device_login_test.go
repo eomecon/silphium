@@ -37,6 +37,15 @@ func newFakeDeviceGateway(t *testing.T, authRequired, deviceLogin bool) *fakeDev
 		issuedToken:  "sph_fake_issued_token",
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":     "ok",
+			"uptime":     "1s",
+			"requests":   0,
+			"compressed": 0,
+		})
+	})
 	mux.HandleFunc("/auth/status", func(w http.ResponseWriter, r *http.Request) {
 		if f.statusMissing {
 			http.NotFound(w, r)
@@ -160,7 +169,22 @@ func TestDeviceLoginClientUnsupported(t *testing.T) {
 	}))
 	defer ts.Close()
 	var out bytes.Buffer
-	if _, err := deviceLogin(context.Background(), ts.URL, "laptop", &out); err == nil || !contains(err.Error(), "不支持") {
+	// A server that is not a Silphium Gateway gets the clearer wrong-address
+	// diagnosis instead of "older gateway".
+	if _, err := deviceLogin(context.Background(), ts.URL, "laptop", &out); err == nil || !contains(err.Error(), "不是 Silphium Gateway") {
+		t.Fatalf("err = %v, want wrong-address error", err)
+	}
+
+	// A real (old) Silphium Gateway without device endpoints reports the
+	// unsupported-version message.
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok","uptime":"1s","requests":0,"compressed":0}`))
+	})
+	ts2 := httptest.NewServer(mux)
+	defer ts2.Close()
+	if _, err := deviceLogin(context.Background(), ts2.URL, "laptop", &out); err == nil || !contains(err.Error(), "不支持") {
 		t.Fatalf("err = %v, want unsupported-device-login error", err)
 	}
 }
@@ -252,6 +276,32 @@ func TestResolveRemoteGatewayToken(t *testing.T) {
 		}
 		if !contains(out.String(), "--gateway-token") {
 			t.Errorf("output missing fallback hint:\n%s", out.String())
+		}
+	})
+
+	t.Run("wrong address is rejected with a clear error", func(t *testing.T) {
+		// A web server that is not a Silphium Gateway (e.g. the wrong host).
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/health" {
+				// Another service's health payload must not be mistaken for
+				// a Silphium Gateway.
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"status":"ok"}`))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer ts.Close()
+		cfg := service.DefaultConfig()
+		var out bytes.Buffer
+		_, err := resolveRemoteGatewayToken(context.Background(), cfg, ts.URL, "laptop", &out)
+		if err == nil {
+			t.Fatal("wrong address should error")
+		}
+		for _, want := range []string{"不是 Silphium Gateway", ts.URL, "--gateway", "20188"} {
+			if !contains(err.Error(), want) {
+				t.Errorf("err = %v, want contains %q", err, want)
+			}
 		}
 	})
 

@@ -81,6 +81,9 @@ type Server struct {
 
 	// Built-in knowledge-base governance
 	kb KBService
+
+	// Authenticated proxy to the host-local database for remote clients.
+	dbProxy *dbProxy
 }
 
 // ChatStore is the subset of store.Store that chat handlers need.
@@ -700,6 +703,10 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/chat/cli-profiles", s.handleChatCLIProfiles)
 	mux.HandleFunc("POST /api/chat/switch-cli", s.handleChatSwitchCLI)
 	mux.HandleFunc("GET /api/chat/directories", s.listDirectory)
+
+	// Remote client database proxy (authenticated by the gateway guard).
+	mux.HandleFunc("GET /api/remote/db/health", s.handleRemoteDBHealth)
+	mux.HandleFunc("POST /api/remote/db/rpc", s.handleRemoteDBRPC)
 
 	// Debug capture API.
 	mux.HandleFunc("GET /api/debug/calls", s.handleDebugCalls)

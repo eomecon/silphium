@@ -144,6 +144,15 @@ func runGatewayServer(args []string) error {
 	defer stop()
 
 	srv := gateway.NewServer(gwCfg)
+	// Remote clients route their database RPCs through the gateway so their
+	// sessions, memory, compaction and audit rows live in this host's database.
+	srv.SetDBProxy(gateway.DBProxyConfig{
+		Endpoint:  cfg.DB.Bind,
+		Username:  cfg.DB.User,
+		Password:  cfg.DB.Pass,
+		Namespace: cfg.DB.NS,
+		Database:  cfg.DB.DB,
+	})
 
 	if db := attachUsageStore(ctx, srv, cfg); db != nil {
 		chatCore := srv.BuildChatCore()

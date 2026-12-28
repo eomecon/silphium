@@ -19,7 +19,7 @@ import (
 
 // supportedAgents are the agents `silphium setup` can point at the gateway, in
 // the order they are configured by default.
-var supportedAgents = []string{"claude", "codex", "opencode", "qodercn", "hermes", "dsh"}
+var supportedAgents = []string{"claude", "codex", "opencode", "qodercn", "hermes", "dsh", "omp"}
 
 // agentFlag collects --agent values. The flag is repeatable and each value may
 // also be a comma-separated list, e.g. `--agent claude,codex`.
@@ -47,6 +47,9 @@ func (a *agentFlag) Set(raw string) error {
 		}
 		if name == "hermes-agent" {
 			name = "hermes"
+		}
+		if name == "oh-my-pi" {
+			name = "omp"
 		}
 		if !isSupportedAgent(name) {
 			return fmt.Errorf("未知 agent %q（可选：%s）", strings.TrimSpace(part), strings.Join(supportedAgents, "、"))
@@ -83,7 +86,7 @@ func hasString(list []string, want string) bool {
 //  3. start DB (if not already running; local gateway mode only)
 //  4. apply schema (embedded migrations; local gateway mode only)
 //  5. start Gateway (which also ensures DB; skipped for a shared gateway)
-//  6. point Claude Code, Codex, opencode, Qoder CN, Hermes and dsh config files at the Gateway
+//  6. point Claude Code, Codex, opencode, Qoder CN, Hermes, dsh and omp config files at the Gateway
 //
 // When the machine is configured to use a shared/remote gateway (gateway.url),
 // steps 2-4 are skipped: the remote gateway owns its database and schema, so
@@ -91,9 +94,9 @@ func hasString(list []string, want string) bool {
 // It is idempotent: every step checks the current state first.
 func runSetup(args []string) error {
 	fs := newFlagSet("setup")
-	skipAgents := fs.Bool("no-agents", false, "skip updating Claude Code / Codex / opencode / Qoder CN / Hermes / dsh config files")
+	skipAgents := fs.Bool("no-agents", false, "skip updating Claude Code / Codex / opencode / Qoder CN / Hermes / dsh / omp config files")
 	var agents agentFlag
-	fs.Var(&agents, "agent", "only configure these agents: claude, codex, opencode, qodercn, hermes, dsh (repeatable or comma-separated)")
+	fs.Var(&agents, "agent", "only configure these agents: claude, codex, opencode, qodercn, hermes, dsh, omp (repeatable or comma-separated)")
 	gatewayHost := fs.String("gateway-host", "", "Gateway 监听地址写入配置，远程访问用 0.0.0.0")
 	gatewayFlag := fs.String("gateway", "", "Gateway 地址；多台电脑共享远程 Gateway 时指定（如 http://192.168.1.10:20188），本机地址则恢复本地 Gateway")
 	gatewayToken := fs.String("gateway-token", "", "Gateway 共享访问 token；服务端与客户端填同一个即可，显式传空字符串可清除")
@@ -486,7 +489,7 @@ func isLocalGatewayURL(raw string, cfg *service.Config) bool {
 // When token is non-empty the agent is also configured to present it to the
 // gateway (Claude ANTHROPIC_AUTH_TOKEN, Codex experimental_bearer_token,
 // opencode/Qoder apiKey, Hermes key_env/api_key with ~/.hermes/.env, dsh
-// apiKeyEnv with ~/.dsh/.credentials.yaml).
+// apiKeyEnv with ~/.dsh/.credentials.yaml, omp apiKey in ~/.omp/agent/models.yml).
 func configureAgents(gwURL, token string, agents []string) (updated, skipped []string, err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -547,6 +550,16 @@ func configureAgents(gwURL, token string, agents []string) (updated, skipped []s
 			}
 		case "dsh":
 			u, s, err := configureDsh(home, gwURL, token)
+			if err != nil {
+				return nil, nil, err
+			}
+			if u != "" {
+				updated = append(updated, u)
+			} else {
+				skipped = append(skipped, s)
+			}
+		case "omp":
+			u, s, err := configureOmp(home, gwURL, token)
 			if err != nil {
 				return nil, nil, err
 			}

@@ -64,12 +64,56 @@ func probeGatewayAuth(ctx context.Context, gatewayBase string) (gatewayAuthStatu
 		return status, errAuthStatusUnsupported
 	}
 	if resp.StatusCode != http.StatusOK {
-		return status, fmt.Errorf("gateway /auth/status returned HTTP %d", resp.StatusCode)
+		return status, fmt.Errorf("%s/auth/status 返回 HTTP %d", strings.TrimRight(gatewayBase, "/"), resp.StatusCode)
 	}
 	if err := json.Unmarshal(body, &status); err != nil {
-		return status, fmt.Errorf("decode /auth/status: %w", err)
+		return status, fmt.Errorf("%s/auth/status 返回的不是 Silphium Gateway 响应（地址可能指向了其他服务）: %w", strings.TrimRight(gatewayBase, "/"), err)
 	}
 	return status, nil
+}
+
+// probeGatewayIdentity checks GET /health and reports whether the address
+// serves a Silphium Gateway. Older gateways may lack /auth/status, but the
+// /health payload (status + uptime/requests/compressed) has been stable.
+// A bool false with nil error means the server responded but is not a Silphium
+// Gateway; a non-nil error means the request itself failed.
+func probeGatewayIdentity(ctx context.Context, gatewayBase string) (bool, error) {
+	base := strings.TrimRight(gatewayBase, "/")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/health", nil)
+	if err != nil {
+		return false, err
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
+	if resp.StatusCode != http.StatusOK {
+		return false, nil
+	}
+	var health map[string]interface{}
+	if err := json.Unmarshal(body, &health); err != nil {
+		return false, nil
+	}
+	if _, ok := health["status"]; !ok {
+		return false, nil
+	}
+	for _, key := range []string{"uptime", "requests", "compressed"} {
+		if _, ok := health[key]; ok {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// notGatewayError explains that an address answered HTTP but does not look
+// like a Silphium Gateway, pointing at the usual causes: wrong host/port or a
+// reverse proxy that does not route the gateway root path.
+func notGatewayError(gatewayBase string) error {
+	base := strings.TrimRight(gatewayBase, "/")
+	return fmt.Errorf("地址 %s 不是 Silphium Gateway：%s/auth/status 返回 404，%s/health 也不是网关响应；请检查 --gateway 地址与端口（如 http://主机IP:20188），经反向代理时确认根路径转发到网关", base, base, base)
 }
 
 func postDeviceJSON(ctx context.Context, client *http.Client, url string, payload interface{}, out interface{}) (int, error) {
@@ -125,6 +169,10 @@ func deviceLogin(ctx context.Context, gatewayBase, deviceName string, out io.Wri
 		return "", fmt.Errorf("发起 device_code 登录失败: %w", err)
 	}
 	if status == http.StatusNotFound {
+		isGW, herr := probeGatewayIdentity(ctx, base)
+		if herr == nil && !isGW {
+			return "", notGatewayError(base)
+		}
 		return "", fmt.Errorf("远程网关不支持 device_code 登录（版本较旧），请使用 --gateway-token <token>")
 	}
 	if status != http.StatusOK {
@@ -249,7 +297,14 @@ func probeGatewayToken(ctx context.Context, gatewayBase, token string) (bool, er
 func resolveRemoteGatewayToken(ctx context.Context, cfg *service.Config, gatewayURL, deviceName string, out io.Writer) (bool, error) {
 	status, err := probeGatewayAuth(ctx, gatewayURL)
 	if errors.Is(err, errAuthStatusUnsupported) {
-		_, _ = fmt.Fprintln(out, "- gateway: 远程网关不支持 device_code 探测；如需要鉴权请用 --gateway-token 指定")
+		isGW, herr := probeGatewayIdentity(ctx, gatewayURL)
+		if herr != nil {
+			return false, fmt.Errorf("连接远程 Gateway %s 失败: %w", gatewayURL, herr)
+		}
+		if !isGW {
+			return false, notGatewayError(gatewayURL)
+		}
+		_, _ = fmt.Fprintln(out, "- gateway: 远程 Gateway 版本较旧，不支持 /auth/status 探测；如需鉴权请用 --gateway-token <token>")
 		return false, nil
 	}
 	if err != nil {

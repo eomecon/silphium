@@ -127,7 +127,7 @@ prune 参数:
   --no-export   不导出备份（默认写 var/archive/<session-id>.jsonl.gz）
 
 setup 参数:
-  --agent       只配置指定 agent：claude、codex、opencode、qodercn、hermes、dsh（可重复或逗号分隔，默认全部）
+  --agent       只配置指定 agent：claude、codex、opencode、qodercn、hermes、dsh、omp（可重复或逗号分隔，默认全部）
   --no-agents   跳过修改 agent 配置
   --gateway-host  Gateway 监听地址写入配置；远程访问用 0.0.0.0（本机 agent 仍连 127.0.0.1）
   --gateway      Gateway 地址；多台电脑共享远程 Gateway 时指定（如 http://192.168.1.10:20188），
@@ -504,6 +504,12 @@ func runChat(args []string) error {
 	if *maxTurns <= 0 {
 		return errors.New("--max-turns 必须是正整数")
 	}
+	endpointExplicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "endpoint" {
+			endpointExplicit = true
+		}
+	})
 	// One place decides what a valid start looks like: --resume, --new and
 	// --session contradict each other, and naming the pair is what tells the
 	// user which flag to drop.
@@ -520,9 +526,31 @@ func runChat(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	s, err := store.Open(ctx, db.config())
-	if err != nil {
-		return err
+	var s *store.Store
+	if chatUsesRemoteGateway(endpointExplicit) {
+		base, token, _ := remoteGatewayConfig()
+		ok, authFailure, reason := probeRemoteDBProxy(ctx, base, token)
+		if authFailure {
+			return fmt.Errorf("远程 Gateway 数据库代理鉴权失败：%s", reason)
+		}
+		if !ok {
+			_, _ = fmt.Fprintf(os.Stderr, "远程 Gateway 未提供数据库代理（%s），降级为本地会话文件；记忆、上下文压缩与审计暂不可用（升级远程主机上的 silphium Gateway 后可启用）。\n", reason)
+			return runRemoteChat(ctx, opts, *maxTurns, *plain, *echoOnly, *echoDelay, *yes, stdinTTY, stdoutTTY)
+		}
+		remoteCfg := db.config()
+		remoteCfg.GatewayURL = base
+		remoteCfg.GatewayToken = token
+		var err error
+		s, err = store.Open(ctx, remoteCfg)
+		if err != nil {
+			return err
+		}
+	} else {
+		var err error
+		s, err = store.Open(ctx, db.config())
+		if err != nil {
+			return err
+		}
 	}
 	defer func() { _ = s.Close(ctx) }()
 
@@ -611,10 +639,21 @@ func stdoutIsTerminal() bool { return term.IsTerminal(os.Stdout.Fd()) }
 // interface differs, which is why the model wiring is built by the shared
 // wireModel.
 func runTUI(ctx context.Context, s *store.Store, memories *memory.Memory, opts cli.ChatOptions, maxTurns int, yes bool) error {
+	app := &cli.App{Store: s, In: os.Stdin, MaxTurns: maxTurns, Memories: memories}
+	return runTUIWith(ctx, app, opts, yes, func(app *cli.App, approve func(context.Context, tools.Approval) (tools.Decision, error)) (llm.Config, error) {
+		return wireModel(app, s, memories, approve, maxTurns)
+	})
+}
+
+// runTUIWith runs the interactive terminal over an already configured App and
+// a wire callback that attaches that App's model/core. Keeping the callback
+// separate is what lets the local SurrealDB path and the remote-Gateway client
+// path share one terminal program.
+func runTUIWith(ctx context.Context, app *cli.App, opts cli.ChatOptions, yes bool, wire func(*cli.App, func(context.Context, tools.Approval) (tools.Decision, error)) (llm.Config, error)) error {
 	// The writer stands in for the terminal: cli.App writes to it, and it
 	// merges deltas into messages for the program.
 	w := tui.NewWriter()
-	app := &cli.App{Store: s, In: os.Stdin, Out: w, MaxTurns: maxTurns, Memories: memories}
+	app.Out = w
 	session, resumed, err := app.OpenSession(ctx, opts)
 	if err != nil {
 		return err
@@ -625,17 +664,21 @@ func runTUI(ctx context.Context, s *store.Store, memories *memory.Memory, opts c
 	if !yes {
 		approve = model.Approver()
 	}
-	cfg, err := wireModel(app, s, memories, approve, maxTurns)
+	cfg, err := wire(app, approve)
 	if err != nil {
 		return err
 	}
-	model.SetHeader(cfg.Model, app.Compactor.TokenBudget())
+	budget := 0
+	if app.Compactor != nil {
+		budget = app.Compactor.TokenBudget()
+	}
+	model.SetHeader(cfg.Model, budget)
 
 	// The banner goes straight to stdout: the program has not drawn yet, so
 	// this is exactly where the first line of scrollback belongs.
 	if resumed {
 		_, _ = fmt.Fprintf(os.Stdout, "续会话 %s「%s」，已存 %d 轮\n",
-			session.ID, cli.DisplayTitle(session.Title), turnCount(ctx, s, session.ID))
+			session.ID, cli.DisplayTitle(session.Title), turnCount(ctx, app.Store, session.ID))
 	} else {
 		_, _ = fmt.Fprintf(os.Stdout, "新会话 %s\n", session.ID)
 	}
@@ -654,7 +697,7 @@ func runTUI(ctx context.Context, s *store.Store, memories *memory.Memory, opts c
 
 // turnCount is the resume banner's number; a failed read prints zero rather
 // than stopping the program over a label.
-func turnCount(ctx context.Context, s *store.Store, sessionID string) int {
+func turnCount(ctx context.Context, s cli.Store, sessionID string) int {
 	turns, err := s.Turns(ctx, sessionID)
 	if err != nil {
 		return 0

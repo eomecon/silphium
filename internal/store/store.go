@@ -43,10 +43,20 @@ type Config struct {
 	Password  string
 	Namespace string
 	Database  string
+	// GatewayURL, when non-empty, routes all database traffic through the
+	// Gateway's authenticated database proxy (<GatewayURL>/api/remote/db)
+	// instead of dialing Endpoint. The Gateway host signs in to its own
+	// SurrealDB with its own credentials and selects its own namespace and
+	// database, so Username/Password/Namespace/Database are ignored in this
+	// mode apart from being shown in Config().
+	GatewayURL   string
+	GatewayToken string
 }
 
 func (c Config) withDefaults() Config {
-	if c.Endpoint == "" {
+	if strings.TrimSpace(c.GatewayURL) != "" {
+		c.Endpoint = RemoteDBProxyURL(c.GatewayURL)
+	} else if c.Endpoint == "" {
 		c.Endpoint = "ws://127.0.0.1:20180"
 	}
 	if c.Namespace == "" {
@@ -154,17 +164,26 @@ type Store struct {
 func Open(ctx context.Context, cfg Config) (*Store, error) {
 	cfg = cfg.withDefaults()
 
-	db, err := surrealdb.FromEndpointURLString(ctx, cfg.Endpoint)
-	if err != nil {
-		return nil, fmt.Errorf("连接 %s 失败: %w", cfg.Endpoint, err)
-	}
-
-	if cfg.Username != "" {
-		auth := &surrealdb.Auth{Username: cfg.Username, Password: cfg.Password}
-		if _, err := db.SignIn(ctx, auth); err != nil {
-			_ = db.Close(ctx)
-			return nil, fmt.Errorf("登录失败: %w", err)
+	viaGateway := strings.TrimSpace(cfg.GatewayURL) != ""
+	var db *surrealdb.DB
+	var err error
+	if viaGateway {
+		db, err = openViaGateway(ctx, cfg)
+	} else {
+		db, err = surrealdb.FromEndpointURLString(ctx, cfg.Endpoint)
+		if err != nil {
+			return nil, fmt.Errorf("连接 %s 失败: %w", cfg.Endpoint, err)
 		}
+		if cfg.Username != "" {
+			auth := &surrealdb.Auth{Username: cfg.Username, Password: cfg.Password}
+			if _, err := db.SignIn(ctx, auth); err != nil {
+				_ = db.Close(ctx)
+				return nil, fmt.Errorf("登录失败: %w", err)
+			}
+		}
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	if err := db.Use(ctx, cfg.Namespace, cfg.Database); err != nil {
