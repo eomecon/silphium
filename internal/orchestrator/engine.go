@@ -1066,6 +1066,31 @@ func (e *Engine) resolveBot(ctx context.Context, role sdlc.BotRole) (sdlc.Bot, e
 	return sdlc.Bot{}, fmt.Errorf("没有可用角色 %s 的 Bot", role)
 }
 
+// appendBuiltinKBSkill gives every SDLC stage the built-in KB skill when it is
+// registered, unless the bot already bound that key. Missing rows/files are
+// skipped so older databases and unit-test stores keep running.
+func (e *Engine) appendBuiltinKBSkill(ctx context.Context, keys []string, skills []driver.Skill, refs []prompt.SkillRef) ([]driver.Skill, []prompt.SkillRef) {
+	for _, key := range keys {
+		if key == driver.SilphiumKBSkillKey {
+			return skills, refs
+		}
+	}
+	sk, err := e.store.SDLCSkill(ctx, driver.SilphiumKBSkillKey)
+	if err != nil {
+		return skills, refs
+	}
+	dir := strings.TrimSpace(sk.Path)
+	if dir == "" {
+		return skills, refs
+	}
+	if _, err := os.Stat(filepath.Join(dir, "SKILL.md")); err != nil {
+		return skills, refs
+	}
+	skills = append(skills, driver.Skill{Key: sk.Key, Dir: dir})
+	refs = append(refs, prompt.SkillRef{Key: sk.Key, Name: sk.Name, Description: sk.Description, Path: dir})
+	return skills, refs
+}
+
 func (e *Engine) resolveBotSkills(ctx context.Context, keys []string) ([]driver.Skill, []prompt.SkillRef, error) {
 	skills := make([]driver.Skill, 0, len(keys))
 	refs := make([]prompt.SkillRef, 0, len(keys))
@@ -1262,6 +1287,7 @@ func (e *Engine) runStage(ctx context.Context, item sdlc.WorkItem, wf sdlc.Workf
 		e.abortStage(pctx, item, sr, task, "", "解析 Bot 技能失败: "+err.Error())
 		return resultBlocked
 	}
+	skills, skillRefs = e.appendBuiltinKBSkill(pctx, b.SkillKeys, skills, skillRefs)
 	mcp, err := e.resolveMCP(pctx)
 	if err != nil {
 		e.abortStage(pctx, item, sr, task, "", "解析 MCP 工具失败: "+err.Error())
@@ -1315,6 +1341,9 @@ func (e *Engine) runStage(ctx context.Context, item sdlc.WorkItem, wf sdlc.Workf
 		Prompt: snap.Rendered, Cwd: item.Workspace, SessionID: resumeSession,
 		Model: profile.Model, PermissionMode: profile.PermissionMode,
 		AllowedTools: b.AllowedTools, Skills: skills, MCP: mcp, ConfigScope: b.Key,
+		Actor: driver.Actor{
+			BotKey: b.Key, WorkItemID: item.ID, StageRunID: sr.ID, DispatchID: d.ID,
+		},
 		Timeout: time.Duration(timeoutSeconds) * time.Second,
 	})
 	if err != nil {

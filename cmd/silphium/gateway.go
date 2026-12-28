@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -14,6 +15,8 @@ import (
 	"github.com/eomecon/silphium/internal/driver"
 	"github.com/eomecon/silphium/internal/driver/qodercn"
 	"github.com/eomecon/silphium/internal/gateway"
+	"github.com/eomecon/silphium/internal/kb"
+	"github.com/eomecon/silphium/internal/memory"
 	"github.com/eomecon/silphium/internal/orchestrator"
 	"github.com/eomecon/silphium/internal/service"
 	"github.com/eomecon/silphium/internal/store"
@@ -144,8 +147,18 @@ func runGatewayServer(args []string) error {
 
 	if db := attachUsageStore(ctx, srv, cfg); db != nil {
 		chatCore := srv.BuildChatCore()
-		srv.SetChatDeps(db, chatCore, nil)
+		srv.SetChatDeps(db, chatCore, memory.New(db))
+		srv.SetChatExtractor(srv.BuildChatExtractor())
 		srv.SetChatAgent(qodercn.New(""))
+		srv.SetKB(kb.New(db))
+		if err := db.EnsureBuiltinKBMCPServer(ctx, kbMCPCommand()); err != nil {
+			fmt.Printf("gateway: silphium-kb MCP server registration skipped (%v)\n", err)
+		}
+		if skillDir, err := kb.BuiltinSkillDir(filepath.Join(service.HomeDir(), ".silphium", "skills")); err != nil {
+			fmt.Printf("gateway: silphium-kb skill files skipped (%v)\n", err)
+		} else if err := db.EnsureBuiltinKBSkill(ctx, skillDir); err != nil {
+			fmt.Printf("gateway: silphium-kb skill registration skipped (%v)\n", err)
+		}
 		if engine := attachSDLC(ctx, srv, db); engine != nil {
 			defer func() {
 				sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

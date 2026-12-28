@@ -139,6 +139,53 @@ var builtinWorkflows = []Workflow{
 			},
 		},
 	},
+	{
+		Key:         "maintenance",
+		Name:        "知识库维护",
+		Description: "知识库盘点 → 治理执行 → 复核",
+		Type:        TypeMaintenance,
+		Version:     1,
+		Start:       StageRequirement,
+		Stages: []StageDefinition{
+			{
+				Stage:     StageRequirement,
+				Name:      "知识库盘点",
+				Role:      RoleCoordinator,
+				TaskTitle: "盘点知识库并给出治理清单",
+				Instructions: "使用 silphium-kb 的只读工具做一次盘点：kb_stats、kb_stale、kb_conflicts，以及 kb_tidy（默认 apply=false）。" +
+					"汇总候选、冲突、陈旧和近义聚类，按优先级给出治理清单。本阶段不要执行任何修改。输出 JSON 契约。",
+				Transitions: map[StageOutcome]StageName{
+					OutcomePass:     StageImplementation,
+					OutcomeRejected: StageDone,
+				},
+			},
+			{
+				Stage:     StageImplementation,
+				Name:      "执行治理",
+				Role:      RoleDeveloper,
+				TaskTitle: "执行知识库治理",
+				Instructions: "依据上一阶段的治理清单调用 silphium-kb 治理工具：先读后改，所有变更必须填写清晰的 reason 并带上 rev；" +
+					"优先 kb_merge/kb_edit/kb_adopt/kb_drop/kb_pin/kb_forget，最后可用 kb_tidy(apply=true) 合并近义重复。" +
+					"完成后用 kb_stats/kb_events 核对结果，并在 summary 中用 [kb:<id>] 引用受影响的条目。不要修改代码。输出 JSON 契约。",
+				Transitions: map[StageOutcome]StageName{
+					OutcomePass:             StageReview,
+					OutcomeChangesRequested: StageReview,
+				},
+			},
+			{
+				Stage:     StageReview,
+				Name:      "治理复核",
+				Role:      RoleReviewer,
+				TaskTitle: "复核知识库治理",
+				Instructions: "核对 kb_events 与 kb_stats：每条治理变更是否可归因、理由是否充分，是否遗留冲突或误删。" +
+					"通过输出 pass；发现问题输出 changes_requested 并列出具体条目与原因。不要直接修改知识库。输出 JSON 契约。",
+				Transitions: map[StageOutcome]StageName{
+					OutcomePass:             StageDone,
+					OutcomeChangesRequested: StageImplementation,
+				},
+			},
+		},
+	},
 }
 
 // BuiltinWorkflows returns copies of the built-in workflow definitions.

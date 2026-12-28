@@ -242,7 +242,7 @@ func (m *Memory) Tidy(ctx context.Context, ids []string, scope, typ, content str
 			continue
 		}
 		if _, err := store.QueryMany[row](ctx, m.store,
-			`UPDATE type::record($id) SET status = 'stale', superseded_by = type::record($new);`,
+			`UPDATE type::record($id) SET status = 'stale', superseded_by = type::record($new), rev = rev + 1;`,
 			map[string]any{"id": member.ID, "new": newID}); err != nil {
 			return "", fmt.Errorf("作废旧条目 %s 失败: %w", member.ID, err)
 		}

@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -427,6 +428,19 @@ func withoutTurn(turns []store.Turn, id string) []store.Turn {
 	return out
 }
 
+// recordTurnMemories stores which memories this turn's prompt carried. It is
+// best effort: a missed write only shortens the L0 attribution denominator,
+// it must not fail a reply the user already asked for.
+func (s *Server) recordTurnMemories(ctx context.Context, turnID string, memories []core.Item) {
+	ids := make([]string, 0, len(memories))
+	for _, item := range memories {
+		if item.ID != "" {
+			ids = append(ids, item.ID)
+		}
+	}
+	_ = s.store.SetTurnMemories(context.WithoutCancel(ctx), turnID, ids)
+}
+
 // streamChatTurn streams the assistant response via SSE.
 func (s *Server) streamChatTurn(w http.ResponseWriter, r *http.Request, sess store.Session, userTurn store.Turn) {
 	flusher, ok := w.(http.Flusher)
@@ -480,6 +494,8 @@ func (s *Server) streamChatTurn(w http.ResponseWriter, r *http.Request, sess sto
 			s.writeSSEError(w, flusher, err)
 			return
 		}
+		s.recordTurnMemories(ctx, userTurn.ID, memories)
+		s.logInjected(ctx, sess, userTurn, userTurn.Content, memories)
 	}
 
 	input := core.Input{
@@ -527,6 +543,8 @@ func (s *Server) streamChatTurn(w http.ResponseWriter, r *http.Request, sess sto
 					"turn_id": assistantTurn.ID,
 					"seq":     assistantTurn.Seq,
 				})
+				s.attributeReply(ctx, sess, userTurn, assistantContent.String())
+				s.scheduleExtraction(sess, userTurn, assistantContent.String())
 			} else {
 				s.writeSSEEvent(w, flusher, "error", map[string]any{
 					"message": ev.Message,
@@ -583,6 +601,8 @@ func (s *Server) syncChatTurn(w http.ResponseWriter, r *http.Request, sess store
 			writeAPIError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		s.recordTurnMemories(ctx, userTurn.ID, memories)
+		s.logInjected(ctx, sess, userTurn, userTurn.Content, memories)
 	}
 
 	input := core.Input{
@@ -629,6 +649,8 @@ func (s *Server) syncChatTurn(w http.ResponseWriter, r *http.Request, sess store
 		writeAPIError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.attributeReply(ctx, sess, userTurn, assistantTurn.Content)
+	s.scheduleExtraction(sess, userTurn, assistantTurn.Content)
 
 	writeAPIJSON(w, http.StatusOK, map[string]any{
 		"turn": chatTurn{

@@ -219,7 +219,7 @@ func (d *Driver) stageConfig(req driver.Request) (string, error) {
 	if err := syncSkillLinks(filepath.Join(stage, "skills"), req.Skills); err != nil {
 		return "", err
 	}
-	if err := syncMCPConfig(filepath.Join(stage, "mcp.json"), req.MCP); err != nil {
+	if err := syncMCPConfig(filepath.Join(stage, "mcp.json"), req.MCP, req.Actor); err != nil {
 		return "", err
 	}
 	return stage, nil
@@ -238,7 +238,7 @@ type mcpConfigServer struct {
 	Headers map[string]string `json:"headers,omitempty"`
 }
 
-func syncMCPConfig(path string, servers []driver.MCP) error {
+func syncMCPConfig(path string, servers []driver.MCP, actor driver.Actor) error {
 	if len(servers) == 0 {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("清理 MCP 配置失败: %w", err)
@@ -251,10 +251,23 @@ func syncMCPConfig(path string, servers []driver.MCP) error {
 		if !validSkillName(key) {
 			return fmt.Errorf("MCP 服务 key %q 无效", server.Key)
 		}
+		env := copyEnv(server.Env)
+		if key == driver.SilphiumKBServerKey {
+			delete(env, driver.ActorEnv)
+			if value := actor.EnvValue(); value != "" {
+				if env == nil {
+					env = map[string]string{}
+				}
+				env[driver.ActorEnv] = value
+			}
+		}
+		if len(env) == 0 {
+			env = nil
+		}
 		cfg.MCPServers[key] = mcpConfigServer{
 			Type: strings.TrimSpace(server.Transport), Command: strings.TrimSpace(server.Command),
 			Args: server.Args, URL: strings.TrimSpace(server.URL),
-			Env: server.Env, Headers: server.Headers,
+			Env: env, Headers: server.Headers,
 		}
 	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
@@ -282,6 +295,17 @@ func syncMCPConfig(path string, servers []driver.MCP) error {
 		return fmt.Errorf("替换 MCP 配置失败: %w", err)
 	}
 	return nil
+}
+
+func copyEnv(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 func stageScope(value string) string {

@@ -17,7 +17,7 @@ var requiredTables = []string{
 	"project", "bot", "agent_driver_profile", "workflow_template", "work_item",
 	"stage_run", "task", "gate", "artifact", "dispatch", "dispatch_event",
 	"inbox_message", "prompt_template", "prompt_version", "skill", "mcp_server",
-	"debug_call", "debug_feedback",
+	"debug_call", "debug_feedback", "kb_event",
 }
 
 // requiredAnalyzers are the analyzers fulltext indexes depend on.
@@ -27,10 +27,10 @@ var requiredAnalyzers = []string{"zh", "en"}
 var requiredIndexes = map[string][]string{
 	"session":   {"session_created_at"},
 	"turn":      {"turn_session_seq", "turn_content_ft"},
-	"attach":    {"attach_turn"},
+	"attach":    {"attach_turn", "attach_doc", "attach_sha256"},
 	"run_event": {"run_event_run_seq"},
 	"memory":    {"memory_dedupe", "memory_content_ft"},
-	"doc":       {"doc_title_ft", "doc_body_ft"},
+	"doc":       {"doc_title_ft", "doc_body_ft", "doc_scope_status", "doc_project", "doc_created_at"},
 	"task_run":  {"task_run_session", "task_run_turn"},
 	// 0012: one locked row per session is enforced by this unique index.
 	"conversation_summary": {"conversation_summary_locked_slot"},
@@ -61,6 +61,8 @@ var requiredIndexes = map[string][]string{
 	"debug_call": {"debug_call_created_at", "debug_call_executor_created_at"},
 	// 0022: human feedback on debug captures.
 	"debug_feedback": {"debug_feedback_call_id", "debug_feedback_updated_at"},
+	// 0023: KB governance event stream and attribution counters.
+	"kb_event": {"kb_event_ts", "kb_event_session_turn", "kb_event_origin_kind", "kb_event_target_ids"},
 }
 
 // requiredFields maps a table to fields doctor expects on it. Fields added by a
@@ -80,7 +82,10 @@ var requiredFields = map[string][]string{
 	"session": {"last_active_at", "archived_at", "archived_summary",
 		"compact_version", "compact_version_at", "compact_version_reason", "last_sent_version"},
 	"memory": {"pinned", "importance", "valid_until", "deleted_at",
-		"use_count", "last_used_at", "tags", "valid_from", "source_task"},
+		"use_count", "last_used_at", "tags", "valid_from", "source_task",
+		"origin", "created_by_turn", "adopted_by", "rev",
+		"inject_count", "fetch_count", "cite_count", "ok_count", "fail_count",
+		"last_accessed_at"},
 	// 0012 locked-version fields: without them a SCHEMAFULL conversation_summary
 	// rejects every locked write and the 0012 backfill cannot mark a row.
 	"conversation_summary": {"version", "locked", "locked_slot", "kind", "stub_map",
@@ -98,7 +103,9 @@ var requiredFields = map[string][]string{
 		"latency_ms", "status", "upstream_error", "breakdown_json", "rejected_json"},
 	// 0018 SDLC control plane. Each row is written with all of these fields;
 	// SCHEMAFULL rejects an insert that names an undefined field.
-	"project":              {"key", "name", "path", "created_at", "updated_at"},
+	"doc":                  {"rev", "status", "source", "tags", "updated_by", "updated_at", "deleted_at"},
+	"attach":               {"doc", "source"},
+	"project":              {"key", "name", "path", "description", "rev", "updated_by", "created_at", "updated_at"},
 	"bot":                  {"key", "name", "role", "description", "system_prompt", "driver_profile_key", "allowed_tools", "skill_keys", "enabled"},
 	"agent_driver_profile": {"key", "name", "driver", "model", "permission_mode", "timeout_seconds"},
 	"workflow_template":    {"key", "name", "description", "type", "version", "workflow"},
@@ -123,6 +130,11 @@ var requiredFields = map[string][]string{
 		"raw_request", "raw_response", "output_text", "tool_calls",
 		"request_truncated", "response_truncated", "reasoning_redacted"},
 	"debug_feedback": {"call_id", "rating", "tags", "note", "updated_at"},
+	// 0023 KB governance events: every field is written with defaults by the
+	// event writer, so a missing definition rejects the insert on SCHEMAFULL.
+	"kb_event": {"ts", "kind", "tool", "origin", "session_id", "turn_id", "bot_key",
+		"work_item_id", "stage_run_id", "dispatch_id", "query", "target_ids",
+		"hit_ids", "payload", "outcome", "latency_ms"},
 }
 
 // SchemaStatus reports what the database is missing.

@@ -13,6 +13,7 @@ import (
 	"github.com/eomecon/silphium/internal/core"
 	"github.com/eomecon/silphium/internal/driver"
 	"github.com/eomecon/silphium/internal/llm"
+	"github.com/eomecon/silphium/internal/sdlc"
 	"github.com/eomecon/silphium/internal/store"
 )
 
@@ -105,6 +106,15 @@ func TestChatAgentStreamsToolsAndRecordsSanitizedDebug(t *testing.T) {
 	if agent.req.Thinking != chatAgentThinking || agent.req.PermissionMode != chatAgentPermissionMode {
 		t.Fatalf("request thinking/permission = %q / %q", agent.req.Thinking, agent.req.PermissionMode)
 	}
+	if agent.req.Actor != (driver.Actor{SessionID: "s1", TurnID: "turn-user"}) {
+		t.Fatalf("request actor = %+v", agent.req.Actor)
+	}
+	if agent.req.ConfigScope != "chat-s1" {
+		t.Fatalf("request scope = %q", agent.req.ConfigScope)
+	}
+	if got := st.turnMemories["turn-user"]; len(got) != 1 || got[0] != "m1" {
+		t.Fatalf("turn memories = %+v", st.turnMemories)
+	}
 	for _, want := range []string{
 		"<project_context>",
 		`"project": "` + filepath.Base(dir) + `"`,
@@ -174,6 +184,57 @@ func TestChatAgentStreamsToolsAndRecordsSanitizedDebug(t *testing.T) {
 	}
 	if strings.Contains(call.ToolCallsJSON, "hidden rationale") {
 		t.Fatalf("thinking leaked into debug tool calls:\n%s", call.ToolCallsJSON)
+	}
+}
+
+func TestChatAgentPassesSkillAndMCPServers(t *testing.T) {
+	st := newFakeChatStore()
+	dir := t.TempDir()
+	skillDir := filepath.Join(dir, "skills", "silphium-kb")
+	st.byID["s1"] = store.Session{ID: "s1", Path: dir}
+	st.skill = sdlc.Skill{Key: "silphium-kb", Path: skillDir}
+	st.mcpServers = []sdlc.MCPServer{
+		{Key: "silphium-kb", Enabled: true, Transport: "stdio", Command: "silphium", Args: []string{"mcp", "kb"}, Env: map[string]string{"K": "V"}},
+		{Key: "disabled", Enabled: false, Transport: "stdio", Command: "noop"},
+	}
+	agent := &fakeAgentDriver{events: []driver.Event{
+		{Type: driver.EventResult, Status: driver.RunCompleted, Text: "ok"},
+		{Type: driver.EventRunFinished, Status: driver.RunCompleted},
+	}}
+	s := newChatTestServer(st, nil, nil)
+	s.SetChatAgent(agent)
+
+	w := doChatRequest(s.routes(), http.MethodPost, "/api/chat/sessions/s1/turns", `{"content":"hi","stream":false}`, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	if len(agent.req.Skills) != 1 || agent.req.Skills[0].Key != "silphium-kb" || agent.req.Skills[0].Dir != skillDir {
+		t.Fatalf("skills = %+v", agent.req.Skills)
+	}
+	if len(agent.req.MCP) != 1 || agent.req.MCP[0].Key != "silphium-kb" || agent.req.MCP[0].Command != "silphium" || agent.req.MCP[0].Env["K"] != "V" {
+		t.Fatalf("mcp = %+v", agent.req.MCP)
+	}
+}
+
+func TestChatAgentMissingSkillIsNotFatal(t *testing.T) {
+	st := newFakeChatStore()
+	st.byID["s1"] = store.Session{ID: "s1", Path: t.TempDir()}
+	st.skillErr = store.ErrSDLCNotFound
+	st.mcpErr = errors.New("db down")
+	agent := &fakeAgentDriver{}
+	s := newChatTestServer(st, nil, nil)
+	s.SetChatAgent(agent)
+
+	if _, err := s.prepareChatAgentRun(context.Background(), store.Session{ID: "s1"}, store.Turn{ID: "u1", Content: "hi"}); err == nil {
+		t.Fatal("mcp error should fail prepare")
+	}
+	st.mcpErr = nil
+	run, err := s.prepareChatAgentRun(context.Background(), store.Session{ID: "s1"}, store.Turn{ID: "u1", Content: "hi"})
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if len(run.skills) != 0 || len(run.mcp) != 0 {
+		t.Fatalf("skills/mcp = %+v / %+v", run.skills, run.mcp)
 	}
 }
 

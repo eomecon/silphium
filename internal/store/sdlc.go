@@ -304,6 +304,27 @@ func (s *Store) UpsertSkill(ctx context.Context, sk sdlc.Skill) (sdlc.Skill, err
 	return rows[0].skill(), nil
 }
 
+// EnsureBuiltinKBSkill registers the packaged silphium-kb skill when no row
+// with that key exists. Existing rows are preserved so local edits survive.
+func (s *Store) EnsureBuiltinKBSkill(ctx context.Context, dir string) error {
+	rows, err := list[sdlcSkillRow](ctx, s.db, `SELECT id FROM skill WHERE key = $key LIMIT 1;`, map[string]any{"key": "silphium-kb"})
+	if err != nil {
+		return fmt.Errorf("查询技能失败: %w", err)
+	}
+	if len(rows) > 0 {
+		return nil
+	}
+	_, err = s.UpsertSkill(ctx, sdlc.Skill{
+		Key:         "silphium-kb",
+		Name:        "Silphium Knowledge Base",
+		Description: "检索、引用、记录并治理 Silphium 内置知识库（silphium-kb MCP）",
+		Path:        dir,
+		Source:      "builtin",
+		SourcePath:  "builtin:silphium-kb",
+	})
+	return err
+}
+
 func (s *Store) DeleteSkill(ctx context.Context, key string) error {
 	rows, err := list[sdlcSkillRow](ctx, s.db, `SELECT id FROM skill WHERE key = $key LIMIT 1;`, map[string]any{"key": key})
 	if err != nil {
@@ -345,6 +366,39 @@ func (s *Store) MCPServer(ctx context.Context, key string) (sdlc.MCPServer, erro
 		return sdlc.MCPServer{}, ErrSDLCNotFound
 	}
 	return rows[0].server(), nil
+}
+
+// EnsureBuiltinKBMCPServer registers the built-in silphium-kb MCP server when
+// no row with that key exists. Existing rows (possibly hand-edited) are left
+// untouched; failures are returned for the caller to report.
+func (s *Store) EnsureBuiltinKBMCPServer(ctx context.Context, command string) error {
+	rows, err := list[sdlcMCPServerRow](ctx, s.db, `SELECT id FROM mcp_server WHERE key = $key LIMIT 1;`, map[string]any{"key": "silphium-kb"})
+	if err != nil {
+		return fmt.Errorf("查询 MCP 服务失败: %w", err)
+	}
+	if len(rows) > 0 {
+		return nil
+	}
+	now := time.Now().UTC()
+	rows, err = list[sdlcMCPServerRow](ctx, s.db, `
+		CREATE mcp_server SET key = $key, name = $name, description = $description,
+			transport = $transport, command = $command, args = $args, url = $url,
+			env = $env, headers = $headers, enabled = $enabled,
+			created_at = $now, updated_at = $now;`,
+		map[string]any{
+			"key": "silphium-kb", "name": "Silphium Knowledge Base",
+			"description": "Silphium 内置知识库治理服务（搜索、候选、入册、改写、合并、遗忘、审计）",
+			"transport":   "stdio", "command": command, "args": []string{"mcp", "kb"},
+			"url": "", "env": map[string]string{}, "headers": map[string]string{},
+			"enabled": true, "now": now,
+		})
+	if err != nil {
+		return fmt.Errorf("注册内置 MCP 服务失败: %w", err)
+	}
+	if len(rows) == 0 {
+		return fmt.Errorf("注册内置 MCP 服务没有返回记录")
+	}
+	return nil
 }
 
 func (s *Store) UpsertMCPServer(ctx context.Context, m sdlc.MCPServer) (sdlc.MCPServer, error) {

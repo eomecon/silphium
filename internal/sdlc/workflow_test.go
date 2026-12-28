@@ -7,8 +7,8 @@ import (
 
 func TestBuiltinWorkflowsValid(t *testing.T) {
 	workflows := BuiltinWorkflows()
-	if len(workflows) != 2 {
-		t.Fatalf("expected 2 workflows, got %d", len(workflows))
+	if len(workflows) != 3 {
+		t.Fatalf("expected 3 workflows, got %d", len(workflows))
 	}
 	for _, wf := range workflows {
 		if err := ValidateWorkflow(wf); err != nil {
@@ -64,5 +64,19 @@ func TestStageOutputSchema(t *testing.T) {
 	}
 	if !got["changes_requested"] {
 		t.Fatal("review schema must allow changes_requested")
+	}
+}
+
+func TestMaintenanceWorkflow(t *testing.T) {
+	wf, ok := WorkflowForType(TypeMaintenance)
+	if !ok || wf.Key != "maintenance" {
+		t.Fatalf("maintenance workflow missing: %+v %v", wf, ok)
+	}
+	impl, ok := wf.Stage(StageImplementation)
+	if !ok {
+		t.Fatal("maintenance workflow missing implementation stage")
+	}
+	if next, ok := wf.Next(impl, OutcomePass); !ok || next != StageReview {
+		t.Fatalf("maintenance implementation pass should go to review, got %s %v", next, ok)
 	}
 }

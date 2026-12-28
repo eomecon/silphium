@@ -47,6 +47,7 @@ export function AppShell() {
   const isWork = pathname === "/ui/work" || pathname === "/work";
   const isBots = pathname === "/ui/bots" || pathname === "/bots";
   const isTools = pathname === "/ui/tools" || pathname === "/tools";
+  const isKnowledge = pathname === "/ui/knowledge" || pathname === "/knowledge";
 
   const statsQuery = useQuery({
     queryKey: ["stats"],
@@ -74,14 +75,16 @@ export function AppShell() {
           ? "机器人 · Silphium Gateway"
           : isTools
             ? "工具 · Silphium Gateway"
-            : isWork
-              ? "任务 · Silphium Gateway"
-              : isChat
-                ? "工作区 · Silphium Gateway"
-                : isSettings
-                  ? "模型 · Silphium Gateway"
-                  : "Silphium Gateway";
-  }, [isObservability, isDebug, isBots, isTools, isChat, isWork, isSettings]);
+            : isKnowledge
+              ? "知识库 · Silphium Gateway"
+              : isWork
+                ? "任务 · Silphium Gateway"
+                : isChat
+                  ? "工作区 · Silphium Gateway"
+                  : isSettings
+                    ? "模型 · Silphium Gateway"
+                    : "Silphium Gateway";
+  }, [isObservability, isDebug, isBots, isTools, isKnowledge, isChat, isWork, isSettings]);
 
   useEffect(() => {
     const previous = previousPath.current;
@@ -230,6 +233,17 @@ export function AppShell() {
                   <path d="M9.8 2.4a3.2 3.2 0 0 0-3.1 4.1L2.6 10.6a1.5 1.5 0 0 0 2.1 2.1l4.1-4.1a3.2 3.2 0 0 0 4.1-3.1l-2 2-1.6-.4-.4-1.6z" />
                 </svg>
                 <span className="side-nav-label">工具</span>
+              </Link>
+              <Link
+                to="/knowledge"
+                className="side-nav-item"
+                aria-current={isKnowledge ? "page" : undefined}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M3 2.5h7.5a1.5 1.5 0 0 1 1.5 1.5v9.5H4.5A1.5 1.5 0 0 1 3 12z" />
+                  <path d="M3 12a1.5 1.5 0 0 1 1.5-1.5H12M6 6h3.5M6 8.5h2.5" />
+                </svg>
+                <span className="side-nav-label">知识库</span>
               </Link>
             </nav>
           )}

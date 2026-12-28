@@ -70,13 +70,17 @@ type Server struct {
 	usageStore UsageStore
 
 	// Chat dependencies (0.6)
-	store  ChatStore
-	core   core.Core
-	agent  driver.Driver
-	memory ChatMemory
+	store     ChatStore
+	core      core.Core
+	agent     driver.Driver
+	memory    ChatMemory
+	extractor ChatExtractor
 
 	// SDLC orchestration (M1)
 	sdlc SDLCService
+
+	// Built-in knowledge-base governance
+	kb KBService
 }
 
 // ChatStore is the subset of store.Store that chat handlers need.
@@ -90,6 +94,7 @@ type ChatStore interface {
 	Turns(ctx context.Context, sessionID string) ([]store.Turn, error)
 	ContextTurns(ctx context.Context, sessionID string, limit int) ([]store.Turn, error)
 	AppendTurn(ctx context.Context, sessionID, role, content string, interrupted bool) (store.Turn, error)
+	SetTurnMemories(ctx context.Context, turnID string, memories []string) error
 	LockedSummary(ctx context.Context, sessionID string) (store.Summary, bool, error)
 }
 
@@ -723,6 +728,11 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/sdlc/intent", s.handleSDLCIntent)
 	mux.HandleFunc("GET /api/sdlc/prompts", s.handleSDLCPromptList)
 	mux.HandleFunc("GET /api/sdlc/prompts/{id}", s.handleSDLCPromptVersions)
+
+	// Knowledge-base governance API.
+	mux.HandleFunc("GET /api/kb/tools", s.handleKBTools)
+	mux.HandleFunc("GET /api/kb/stats", s.handleKBStats)
+	mux.HandleFunc("POST /api/kb/tools/{tool}", s.handleKBToolCall)
 
 	// Bare root serves the dashboard; other unmatched paths 404 instead of
 	// silently returning HTML 200 to an API client with a wrong endpoint.

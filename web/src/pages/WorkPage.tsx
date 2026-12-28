@@ -40,6 +40,7 @@ const STAGE_LABELS: Record<string, string> = {
 const FALLBACK_STAGES: Record<string, SdlcStageName[]> = {
   bugfix: ["requirement", "implementation", "review", "test", "release"],
   feature: ["requirement", "design", "implementation", "review", "test", "release"],
+  maintenance: ["requirement", "implementation", "review"],
 };
 
 const ROLE_LABELS: Record<string, string> = {
@@ -102,7 +103,13 @@ function dispatchStatusLabel(status: string): string {
 }
 
 function typeLabel(type: SdlcWorkItemType | string): string {
-  return type === "bugfix" ? "Bug 修复" : type === "feature" ? "新功能" : type;
+  return type === "bugfix"
+    ? "Bug 修复"
+    : type === "feature"
+      ? "新功能"
+      : type === "maintenance"
+        ? "知识库维护"
+        : type;
 }
 
 function itemTone(status: string): string {
@@ -584,6 +591,7 @@ export function WorkPage() {
                   </option>
                   <option value="bugfix">Bug 修复</option>
                   <option value="feature">新功能</option>
+                  <option value="maintenance">知识库维护</option>
                 </select>
                 {intentQuery.isFetching && <span className="muted small">识别中…</span>}
                 {!intentQuery.isFetching && intentQuery.data && newType === "" && (

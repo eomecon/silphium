@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { api } from "../api";
+import { kbStats } from "../api/kb";
 import {
   cacheRateInfo,
   fmtBytes,
@@ -73,6 +75,14 @@ export function ObservabilityPage() {
     queryKey: ["stats"],
     queryFn: () => api<StatsSnapshot>("/stats"),
     refetchInterval: visible ? 2000 : false,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+
+  const kbQuery = useQuery({
+    queryKey: ["kb", "stats", 30],
+    queryFn: () => kbStats(30),
+    refetchInterval: visible ? 15000 : false,
     refetchOnWindowFocus: false,
     retry: false,
   });
@@ -231,6 +241,54 @@ export function ObservabilityPage() {
             </div>
           </div>
         </section>
+
+        {kbQuery.data ? (
+          <section className="section" aria-labelledby="kb-overview-title">
+            <div className="section-head">
+              <div>
+                <h2 className="section-title" id="kb-overview-title">
+                  知识库概览
+                </h2>
+                <p className="section-desc">最近 30 天的知识库归因（注入 → 引用 → 反馈）与治理事件。</p>
+              </div>
+              <div className="section-actions">
+                <Link className="btn small" to="/knowledge">
+                  治理知识库
+                </Link>
+              </div>
+            </div>
+            <div className="kpi-grid" aria-label="知识库指标">
+              <div className="kpi">
+                <span className="kpi-label">记忆总数</span>
+                <span className="value">{fmtInt(kbQuery.data.memory.total)}</span>
+              </div>
+              <div className="kpi">
+                <span className="kpi-label">已入册</span>
+                <span className="value">
+                  {fmtInt(kbQuery.data.memory.by_status?.adopted ?? 0)}
+                </span>
+              </div>
+              <div className="kpi">
+                <span className="kpi-label">待确认</span>
+                <span className="value">
+                  {fmtInt(kbQuery.data.memory.by_status?.candidate ?? 0)}
+                </span>
+              </div>
+              <div className="kpi">
+                <span className="kpi-label">引用标注</span>
+                <span className="value">{fmtInt(kbQuery.data.memory.cite_count)}</span>
+              </div>
+              <div className="kpi">
+                <span className="kpi-label">上下文注入</span>
+                <span className="value">{fmtInt(kbQuery.data.memory.inject_count)}</span>
+              </div>
+              <div className="kpi">
+                <span className="kpi-label">治理事件（30 天）</span>
+                <span className="value">{fmtInt(kbQuery.data.events.total)}</span>
+              </div>
+            </div>
+          </section>
+        ) : null}
 
         <details className="collapsible" id="endpoint-details">
           <summary>

@@ -329,8 +329,51 @@ func TestMarkUsedWritesBack(t *testing.T) {
 	}
 }
 
-// TestRecallWritesUsageBack: the writeback hangs off the recall path and must
-// not need the caller to do anything. It is asynchronous on purpose, so poll.
+func TestInjectionCitationAndOutcomeCounters(t *testing.T) {
+	s := openTestStore(t)
+	m := New(s)
+	ctx := context.Background()
+	turn, _ := sourceTurn(t, s)
+
+	id := pinnedRow(t, m, s, unique("引用回写测试：中文文档全角标点"), turn, 0.5)
+	if err := m.BumpInject(ctx, []string{id}); err != nil {
+		t.Fatalf("BumpInject: %v", err)
+	}
+	item, err := m.Get(ctx, id)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if item.InjectCount != 1 || item.UseCount != 0 {
+		t.Fatalf("after inject: inject=%d use=%d", item.InjectCount, item.UseCount)
+	}
+	exists, err := m.BumpCite(ctx, id)
+	if err != nil || !exists {
+		t.Fatalf("BumpCite: exists=%v err=%v", exists, err)
+	}
+	item, _ = m.Get(ctx, id)
+	if item.CiteCount != 1 || item.UseCount != 1 || item.LastUsedAt == nil {
+		t.Fatalf("after cite: cite=%d use=%d last_used=%v", item.CiteCount, item.UseCount, item.LastUsedAt)
+	}
+	afterCite := item.Importance
+	if err := m.RecordOutcome(ctx, id, false); err != nil {
+		t.Fatalf("RecordOutcome: %v", err)
+	}
+	item, _ = m.Get(ctx, id)
+	if item.FailCount != 1 || item.OKCount != 0 {
+		t.Fatalf("after outcome: ok=%d fail=%d", item.OKCount, item.FailCount)
+	}
+	if item.Importance >= afterCite {
+		t.Fatalf("failure did not lower importance: %v -> %v", afterCite, item.Importance)
+	}
+	exists, err = m.BumpCite(ctx, "memory:does-not-exist")
+	if err != nil || exists {
+		t.Fatalf("missing row cite: exists=%v err=%v", exists, err)
+	}
+}
+
+// TestRecallWritesUsageBack: injection writeback hangs off the recall path and
+// must not need the caller. It moves inject_count, never use_count, because
+// exposure is not use. Asynchronous on purpose, so poll.
 func TestRecallWritesUsageBack(t *testing.T) {
 	s := openTestStore(t)
 	m := New(s)
@@ -363,11 +406,14 @@ func TestRecallWritesUsageBack(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Get: %v", err)
 		}
-		if item.UseCount > 0 && item.LastUsedAt != nil {
+		if item.InjectCount > 0 && item.LastAccessedAt != nil {
+			if item.UseCount != 0 {
+				t.Fatalf("recall inflated use_count = %d, want 0", item.UseCount)
+			}
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("recall did not write usage back: use_count=%d last_used_at=%v", item.UseCount, item.LastUsedAt)
+			t.Fatalf("recall did not write injection back: inject_count=%d last_accessed_at=%v", item.InjectCount, item.LastAccessedAt)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

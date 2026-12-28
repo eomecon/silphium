@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -53,6 +54,41 @@ type Skill struct {
 	Dir string
 }
 
+const (
+	// ActorEnv carries the JSON-encoded Actor to the built-in KB MCP server so
+	// every kb_event can be attributed to the session or SDLC run that caused it.
+	ActorEnv = "SILPHIUM_ACTOR"
+	// SilphiumKBServerKey is the mcp_server key of the built-in KB MCP server.
+	SilphiumKBServerKey = "silphium-kb"
+	// SilphiumKBSkillKey is the skill key that teaches an agent KB conventions.
+	SilphiumKBSkillKey = "silphium-kb"
+)
+
+// Actor identifies who is behind an MCP tool call.
+type Actor struct {
+	SessionID  string `json:"session_id,omitempty"`
+	TurnID     string `json:"turn_id,omitempty"`
+	BotKey     string `json:"bot_key,omitempty"`
+	WorkItemID string `json:"work_item_id,omitempty"`
+	StageRunID string `json:"stage_run_id,omitempty"`
+	DispatchID string `json:"dispatch_id,omitempty"`
+}
+
+// Zero reports whether the actor carries no identity at all.
+func (a Actor) Zero() bool { return a == Actor{} }
+
+// EnvValue renders the actor for SILPHIUM_ACTOR; empty when there is nothing to say.
+func (a Actor) EnvValue() string {
+	if a.Zero() {
+		return ""
+	}
+	raw, err := json.Marshal(a)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
 // MCP is an MCP server configuration made available to a driver run.
 type MCP struct {
 	Key       string
@@ -76,6 +112,7 @@ type Request struct {
 	Skills         []Skill
 	MCP            []MCP
 	ConfigScope    string
+	Actor          Actor
 	Env            map[string]string
 	Timeout        time.Duration
 }

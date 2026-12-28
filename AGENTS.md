@@ -26,7 +26,9 @@ make check     # pre-commit: fmt-check + vet + test + lint
 ## Key Design Decisions
 
 - **SurrealDB-only**: no abstraction layer; queries are SurrealQL, not SQL.
-- **Memory is human-confirmed**: candidates extracted by model, adopted by `/adopt`, never auto-adopted.
+- **Memory governance is attributable**: the extractor only produces candidates; an agent may
+  adopt, edit, drop, merge, pin, or forget on the user's behalf, but every mutation lands in
+  `kb_event` with who/when/why and is reversible and auditable.
 - **Sessions auto-recycle**: 7 days untouched → export + summarize + placeholder, turn rows kept for references.
 - **Context compression is lossy**: original stays in `turn` table, only "what to send to model" changes.
 - **Service management**: DB and Gateway run as managed services with PID tracking, auto-dependency (Gateway starts DB), and graceful shutdown.
@@ -60,7 +62,9 @@ Gateway compresses tool outputs before forwarding to upstream:
 
 - Don't add multi-user support (this is single-user).
 - Don't add SQL database support (SurrealDB is the only backend).
-- Don't auto-adopt memory candidates (human confirmation is required).
+- Don't auto-adopt memory candidates from the extractor (it only produces candidates; agent
+  governance must be evented, attributable, and reversible).
+- Don't physically delete memory rows; forget/restore keep the row and flip status.
 
 ## 编码完成后必须静默补齐 pre-commit
 

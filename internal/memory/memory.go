@@ -66,28 +66,46 @@ type row struct {
 	Tags          []string   `json:"tags"`
 	CreatedAt     time.Time  `json:"created_at"`
 	Score         float64    `json:"score"`
+	Origin        string     `json:"origin"`
+	AdoptedBy     string     `json:"adopted_by"`
+	Rev           int        `json:"rev"`
+	InjectCount   int        `json:"inject_count"`
+	FetchCount    int        `json:"fetch_count"`
+	CiteCount     int        `json:"cite_count"`
+	OKCount       int        `json:"ok_count"`
+	FailCount     int        `json:"fail_count"`
+	LastAccessed  *time.Time `json:"last_accessed_at"`
 }
 
 func (r row) item() core.Item {
 	return core.Item{
-		ID:            idString(r.ID),
-		Scope:         r.Scope,
-		Type:          r.Type,
-		Content:       r.Content,
-		Status:        r.Status,
-		SourceTurn:    idString(r.SourceTurn),
-		SourceSession: idString(r.SourceSession),
-		SourceSeq:     r.SourceSeq,
-		SourceTask:    idString(r.SourceTask),
-		Pinned:        r.Pinned,
-		Importance:    r.Importance,
-		ValidFrom:     r.ValidFrom,
-		ValidUntil:    r.ValidUntil,
-		DeletedAt:     r.DeletedAt,
-		UseCount:      r.UseCount,
-		LastUsedAt:    r.LastUsedAt,
-		Tags:          r.Tags,
-		CreatedAt:     r.CreatedAt,
+		ID:             idString(r.ID),
+		Scope:          r.Scope,
+		Type:           r.Type,
+		Content:        r.Content,
+		Status:         r.Status,
+		SourceTurn:     idString(r.SourceTurn),
+		SourceSession:  idString(r.SourceSession),
+		SourceSeq:      r.SourceSeq,
+		SourceTask:     idString(r.SourceTask),
+		Pinned:         r.Pinned,
+		Importance:     r.Importance,
+		ValidFrom:      r.ValidFrom,
+		ValidUntil:     r.ValidUntil,
+		DeletedAt:      r.DeletedAt,
+		UseCount:       r.UseCount,
+		LastUsedAt:     r.LastUsedAt,
+		Tags:           r.Tags,
+		CreatedAt:      r.CreatedAt,
+		Origin:         r.Origin,
+		AdoptedBy:      r.AdoptedBy,
+		Rev:            r.Rev,
+		InjectCount:    r.InjectCount,
+		FetchCount:     r.FetchCount,
+		CiteCount:      r.CiteCount,
+		OKCount:        r.OKCount,
+		FailCount:      r.FailCount,
+		LastAccessedAt: r.LastAccessed,
 	}
 }
 
@@ -95,7 +113,8 @@ func (r row) item() core.Item {
 const selectFields = `id, scope, type, content, status, created_at, superseded_by,
 	source_turn, source_turn.session AS source_session, source_turn.seq AS source_seq,
 	source_task, pinned, importance, valid_from, valid_until, deleted_at,
-	use_count, last_used_at, tags`
+	use_count, last_used_at, tags, origin, adopted_by, rev,
+	inject_count, fetch_count, cite_count, ok_count, fail_count, last_accessed_at`
 
 // normalizeTags trims, lowercases, drops empties and repeats, and keeps the
 // order the caller wrote. A tag is a filter key, so the same label spelled two
@@ -165,12 +184,21 @@ func (m *Memory) Propose(ctx context.Context, c core.Candidate) (string, error) 
 		"content": content,
 		"dedupe":  dedupe,
 	}
+	origin := strings.TrimSpace(c.Origin)
+	if origin == "" {
+		origin = "extractor"
+	}
+	vars["origin"] = origin
 	create := `CREATE memory SET scope = $scope, type = $type, content = $content,
-		status = 'candidate', dedupe = $dedupe, created_at = time::now()`
+		status = 'candidate', dedupe = $dedupe, origin = $origin, created_at = time::now()`
 	var sets []string
 	if c.SourceTurn != "" {
 		sets = append(sets, `source_turn = type::record($turn)`)
 		vars["turn"] = c.SourceTurn
+	}
+	if c.CreatedByTurn != "" && c.CreatedByTurn != c.SourceTurn {
+		sets = append(sets, `created_by_turn = type::record($created_turn)`)
+		vars["created_turn"] = c.CreatedByTurn
 	}
 	if c.SourceTask != "" {
 		sets = append(sets, `source_task = type::record($task)`)
@@ -178,7 +206,7 @@ func (m *Memory) Propose(ctx context.Context, c core.Candidate) (string, error) 
 	}
 	if len(sets) > 0 {
 		create = `CREATE memory SET scope = $scope, type = $type, content = $content,
-			status = 'candidate', dedupe = $dedupe, created_at = time::now(), ` +
+			status = 'candidate', dedupe = $dedupe, origin = $origin, created_at = time::now(), ` +
 			strings.Join(sets, ", ")
 	}
 	if tags := normalizeTags(c.Tags); len(tags) > 0 {
@@ -299,6 +327,11 @@ func (m *Memory) similarCandidate(ctx context.Context, scope, typ, content strin
 // dedupe or a high character-bigram overlap (see Similar). Vectors are out of
 // scope for v1; this rule is cheap, explainable, and easy to loosen later.
 func (m *Memory) Adopt(ctx context.Context, id string) error {
+	return m.AdoptBy(ctx, id, "")
+}
+
+// AdoptBy is Adopt with an attribution stamp for who adopted the candidate.
+func (m *Memory) AdoptBy(ctx context.Context, id, by string) error {
 	target, err := m.Get(ctx, id)
 	if err != nil {
 		return err
@@ -311,7 +344,8 @@ func (m *Memory) Adopt(ctx context.Context, id string) error {
 	}
 
 	if _, err := store.QueryMany[row](ctx, m.store,
-		`UPDATE type::record($id) SET status = 'adopted';`, map[string]any{"id": recordRef(id)}); err != nil {
+		`UPDATE type::record($id) SET status = 'adopted', adopted_by = $by, rev = rev + 1;`,
+		map[string]any{"id": recordRef(id), "by": by}); err != nil {
 		return fmt.Errorf("入册失败: %w", err)
 	}
 
@@ -326,7 +360,7 @@ func (m *Memory) Adopt(ctx context.Context, id string) error {
 			continue
 		}
 		if _, err := store.QueryMany[row](ctx, m.store,
-			`UPDATE type::record($old) SET status = 'stale', superseded_by = type::record($new);`,
+			`UPDATE type::record($old) SET status = 'stale', superseded_by = type::record($new), rev = rev + 1;`,
 			map[string]any{"old": idString(candidate.ID), "new": id}); err != nil {
 			return fmt.Errorf("作废旧条目失败: %w", err)
 		}
@@ -345,7 +379,7 @@ func (m *Memory) Drop(ctx context.Context, id string) error {
 		return nil
 	}
 	if _, err := store.QueryMany[row](ctx, m.store,
-		`UPDATE type::record($id) SET status = 'stale';`, map[string]any{"id": recordRef(id)}); err != nil {
+		`UPDATE type::record($id) SET status = 'stale', rev = rev + 1;`, map[string]any{"id": recordRef(id)}); err != nil {
 		return fmt.Errorf("作废失败: %w", err)
 	}
 	return nil
@@ -435,10 +469,10 @@ func (m *Memory) Recall(ctx context.Context, q core.Query) ([]core.Item, error) 
 // some depth to reorder: with exactly limit rows there is nothing to sort.
 const recallCandidateFactor = 4
 
-// markUsedInBackground writes back the usage counters of the rows this recall
-// injected. It is detached from the turn on purpose: this is bookkeeping for
-// /mem stale-suggest and the recency ranking, and a failed write must not cost
-// the answer, so it neither blocks nor reports.
+// markUsedInBackground writes back the injection counters of the rows this
+// recall put in the prompt. Injection is exposure, not use: it must not inflate
+// use_count, which only citations, fetches and explicit outcomes move. Detached
+// on purpose so a failed write never costs the answer.
 func (m *Memory) markUsedInBackground(ctx context.Context, items []core.Item) {
 	if len(items) == 0 {
 		return
@@ -450,7 +484,7 @@ func (m *Memory) markUsedInBackground(ctx context.Context, items []core.Item) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markUsedTimeout)
 		defer cancel()
-		_ = m.MarkUsed(ctx, ids)
+		_ = m.BumpInject(ctx, ids)
 	}()
 }
 
@@ -458,8 +492,8 @@ func (m *Memory) markUsedInBackground(ctx context.Context, items []core.Item) {
 // single-row updates: anything slower than this is stuck.
 const markUsedTimeout = 5 * time.Second
 
-// MarkUsed bumps use_count and last_used_at for the given ids. Recall calls it
-// in the background; tests and future maintenance commands call it directly.
+// MarkUsed bumps use_count and last_used_at for the given ids. Kept for
+// explicit callers; recall itself records injection instead.
 func (m *Memory) MarkUsed(ctx context.Context, ids []string) error {
 	for _, id := range ids {
 		if id == "" {
@@ -469,6 +503,23 @@ func (m *Memory) MarkUsed(ctx context.Context, ids []string) error {
 			`UPDATE type::record($id) SET use_count = use_count + 1, last_used_at = time::now();`,
 			map[string]any{"id": recordRef(id)}); err != nil {
 			return fmt.Errorf("回写使用次数失败: %w", err)
+		}
+	}
+	return nil
+}
+
+// BumpInject records that a memory row entered a prompt. It moves only the
+// exposure counter and last_accessed_at; use_count stays reserved for citations,
+// fetches and outcomes so stale detection is not silenced by noisy recall.
+func (m *Memory) BumpInject(ctx context.Context, ids []string) error {
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, err := store.QueryMany[row](ctx, m.store,
+			`UPDATE type::record($id) SET inject_count = inject_count + 1, last_accessed_at = time::now();`,
+			map[string]any{"id": recordRef(id)}); err != nil {
+			return fmt.Errorf("回写注入次数失败: %w", err)
 		}
 	}
 	return nil
@@ -519,6 +570,7 @@ func (m *Memory) StaleSuggest(ctx context.Context, age time.Duration) ([]core.It
 	rows, err := store.QueryMany[row](ctx, m.store,
 		`SELECT `+selectFields+` FROM memory
 		 WHERE status = 'adopted' AND deleted_at IS NONE AND use_count = 0
+		   AND cite_count = 0 AND fetch_count = 0 AND ok_count = 0 AND fail_count = 0
 		   AND created_at < $cutoff
 		 ORDER BY created_at ASC LIMIT 50;`,
 		map[string]any{"cutoff": cutoff})
@@ -604,6 +656,11 @@ func (m *Memory) listByStatus(ctx context.Context, status string, limit int) ([]
 // with valid_until=now, and a new row is created with the new content. The new
 // row's superseded_by points to the old row, so the chain is preserved.
 func (m *Memory) Edit(ctx context.Context, id, newContent string) (string, error) {
+	return m.EditBy(ctx, id, newContent, "")
+}
+
+// EditBy is Edit with an attribution stamp for who made the edit.
+func (m *Memory) EditBy(ctx context.Context, id, newContent, by string) (string, error) {
 	target, err := m.Get(ctx, id)
 	if err != nil {
 		return "", err
@@ -615,10 +672,13 @@ func (m *Memory) Edit(ctx context.Context, id, newContent string) (string, error
 	if newContent == "" {
 		return "", errors.New("新正文为空")
 	}
+	if by == "" {
+		by = target.AdoptedBy
+	}
 
 	// Mark the old row stale with valid_until=now.
 	if _, err := store.QueryMany[row](ctx, m.store,
-		`UPDATE type::record($id) SET status = 'stale', valid_until = time::now();`,
+		`UPDATE type::record($id) SET status = 'stale', valid_until = time::now(), rev = rev + 1;`,
 		map[string]any{"id": recordRef(id)}); err != nil {
 		return "", fmt.Errorf("作废旧记忆失败: %w", err)
 	}
@@ -631,14 +691,14 @@ func (m *Memory) Edit(ctx context.Context, id, newContent string) (string, error
 		"dedupe":     Dedupe(target.Scope, target.Type, newContent),
 		"pinned":     target.Pinned,
 		"importance": target.Importance,
+		"adopted_by": by,
+		"origin":     target.Origin,
 	}
 	create := `CREATE memory SET scope = $scope, type = $type, content = $content,
 		status = 'adopted', dedupe = $dedupe, pinned = $pinned, importance = $importance,
-		created_at = time::now()`
+		adopted_by = $adopted_by, origin = $origin, created_at = time::now()`
 	if target.SourceTurn != "" {
-		create = `CREATE memory SET scope = $scope, type = $type, content = $content,
-			status = 'adopted', dedupe = $dedupe, pinned = $pinned, importance = $importance,
-			source_turn = type::record($turn), created_at = time::now()`
+		create += `, source_turn = type::record($turn)`
 		vars["turn"] = target.SourceTurn
 	}
 
@@ -653,7 +713,7 @@ func (m *Memory) Edit(ctx context.Context, id, newContent string) (string, error
 
 	// Point the old row's superseded_by to the new row.
 	if _, err := store.QueryMany[row](ctx, m.store,
-		`UPDATE type::record($old) SET superseded_by = type::record($new);`,
+		`UPDATE type::record($old) SET superseded_by = type::record($new), rev = rev + 1;`,
 		map[string]any{"old": id, "new": newID}); err != nil {
 		return "", fmt.Errorf("链接新旧记忆失败: %w", err)
 	}
@@ -666,6 +726,11 @@ func (m *Memory) Edit(ctx context.Context, id, newContent string) (string, error
 // The caller is responsible for generating the merged content (typically via a
 // small model rewrite).
 func (m *Memory) Merge(ctx context.Context, ids []string, mergedContent string) (string, error) {
+	return m.MergeBy(ctx, ids, mergedContent, "")
+}
+
+// MergeBy is Merge with an attribution stamp for who made the merge.
+func (m *Memory) MergeBy(ctx context.Context, ids []string, mergedContent, by string) (string, error) {
 	if len(ids) < 2 {
 		return "", errors.New("至少需要两条记忆才能合并")
 	}
@@ -689,11 +754,14 @@ func (m *Memory) Merge(ctx context.Context, ids []string, mergedContent string) 
 
 	// Use the first row's scope/type/pinned/importance as the template.
 	template := targets[0]
+	if by == "" {
+		by = template.AdoptedBy
+	}
 
 	// Mark all old rows stale with valid_until=now.
 	for _, target := range targets {
 		if _, err := store.QueryMany[row](ctx, m.store,
-			`UPDATE type::record($id) SET status = 'stale', valid_until = time::now();`,
+			`UPDATE type::record($id) SET status = 'stale', valid_until = time::now(), rev = rev + 1;`,
 			map[string]any{"id": target.ID}); err != nil {
 			return "", fmt.Errorf("作废旧记忆 %s 失败: %w", target.ID, err)
 		}
@@ -707,14 +775,14 @@ func (m *Memory) Merge(ctx context.Context, ids []string, mergedContent string) 
 		"dedupe":     Dedupe(template.Scope, template.Type, mergedContent),
 		"pinned":     template.Pinned,
 		"importance": template.Importance,
+		"adopted_by": by,
+		"origin":     template.Origin,
 	}
 	create := `CREATE memory SET scope = $scope, type = $type, content = $content,
 		status = 'adopted', dedupe = $dedupe, pinned = $pinned, importance = $importance,
-		created_at = time::now()`
+		adopted_by = $adopted_by, origin = $origin, created_at = time::now()`
 	if template.SourceTurn != "" {
-		create = `CREATE memory SET scope = $scope, type = $type, content = $content,
-			status = 'adopted', dedupe = $dedupe, pinned = $pinned, importance = $importance,
-			source_turn = type::record($turn), created_at = time::now()`
+		create += `, source_turn = type::record($turn)`
 		vars["turn"] = template.SourceTurn
 	}
 
@@ -730,7 +798,7 @@ func (m *Memory) Merge(ctx context.Context, ids []string, mergedContent string) 
 	// Point all old rows' superseded_by to the new row.
 	for _, target := range targets {
 		if _, err := store.QueryMany[row](ctx, m.store,
-			`UPDATE type::record($old) SET superseded_by = type::record($new);`,
+			`UPDATE type::record($old) SET superseded_by = type::record($new), rev = rev + 1;`,
 			map[string]any{"old": target.ID, "new": newID}); err != nil {
 			return "", fmt.Errorf("链接旧记忆 %s 失败: %w", target.ID, err)
 		}
@@ -750,7 +818,7 @@ func (m *Memory) Forget(ctx context.Context, id string) error {
 		return nil // already forgotten
 	}
 	if _, err := store.QueryMany[row](ctx, m.store,
-		`UPDATE type::record($id) SET status = 'deleted', deleted_at = time::now(), valid_until = time::now();`,
+		`UPDATE type::record($id) SET status = 'deleted', deleted_at = time::now(), valid_until = time::now(), rev = rev + 1;`,
 		map[string]any{"id": recordRef(id)}); err != nil {
 		return fmt.Errorf("软删失败: %w", err)
 	}
@@ -767,7 +835,7 @@ func (m *Memory) Restore(ctx context.Context, id string) error {
 		return errors.New("只能恢复已软删的记忆")
 	}
 	if _, err := store.QueryMany[row](ctx, m.store,
-		`UPDATE type::record($id) SET status = 'adopted', deleted_at = NONE, valid_until = NONE;`,
+		`UPDATE type::record($id) SET status = 'adopted', deleted_at = NONE, valid_until = NONE, rev = rev + 1;`,
 		map[string]any{"id": recordRef(id)}); err != nil {
 		return fmt.Errorf("恢复失败: %w", err)
 	}
@@ -784,7 +852,7 @@ func (m *Memory) Pin(ctx context.Context, id string) error {
 		return errors.New("只能 pin 已入册的记忆")
 	}
 	if _, err := store.QueryMany[row](ctx, m.store,
-		`UPDATE type::record($id) SET pinned = true;`,
+		`UPDATE type::record($id) SET pinned = true, rev = rev + 1;`,
 		map[string]any{"id": recordRef(id)}); err != nil {
 		return fmt.Errorf("pin 失败: %w", err)
 	}
@@ -801,11 +869,163 @@ func (m *Memory) Unpin(ctx context.Context, id string) error {
 		return errors.New("只能 unpin 已入册的记忆")
 	}
 	if _, err := store.QueryMany[row](ctx, m.store,
-		`UPDATE type::record($id) SET pinned = false;`,
+		`UPDATE type::record($id) SET pinned = false, rev = rev + 1;`,
 		map[string]any{"id": recordRef(id)}); err != nil {
 		return fmt.Errorf("unpin 失败: %w", err)
 	}
 	return nil
+}
+
+// ListFilter narrows ListItems; empty fields mean no filter.
+type ListFilter struct {
+	Status string
+	Scope  string
+	Type   string
+	Limit  int
+	Offset int
+}
+
+// ListItems lists memories with optional status/scope/type filters, newest
+// first. An empty status lists everything except deleted rows.
+func (m *Memory) ListItems(ctx context.Context, f ListFilter) ([]core.Item, error) {
+	conds := []string{"true"}
+	vars := map[string]any{}
+	if f.Status != "" {
+		conds = append(conds, "status = $status")
+		vars["status"] = f.Status
+	} else {
+		conds = append(conds, "status != 'deleted'")
+	}
+	if f.Scope != "" {
+		conds = append(conds, "scope = $scope")
+		vars["scope"] = f.Scope
+	}
+	if f.Type != "" {
+		conds = append(conds, "type = $type")
+		vars["type"] = f.Type
+	}
+	limit := f.Limit
+	if limit <= 0 || limit > 500 {
+		limit = 50
+	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	vars["limit"] = limit
+	vars["offset"] = offset
+	rows, err := store.QueryMany[row](ctx, m.store,
+		`SELECT `+selectFields+` FROM memory WHERE `+strings.Join(conds, " AND ")+
+			` ORDER BY created_at DESC LIMIT $limit START $offset;`, vars)
+	if err != nil {
+		return nil, fmt.Errorf("列出记忆失败: %w", err)
+	}
+	items := make([]core.Item, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, r.item())
+	}
+	return items, nil
+}
+
+// BumpFetch records that a memory row was fetched whole.
+func (m *Memory) BumpFetch(ctx context.Context, id string) error {
+	if _, err := store.QueryMany[row](ctx, m.store,
+		`UPDATE type::record($id) SET fetch_count = fetch_count + 1, use_count = use_count + 1,
+			last_used_at = time::now(), last_accessed_at = time::now(),
+			importance = IF importance + 0.01 > 1 THEN 1 ELSE importance + 0.01 END;`,
+		map[string]any{"id": recordRef(id)}); err != nil {
+		return fmt.Errorf("回写读取次数失败: %w", err)
+	}
+	return nil
+}
+
+// BumpCite records that a reply cited the row as [kb:<id>]. It reports whether
+// the row exists so callers can skip events for stale or fabricated ids.
+func (m *Memory) BumpCite(ctx context.Context, id string) (bool, error) {
+	rows, err := store.QueryMany[row](ctx, m.store,
+		`UPDATE type::record($id) SET cite_count = cite_count + 1, use_count = use_count + 1,
+			last_used_at = time::now(), last_accessed_at = time::now(),
+			importance = IF importance + 0.02 > 1 THEN 1 ELSE importance + 0.02 END RETURN AFTER;`,
+		map[string]any{"id": recordRef(id)})
+	if err != nil {
+		// A cited id that cannot parse as a record is simply not a row.
+		if strings.Contains(err.Error(), "Could not cast") {
+			return false, nil
+		}
+		return false, fmt.Errorf("回写引用次数失败: %w", err)
+	}
+	return len(rows) > 0, nil
+}
+
+// RecordOutcome records whether using a memory helped the task at hand.
+func (m *Memory) RecordOutcome(ctx context.Context, id string, ok bool) error {
+	stmt := `UPDATE type::record($id) SET fail_count = fail_count + 1, last_accessed_at = time::now(),
+		importance = IF importance - 0.08 < 0.05 THEN 0.05 ELSE importance - 0.08 END;`
+	if ok {
+		stmt = `UPDATE type::record($id) SET ok_count = ok_count + 1, last_accessed_at = time::now(),
+			importance = IF importance + 0.05 > 1 THEN 1 ELSE importance + 0.05 END;`
+	}
+	if _, err := store.QueryMany[row](ctx, m.store, stmt,
+		map[string]any{"id": recordRef(id)}); err != nil {
+		return fmt.Errorf("回写效果失败: %w", err)
+	}
+	return nil
+}
+
+// GovernanceStats aggregates the per-row governance counters for dashboards.
+type GovernanceStats struct {
+	Total    int            `json:"total"`
+	ByStatus map[string]int `json:"by_status"`
+	ByOrigin map[string]int `json:"by_origin"`
+	Pinned   int            `json:"pinned"`
+	UseCount int            `json:"use_count"`
+	Inject   int            `json:"inject_count"`
+	Fetch    int            `json:"fetch_count"`
+	Cite     int            `json:"cite_count"`
+	OK       int            `json:"ok_count"`
+	Fail     int            `json:"fail_count"`
+}
+
+type governanceRow struct {
+	Status      string `json:"status"`
+	Origin      string `json:"origin"`
+	Pinned      bool   `json:"pinned"`
+	UseCount    int    `json:"use_count"`
+	InjectCount int    `json:"inject_count"`
+	FetchCount  int    `json:"fetch_count"`
+	CiteCount   int    `json:"cite_count"`
+	OKCount     int    `json:"ok_count"`
+	FailCount   int    `json:"fail_count"`
+}
+
+// GovernanceStats sums the governance columns across every memory row.
+func (m *Memory) GovernanceStats(ctx context.Context) (GovernanceStats, error) {
+	rows, err := store.QueryMany[governanceRow](ctx, m.store,
+		`SELECT status, origin, pinned, use_count, inject_count, fetch_count,
+			cite_count, ok_count, fail_count FROM memory;`, nil)
+	if err != nil {
+		return GovernanceStats{}, fmt.Errorf("统计记忆失败: %w", err)
+	}
+	stats := GovernanceStats{ByStatus: map[string]int{}, ByOrigin: map[string]int{}}
+	for _, r := range rows {
+		stats.Total++
+		stats.ByStatus[r.Status]++
+		origin := r.Origin
+		if origin == "" {
+			origin = "human"
+		}
+		stats.ByOrigin[origin]++
+		if r.Pinned {
+			stats.Pinned++
+		}
+		stats.UseCount += r.UseCount
+		stats.Inject += r.InjectCount
+		stats.Fetch += r.FetchCount
+		stats.Cite += r.CiteCount
+		stats.OK += r.OKCount
+		stats.Fail += r.FailCount
+	}
+	return stats, nil
 }
 
 // Normalize is the canonical form used for hashing and similarity: whitespace

@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/eomecon/silphium/internal/core"
 	"github.com/eomecon/silphium/internal/driver"
 	"github.com/eomecon/silphium/internal/llm"
+	"github.com/eomecon/silphium/internal/sdlc"
 	"github.com/eomecon/silphium/internal/service"
 	"github.com/eomecon/silphium/internal/store"
 )
@@ -30,6 +32,10 @@ type chatAgentRun struct {
 	model         string
 	cwd           string
 	messagesCount int
+	scope         string
+	actor         driver.Actor
+	skills        []driver.Skill
+	mcp           []driver.MCP
 }
 
 type chatAgentToolCall struct {
@@ -87,6 +93,12 @@ func (s *Server) prepareChatAgentRun(ctx context.Context, sess store.Session, us
 		if err != nil {
 			return chatAgentRun{}, err
 		}
+		s.recordTurnMemories(ctx, userTurn.ID, memories)
+		s.logInjected(ctx, sess, userTurn, userTurn.Content, memories)
+	}
+	skills, mcp, err := s.chatAgentTools(ctx)
+	if err != nil {
+		return chatAgentRun{}, err
 	}
 
 	prompt := core.RenderAgentPrompt(core.Input{
@@ -122,7 +134,54 @@ func (s *Server) prepareChatAgentRun(ctx context.Context, sess store.Session, us
 		model:         model,
 		cwd:           cwd,
 		messagesCount: len(messages) + 1,
+		scope:         "chat-" + sess.ID,
+		actor:         driver.Actor{SessionID: sess.ID, TurnID: userTurn.ID},
+		skills:        skills,
+		mcp:           mcp,
 	}, nil
+}
+
+// chatToolStore is the SDLC skill/MCP surface Web chat shares with agents.
+// Optional: a store that does not implement it runs chat without tools.
+type chatToolStore interface {
+	MCPServers(ctx context.Context) ([]sdlc.MCPServer, error)
+	SDLCSkill(ctx context.Context, key string) (sdlc.Skill, error)
+}
+
+// chatAgentTools returns the enabled MCP servers plus the silphium-kb skill
+// when it is installed. Web chat uses the same tools as SDLC bots so KB
+// governance does not depend on which front end started the turn.
+func (s *Server) chatAgentTools(ctx context.Context) ([]driver.Skill, []driver.MCP, error) {
+	src, ok := s.store.(chatToolStore)
+	if !ok {
+		return nil, nil, nil
+	}
+	var skills []driver.Skill
+	sk, err := src.SDLCSkill(ctx, driver.SilphiumKBSkillKey)
+	switch {
+	case err == nil:
+		if dir := strings.TrimSpace(sk.Path); dir != "" {
+			skills = append(skills, driver.Skill{Key: sk.Key, Dir: dir})
+		}
+	case !errors.Is(err, store.ErrSDLCNotFound):
+		return nil, nil, err
+	}
+	rows, err := src.MCPServers(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	mcp := make([]driver.MCP, 0, len(rows))
+	for _, row := range rows {
+		if !row.Enabled {
+			continue
+		}
+		mcp = append(mcp, driver.MCP{
+			Key: row.Key, Transport: row.Transport, Command: row.Command,
+			Args: append([]string(nil), row.Args...), URL: row.URL,
+			Env: row.Env, Headers: row.Headers,
+		})
+	}
+	return skills, mcp, nil
 }
 
 func (s *Server) streamAgentChatTurn(w http.ResponseWriter, r *http.Request, sess store.Session, userTurn store.Turn) {
@@ -160,6 +219,8 @@ func (s *Server) streamAgentChatTurn(w http.ResponseWriter, r *http.Request, ses
 			"turn_id": assistantTurn.ID,
 			"seq":     assistantTurn.Seq,
 		})
+		s.attributeReply(ctx, sess, userTurn, outcome.text)
+		s.scheduleExtraction(sess, userTurn, outcome.text)
 	} else {
 		message := outcome.err
 		if message == "" {
@@ -193,6 +254,8 @@ func (s *Server) syncAgentChatTurn(w http.ResponseWriter, r *http.Request, sess 
 		writeAPIError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.attributeReply(ctx, sess, userTurn, assistantTurn.Content)
+	s.scheduleExtraction(sess, userTurn, assistantTurn.Content)
 	writeAPIJSON(w, http.StatusOK, map[string]any{
 		"turn": chatTurn{
 			ID:        assistantTurn.ID,
@@ -223,6 +286,10 @@ func (s *Server) executeChatAgent(
 		Model:          run.model,
 		Thinking:       chatAgentThinking,
 		PermissionMode: chatAgentPermissionMode,
+		Skills:         run.skills,
+		MCP:            run.mcp,
+		ConfigScope:    run.scope,
+		Actor:          run.actor,
 	})
 	if err != nil {
 		out.status = driver.RunFailed

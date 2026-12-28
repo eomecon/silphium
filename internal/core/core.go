@@ -122,6 +122,18 @@ type Item struct {
 	LastUsedAt *time.Time
 	Tags       []string
 	CreatedAt  time.Time
+
+	// Governance fields: who produced the row, who adopted it, optimistic
+	// revision, and attribution counters written by kb_event consumers.
+	Origin         string
+	AdoptedBy      string
+	Rev            int
+	InjectCount    int
+	FetchCount     int
+	CiteCount      int
+	OKCount        int
+	FailCount      int
+	LastAccessedAt *time.Time
 }
 
 // Candidate is a memory proposed by the core and not yet adopted.
@@ -138,6 +150,11 @@ type Candidate struct {
 	// (archived-session) or when it spans more than one. They are stored with
 	// the row, not used for deduplication.
 	Tags []string
+	// Origin names who produced the candidate (extractor, agent, human); empty
+	// defaults to extractor.
+	Origin string
+	// CreatedByTurn is the turn whose tool call proposed the candidate.
+	CreatedByTurn string
 }
 
 // EventType names a streamed event. The values match the run_event table.

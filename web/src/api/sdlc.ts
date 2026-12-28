@@ -1,6 +1,6 @@
 import { api, jsonBody } from "../api";
 
-export type SdlcWorkItemType = "bugfix" | "feature";
+export type SdlcWorkItemType = "bugfix" | "feature" | "maintenance";
 export type SdlcWorkItemStatus =
   | "open"
   | "in_progress"

@@ -4,6 +4,7 @@ package qodercn
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -443,6 +444,70 @@ func TestStageConfigSyncsBaseAndSkills(t *testing.T) {
 	}
 	if _, err := os.Lstat(mcpPath); !os.IsNotExist(err) {
 		t.Fatalf("mcp.json should be removed: %v", err)
+	}
+}
+
+func TestStageConfigInjectsActorOnlyIntoKBServer(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("QODER_CONFIG_DIR", t.TempDir())
+	d := &Driver{}
+	readEnv := func(t *testing.T, stage string) map[string]map[string]string {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(stage, "mcp.json"))
+		if err != nil {
+			t.Fatalf("read mcp.json: %v", err)
+		}
+		var cfg struct {
+			MCPServers map[string]struct {
+				Env map[string]string `json:"env"`
+			} `json:"mcpServers"`
+		}
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			t.Fatalf("parse mcp.json: %v", err)
+		}
+		out := make(map[string]map[string]string, len(cfg.MCPServers))
+		for key, srv := range cfg.MCPServers {
+			out[key] = srv.Env
+		}
+		return out
+	}
+	req := driver.Request{
+		ConfigScope: "chat-s1",
+		Actor:       driver.Actor{SessionID: "s1", TurnID: "t1"},
+		MCP: []driver.MCP{
+			{Key: driver.SilphiumKBServerKey, Transport: "stdio", Command: "silphium",
+				Env: map[string]string{driver.ActorEnv: "stale", "KEEP": "1"}},
+			{Key: "fs", Transport: "stdio", Command: "npx",
+				Env: map[string]string{driver.ActorEnv: "untouched"}},
+		},
+	}
+	stage, err := d.stageConfig(req)
+	if err != nil {
+		t.Fatalf("stageConfig: %v", err)
+	}
+	envs := readEnv(t, stage)
+	wantActor := `{"session_id":"s1","turn_id":"t1"}`
+	if got := envs[driver.SilphiumKBServerKey][driver.ActorEnv]; got != wantActor {
+		t.Fatalf("kb actor env = %q, want %q", got, wantActor)
+	}
+	if got := envs[driver.SilphiumKBServerKey]["KEEP"]; got != "1" {
+		t.Fatalf("kb keep env = %q", got)
+	}
+	if got := envs["fs"][driver.ActorEnv]; got != "untouched" {
+		t.Fatalf("non-kb actor env = %q", got)
+	}
+
+	req.Actor = driver.Actor{}
+	if stage, err = d.stageConfig(req); err != nil {
+		t.Fatalf("restage: %v", err)
+	}
+	envs = readEnv(t, stage)
+	if _, ok := envs[driver.SilphiumKBServerKey][driver.ActorEnv]; ok {
+		t.Fatalf("stale actor env kept: %+v", envs[driver.SilphiumKBServerKey])
+	}
+	if got := envs[driver.SilphiumKBServerKey]["KEEP"]; got != "1" {
+		t.Fatalf("kb keep env lost: %q", got)
 	}
 }
 

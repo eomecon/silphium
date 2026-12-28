@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/eomecon/silphium/internal/core"
+	"github.com/eomecon/silphium/internal/sdlc"
 	"github.com/eomecon/silphium/internal/store"
 )
 
@@ -30,6 +31,12 @@ type fakeChatStore struct {
 	contextErr     error
 	appendErr      error
 	appendRoleErr  map[string]error
+	turnMemories   map[string][]string
+	setMemoriesErr error
+	mcpServers     []sdlc.MCPServer
+	mcpErr         error
+	skill          sdlc.Skill
+	skillErr       error
 	summary        store.Summary
 	summaryErr     error
 	nextID         int
@@ -161,6 +168,34 @@ func (f *fakeChatStore) LockedSummary(ctx context.Context, sessionID string) (st
 		return store.Summary{}, false, f.summaryErr
 	}
 	return f.summary, f.summary.Content != "", nil
+}
+
+func (f *fakeChatStore) SetTurnMemories(ctx context.Context, turnID string, memories []string) error {
+	if f.setMemoriesErr != nil {
+		return f.setMemoriesErr
+	}
+	if f.turnMemories == nil {
+		f.turnMemories = map[string][]string{}
+	}
+	f.turnMemories[turnID] = append([]string(nil), memories...)
+	return nil
+}
+
+func (f *fakeChatStore) MCPServers(ctx context.Context) ([]sdlc.MCPServer, error) {
+	if f.mcpErr != nil {
+		return nil, f.mcpErr
+	}
+	return f.mcpServers, nil
+}
+
+func (f *fakeChatStore) SDLCSkill(ctx context.Context, key string) (sdlc.Skill, error) {
+	if f.skillErr != nil {
+		return sdlc.Skill{}, f.skillErr
+	}
+	if f.skill.Key == "" || f.skill.Key != key {
+		return sdlc.Skill{}, store.ErrSDLCNotFound
+	}
+	return f.skill, nil
 }
 
 type fakeChatCore struct {
@@ -674,6 +709,9 @@ func TestSyncChatTurn(t *testing.T) {
 	if len(mem.items) != 1 {
 		t.Fatal("memory not consulted")
 	}
+	if got := st.turnMemories["turn-user"]; len(got) != 1 || got[0] != "m1" {
+		t.Fatalf("turn memories = %+v, want [m1]", st.turnMemories)
+	}
 
 	// Context assembly errors.
 	st, _, _, _, h = newServer()
@@ -785,6 +823,9 @@ func TestStreamChatTurn(t *testing.T) {
 	}
 	if c.input.Summary != "sum" || len(c.input.Memories) != 1 || c.input.ProjectPath != dir || len(c.input.History) != 1 {
 		t.Fatalf("unexpected core input: %+v", c.input)
+	}
+	if got := st.turnMemories["turn-user"]; len(got) != 1 || got[0] != "m1" {
+		t.Fatalf("turn memories = %+v, want [m1]", st.turnMemories)
 	}
 
 	// Explicit stream=true with core failure events.

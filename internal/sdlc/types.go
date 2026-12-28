@@ -8,8 +8,9 @@ import (
 type WorkItemType string
 
 const (
-	TypeBugfix  WorkItemType = "bugfix"
-	TypeFeature WorkItemType = "feature"
+	TypeBugfix      WorkItemType = "bugfix"
+	TypeFeature     WorkItemType = "feature"
+	TypeMaintenance WorkItemType = "maintenance"
 )
 
 type WorkItemStatus string

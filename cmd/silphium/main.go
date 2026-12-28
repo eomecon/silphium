@@ -70,6 +70,10 @@ func run(args []string) error {
 		return runSkill(args[1:])
 	case "tool", "tools":
 		return runTool(args[1:])
+	case "mcp":
+		return runMCP(args[1:])
+	case "kb":
+		return runKB(args[1:])
 	case "gateway":
 		return runGateway(args[1:])
 	case "setup":
@@ -99,6 +103,8 @@ func usage() {
   silphium db       管理 SurrealDB（start/stop/status/restart/reload/schema）
   silphium skill    管理 Agent 技能并为 Bot 绑定技能（list/show/install/remove/bind/unbind）
   silphium tool     内置工具（list/ocr/help）
+  silphium mcp      内置 MCP 服务（kb：stdio JSON-RPC，供 agent 调用知识库）
+  silphium kb       知识库维护（maintain：盘点统计/陈旧/冲突/近义聚类，默认 dry-run）
   silphium gateway  管理 API 网关（start/stop/status/restart/reload/providers/tokens，start/restart 可带 --host/--port）
   silphium setup    新机器一键初始化（配置 + surreal + DB + schema + 网关 + agent 配置）
   silphium login    通过 device_code 登录远程 Gateway 并自动保存下发的 token
