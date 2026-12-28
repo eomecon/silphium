@@ -410,10 +410,7 @@ func (d *Driver) runLoop(ctx context.Context, cmd *exec.Cmd, stdout io.Reader, s
 	defer cancel()
 
 	sessionID := ""
-	if !sendEvent(ctx, ch, driver.Event{Type: driver.EventRunStarted}) {
-		_ = cmd.Wait()
-		return
-	}
+	ch <- driver.Event{Type: driver.EventRunStarted}
 
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
