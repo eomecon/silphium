@@ -211,15 +211,6 @@ func cutSeqOf(row Summary, turns []Turn) int {
 	return 0
 }
 
-// keepEstimate is the token sum of the kept tail rows.
-func keepEstimate(keep []Turn) int {
-	total := 0
-	for _, t := range keep {
-		total += Estimate(t.Content)
-	}
-	return total
-}
-
 // ---- prepareEvent (design 3.3) --------------------------------------------
 
 // prepareEvent is the event-driven path: read the locked version, send as-is
@@ -437,14 +428,6 @@ func (c *Compactor) prepareEventMemory(ctx context.Context, turns []Turn, force 
 		res.Note = joinNote(res.Note, "已压缩但仍高于安全水位")
 	}
 	return res, nil
-}
-
-// firstSeq is the seq of the first turn, or 0 when there is none.
-func firstSeq(turns []Turn) int {
-	if len(turns) == 0 {
-		return 0
-	}
-	return turns[0].Seq
 }
 
 // IsLegacy reports whether this compactor runs the legacy progressive path.

@@ -110,7 +110,7 @@ func localOpsActor() ops.Actor {
 
 func runOps(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: silphium ops capability|profile|playbook|run|gate|evidence|event ...")
+		return fmt.Errorf("usage: silphium ops capability|profile|playbook|run|gate|evidence|event")
 	}
 	if args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
 		printOpsUsage()
@@ -137,7 +137,7 @@ func printOpsUsage() {
 
 func runOpsWithClient(ctx context.Context, client *opsGatewayClient, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: silphium ops capability|profile|playbook|run|gate|evidence|event ...")
+		return fmt.Errorf("usage: silphium ops capability|profile|playbook|run|gate|evidence|event")
 	}
 	switch args[0] {
 	case "capability":

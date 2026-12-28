@@ -55,7 +55,7 @@ func performHTTPRequest(ctx context.Context, e *Executor, prep *preparedStep, he
 	if err != nil {
 		return httpResponseResult{Duration: time.Since(start)}, classifyHTTPError(ctx, timeoutCtx, err, timeout)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	result := httpResponseResult{
 		StatusCode: resp.StatusCode,
 		MediaType:  resp.Header.Get("Content-Type"),

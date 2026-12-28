@@ -204,11 +204,6 @@ func asString(v any) string {
 	return s
 }
 
-func firstKeyword(text string, keywords []string) string {
-	_, first := keywordHits(text, keywords)
-	return first
-}
-
 func keywordHits(text string, keywords []string) (int, string) {
 	lower := strings.ToLower(text)
 	if lower == "" {

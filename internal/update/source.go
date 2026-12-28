@@ -71,7 +71,7 @@ func latestFromAPI(ctx context.Context, client *http.Client, api string) (string
 	if err != nil {
 		return "", err
 	}
-	defer body.Close()
+	defer func() { _ = body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(body, 1<<20))
 	if err != nil {
 		return "", fmt.Errorf("read %s: %w", api, err)

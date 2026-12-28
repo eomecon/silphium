@@ -102,7 +102,7 @@ func TestLatestAPIByHost(t *testing.T) {
 func TestLatestFromAPIReadsTagName(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"name":"v9.9.9","tag_name":"v9.9.9","prerelease":false}`))
+		_, _ = w.Write([]byte(`{"name":"v9.9.9","tag_name":"v9.9.9","prerelease":false}`))
 	}))
 	defer server.Close()
 
@@ -129,7 +129,7 @@ func clientFor(t *testing.T, server *httptest.Server) *http.Client {
 
 func TestDetectRegionReadsCountryCode(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Write([]byte("CN\n"))
+		_, _ = w.Write([]byte("CN\n"))
 	}))
 	defer server.Close()
 

@@ -45,7 +45,7 @@ func (s *GatewayService) Start(ctx context.Context) error {
 			return fmt.Errorf("gateway already running (PID %d)", pid)
 		}
 		// Stale PID file
-		s.pidFile.Remove()
+		_ = s.pidFile.Remove()
 	}
 
 	// Auto-dependency: ensure DB is running
@@ -94,7 +94,7 @@ func (s *GatewayService) Start(ctx context.Context) error {
 	healthURL := s.config.Gateway.LocalBaseURL() + "/health"
 	if err := WaitForHTTP(healthURL, 10*time.Second); err != nil {
 		_ = KillProcess(pid)
-		s.pidFile.Remove()
+		_ = s.pidFile.Remove()
 		return fmt.Errorf("wait for gateway: %w", err)
 	}
 
@@ -125,7 +125,7 @@ func (s *GatewayService) Stop() error {
 	}
 
 	if !IsRunning(pid) {
-		s.pidFile.Remove()
+		_ = s.pidFile.Remove()
 		return fmt.Errorf("gateway not running (stale PID file)")
 	}
 
@@ -133,7 +133,7 @@ func (s *GatewayService) Stop() error {
 		return fmt.Errorf("stop gateway: %w", err)
 	}
 
-	s.pidFile.Remove()
+	_ = s.pidFile.Remove()
 	fmt.Printf("Gateway stopped (PID %d)\n", pid)
 	return nil
 }
@@ -149,7 +149,7 @@ func (s *GatewayService) Status() (*ServiceStatus, error) {
 	}
 
 	if !IsRunning(pid) {
-		s.pidFile.Remove()
+		_ = s.pidFile.Remove()
 		return &ServiceStatus{
 			Running: false,
 			Message: fmt.Sprintf("not running (stale PID file: %d)", pid),
@@ -166,7 +166,7 @@ func (s *GatewayService) Status() (*ServiceStatus, error) {
 			Message: fmt.Sprintf("running (PID %d) but not responding", pid),
 		}, nil
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	var health struct {
 		Status     string `json:"status"`
@@ -199,7 +199,7 @@ func (s *GatewayService) Status() (*ServiceStatus, error) {
 // Restart restarts the service.
 func (s *GatewayService) Restart(ctx context.Context) error {
 	// Try to stop (ignore errors if not running)
-	s.Stop()
+	_ = s.Stop()
 
 	// Start again
 	return s.Start(ctx)
@@ -215,7 +215,7 @@ func (s *GatewayService) Reload() error {
 	}
 
 	if !IsRunning(pid) {
-		s.pidFile.Remove()
+		_ = s.pidFile.Remove()
 		return fmt.Errorf("gateway not running (stale PID file)")
 	}
 
@@ -248,7 +248,7 @@ func WaitForHTTP(url string, timeout time.Duration) error {
 	for time.Now().Before(deadline) {
 		resp, err := client.Get(url)
 		if err == nil {
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
 				return nil
 			}

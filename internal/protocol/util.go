@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"strconv"
 	"strings"
 )
 
@@ -152,13 +151,6 @@ func randomHex(n int) string {
 	return hex.EncodeToString(buf)[:n]
 }
 
-func nonNegative(v int) int {
-	if v < 0 {
-		return 0
-	}
-	return v
-}
-
 func usageFromOpenAI(prompt, completion, total, cached int) Usage {
 	if total == 0 {
 		total = prompt + completion
@@ -274,22 +266,6 @@ func anthropicStopReason(finish string) string {
 		return "refusal"
 	}
 	return finish
-}
-
-func stringOrFloat(v any) string {
-	switch x := v.(type) {
-	case string:
-		return x
-	case json.Number:
-		return x.String()
-	case float64:
-		return strconv.FormatFloat(x, 'f', -1, 64)
-	case int:
-		return strconv.Itoa(x)
-	case int64:
-		return strconv.FormatInt(x, 10)
-	}
-	return ""
 }
 
 func boolPtrVal(v any) *bool {

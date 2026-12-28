@@ -93,7 +93,7 @@ func TestGatewayIsRunning_CurrentProcessPID(t *testing.T) {
 	if err := svc.pidFile.Write(os.Getpid()); err != nil {
 		t.Fatalf("Write PID: %v", err)
 	}
-	defer svc.pidFile.Remove()
+	defer func() { _ = svc.pidFile.Remove() }()
 
 	if !svc.IsRunning() {
 		t.Error("IsRunning() = false with current PID, want true")
@@ -149,7 +149,7 @@ func TestGatewayStatus_RunningButNotResponding(t *testing.T) {
 	if err := svc.pidFile.Write(os.Getpid()); err != nil {
 		t.Fatalf("Write PID: %v", err)
 	}
-	defer svc.pidFile.Remove()
+	defer func() { _ = svc.pidFile.Remove() }()
 
 	status, err := svc.Status()
 	if err != nil {
@@ -211,7 +211,7 @@ func TestGatewayStart_AlreadyRunning(t *testing.T) {
 	if err := svc.pidFile.Write(os.Getpid()); err != nil {
 		t.Fatalf("Write PID: %v", err)
 	}
-	defer svc.pidFile.Remove()
+	defer func() { _ = svc.pidFile.Remove() }()
 
 	err := svc.Start(context.Background())
 	if err == nil {

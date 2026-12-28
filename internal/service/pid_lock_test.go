@@ -151,7 +151,9 @@ func TestPIDFileLockPreventsTOCTOU(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 
 		// Write PID file (simulating the "act" phase)
-		pidFile.Write(12345 + id)
+		if err := pidFile.Write(12345 + id); err != nil {
+			t.Errorf("write pid file: %v", err)
+		}
 	}
 
 	// Launch multiple goroutines trying to start

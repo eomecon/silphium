@@ -43,7 +43,7 @@ func StartProcess(name string, args []string, logFile string) (int, error) {
 
 	// Start process
 	if err := cmd.Start(); err != nil {
-		f.Close()
+		_ = f.Close()
 		return 0, fmt.Errorf("start process: %w", err)
 	}
 
@@ -52,9 +52,9 @@ func StartProcess(name string, args []string, logFile string) (int, error) {
 	// The child has inherited its own copy of the log file descriptor; the
 	// parent can close its copy now. Reap the child in the background so it
 	// does not become a zombie while the parent is alive.
-	f.Close()
+	_ = f.Close()
 	go func() {
-		cmd.Wait()
+		_ = cmd.Wait()
 	}()
 
 	return pid, nil
@@ -69,7 +69,7 @@ func WaitForPort(host string, port int, timeout time.Duration) error {
 		// Try to connect
 		conn, err := net.DialTimeout("tcp", addr, time.Second)
 		if err == nil {
-			conn.Close()
+			_ = conn.Close()
 			return nil
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -91,7 +91,7 @@ func WaitForSurrealDB(bind string, timeout time.Duration) error {
 	for time.Now().Before(deadline) {
 		resp, err := client.Get(url)
 		if err == nil {
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
 				return nil
 			}
@@ -110,6 +110,6 @@ func DBResponds(bind string) bool {
 	if err != nil {
 		return false
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	return resp.StatusCode == http.StatusOK
 }

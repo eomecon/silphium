@@ -364,10 +364,12 @@ func SaveConfig(path string, cfg *Config) error {
 		_ = f.Close()
 		return fmt.Errorf("chmod config file: %w", err)
 	}
-	defer f.Close()
-
 	if err := toml.NewEncoder(f).Encode(cfg); err != nil {
+		_ = f.Close()
 		return fmt.Errorf("encode config: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close config file: %w", err)
 	}
 
 	return nil

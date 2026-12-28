@@ -106,9 +106,7 @@ func readSSE(r io.Reader, emit func(event string, data []byte) error) error {
 			field = line
 			value = ""
 		}
-		if strings.HasPrefix(value, " ") {
-			value = value[1:]
-		}
+		value = strings.TrimPrefix(value, " ")
 		switch field {
 		case "event":
 			event = value

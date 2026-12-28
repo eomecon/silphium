@@ -248,16 +248,16 @@ func Run(ctx context.Context, opts Options, current, executable string) (Result,
 		return Result{}, fmt.Errorf("在 %s 创建下载文件失败: %w", dir, err)
 	}
 	downloadPath := download.Name()
-	defer os.Remove(downloadPath)
+	defer func() { _ = os.Remove(downloadPath) }()
 
 	want, err := fetchChecksum(ctx, client, base, target, res.Asset)
 	if err != nil {
-		download.Close()
+		_ = download.Close()
 		return Result{}, err
 	}
 	got, err := downloadAsset(ctx, client, base, target, res.Asset, download)
 	if err != nil {
-		download.Close()
+		_ = download.Close()
 		return Result{}, err
 	}
 	if err := download.Close(); err != nil {
@@ -282,7 +282,7 @@ func Run(ctx context.Context, opts Options, current, executable string) (Result,
 		return Result{}, fmt.Errorf("在 %s 创建待安装文件失败: %w", dir, err)
 	}
 	stagedPath := stagedFile.Name()
-	defer os.Remove(stagedPath)
+	defer func() { _ = os.Remove(stagedPath) }()
 
 	if strings.HasSuffix(res.Asset, ".zip") {
 		err = extractZipBinary(downloadPath, stagedFile, binaryNameFor(platform))
@@ -290,11 +290,11 @@ func Run(ctx context.Context, opts Options, current, executable string) (Result,
 		err = extractBinaryFor(downloadPath, stagedFile, binaryNameFor(platform))
 	}
 	if err != nil {
-		stagedFile.Close()
+		_ = stagedFile.Close()
 		return Result{}, err
 	}
 	if err := stagedFile.Sync(); err != nil {
-		stagedFile.Close()
+		_ = stagedFile.Close()
 		return Result{}, fmt.Errorf("落盘待安装二进制失败: %w", err)
 	}
 	if err := stagedFile.Close(); err != nil {
@@ -353,8 +353,8 @@ func latestFromRedirect(ctx context.Context, client *http.Client, base string) (
 	if err != nil {
 		return "", fmt.Errorf("从 %s 解析最新版本失败: %w", url, err)
 	}
-	defer resp.Body.Close()
-	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 	if resp.StatusCode < 300 || resp.StatusCode >= 400 {
 		return "", fmt.Errorf("从 %s 解析最新版本失败: 状态码 %d（镜像是纯文件服务时需显式给 --version）",
 			url, resp.StatusCode)
@@ -378,7 +378,7 @@ func fetchChecksum(ctx context.Context, client *http.Client, base, version, asse
 	if err != nil {
 		return "", err
 	}
-	defer body.Close()
+	defer func() { _ = body.Close() }()
 	text, err := io.ReadAll(io.LimitReader(body, 1<<20))
 	if err != nil {
 		return "", fmt.Errorf("读取 %s 失败: %w", url, err)
@@ -410,7 +410,7 @@ func downloadAsset(ctx context.Context, client *http.Client, base, version, asse
 	if err != nil {
 		return "", err
 	}
-	defer body.Close()
+	defer func() { _ = body.Close() }()
 	hash := sha256.New()
 	written, err := io.Copy(io.MultiWriter(w, hash), io.LimitReader(body, maxAssetBytes+1))
 	if err != nil {
@@ -434,15 +434,10 @@ func get(ctx context.Context, client *http.Client, url string) (io.ReadCloser, e
 		return nil, fmt.Errorf("请求 %s 失败: %w", url, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		return nil, fmt.Errorf("请求 %s 失败: 状态码 %d", url, resp.StatusCode)
 	}
 	return resp.Body, nil
-}
-
-// extractBinary pulls the single silphium binary out of the release tarball.
-func extractBinary(tarball string, out io.Writer) error {
-	return extractBinaryFor(tarball, out, binaryName)
 }
 
 // extractBinaryFor pulls the named executable out of the release tarball.
@@ -454,12 +449,12 @@ func extractBinaryFor(tarball string, out io.Writer, wantName string) error {
 	if err != nil {
 		return fmt.Errorf("打开 %s 失败: %w", tarball, err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	gz, err := gzip.NewReader(file)
 	if err != nil {
 		return fmt.Errorf("%s 不是有效的 gzip: %w", tarball, err)
 	}
-	defer gz.Close()
+	defer func() { _ = gz.Close() }()
 	tr := tar.NewReader(gz)
 	for {
 		header, err := tr.Next()
@@ -495,7 +490,7 @@ func extractZipBinary(archive string, out io.Writer, wantName string) error {
 	if err != nil {
 		return fmt.Errorf("%s 不是有效的 zip: %w", archive, err)
 	}
-	defer zr.Close()
+	defer func() { _ = zr.Close() }()
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() || path.Base(f.Name) != wantName {
 			continue
@@ -553,7 +548,7 @@ func copyFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer body.Close()
+	defer func() { _ = body.Close() }()
 	info, err := body.Stat()
 	if err != nil {
 		return err
@@ -564,12 +559,12 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	if _, err := io.Copy(out, body); err != nil {
-		out.Close()
-		os.Remove(tmp)
+		_ = out.Close()
+		_ = os.Remove(tmp)
 		return err
 	}
 	if err := out.Close(); err != nil {
-		os.Remove(tmp)
+		_ = os.Remove(tmp)
 		return err
 	}
 	return os.Rename(tmp, dst)

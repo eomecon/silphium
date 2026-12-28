@@ -75,7 +75,7 @@ func EnsureSurrealBin(logf func(format string, args ...any)) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	download := filepath.Join(tmpDir, "surreal.download")
 	logf("surreal not found; downloading %s", url)
@@ -153,12 +153,12 @@ func extractSurrealArchive(archive, dest string) error {
 	if err != nil {
 		return fmt.Errorf("open surreal archive: %w", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	gz, err := gzip.NewReader(file)
 	if err != nil {
 		return fmt.Errorf("extract surreal: %w", err)
 	}
-	defer gz.Close()
+	defer func() { _ = gz.Close() }()
 	tr := tar.NewReader(gz)
 	for {
 		header, err := tr.Next()
@@ -177,7 +177,7 @@ func extractSurrealArchive(archive, dest string) error {
 			return fmt.Errorf("extract surreal: %w", err)
 		}
 		if _, err := io.Copy(out, tr); err != nil {
-			out.Close()
+			_ = out.Close()
 			return fmt.Errorf("extract surreal: %w", err)
 		}
 		if err := out.Close(); err != nil {
@@ -193,7 +193,7 @@ func downloadFile(url, dest string) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GET %s: HTTP %d", url, resp.StatusCode)
 	}
@@ -201,7 +201,7 @@ func downloadFile(url, dest string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	_, err = io.Copy(f, resp.Body)
 	return err
 }
@@ -212,11 +212,4 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	return os.WriteFile(dst, data, 0755)
-}
-
-// looksLikeSurreal ensures a path is an executable named surreal (used in
-// tests/guards). On Windows the executable is surreal.exe.
-func looksLikeSurreal(p string) bool {
-	base := strings.TrimSuffix(filepath.Base(p), ".exe")
-	return strings.HasSuffix(base, "surreal")
 }

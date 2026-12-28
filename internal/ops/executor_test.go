@@ -722,11 +722,11 @@ func TestT5HTTPAdapterSuccessFailureRedactionAndPolicy(t *testing.T) {
 		switch r.URL.Path {
 		case "/items/fail":
 			w.WriteHeader(http.StatusInternalServerError)
-			fmt.Fprintf(w, `{"error":"boom %s"}`, secret)
+			_, _ = fmt.Fprintf(w, `{"error":"boom %s"}`, secret)
 		case "/items/big":
-			fmt.Fprintf(w, `{"data":"%s"}`, strings.Repeat("x", 200))
+			_, _ = fmt.Fprintf(w, `{"data":"%s"}`, strings.Repeat("x", 200))
 		default:
-			fmt.Fprintf(w, `{"ok":true,"echo":"%s","id":"%s"}`, secret, strings.TrimPrefix(r.URL.Path, "/items/"))
+			_, _ = fmt.Fprintf(w, `{"ok":true,"echo":"%s","id":"%s"}`, secret, strings.TrimPrefix(r.URL.Path, "/items/"))
 		}
 	}))
 	defer server.Close()

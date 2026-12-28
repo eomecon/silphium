@@ -127,7 +127,7 @@ func (s *LocalSandbox) Run(ctx context.Context, req SandboxRequest) (SandboxResu
 	if err != nil {
 		return SandboxResult{Sandbox: s.Name()}, execError(ErrorKindStartFailed, fmt.Sprintf("创建临时工作目录失败: %v", err))
 	}
-	defer os.RemoveAll(workdir)
+	defer func() { _ = os.RemoveAll(workdir) }()
 	envList := sandboxEnvList(req.Env)
 	res, err := runProcess(ctx, workdir, envList, req.Command, req.Args, timeout, maxBytes)
 	res.Sandbox = s.Name()

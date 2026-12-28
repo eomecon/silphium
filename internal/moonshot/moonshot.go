@@ -354,9 +354,7 @@ func cleanAnthropicThinkingFields(req map[string]any) {
 func cleanAnthropicOutputConfig(req map[string]any, family modelFamily, st thinkingState) {
 	oc, ok := req["output_config"].(map[string]any)
 	if !ok {
-		if _, exists := req["output_config"]; exists {
-			delete(req, "output_config")
-		}
+		delete(req, "output_config")
 		return
 	}
 	format, hasFormat := oc["format"]

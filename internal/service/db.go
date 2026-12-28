@@ -39,7 +39,7 @@ func (s *DBService) Start(ctx context.Context) error {
 			return fmt.Errorf("DB already running (PID %d)", pid)
 		}
 		// Stale_PID file
-		s.pidFile.Remove()
+		_ = s.pidFile.Remove()
 	}
 
 	// Ensure data directory exists
@@ -78,7 +78,7 @@ func (s *DBService) Start(ctx context.Context) error {
 	// Wait for DB to be ready
 	if err := WaitForSurrealDB(s.config.Bind, 10*time.Second); err != nil {
 		_ = KillProcess(pid)
-		s.pidFile.Remove()
+		_ = s.pidFile.Remove()
 		return fmt.Errorf("wait for DB: %w", err)
 	}
 
@@ -98,7 +98,7 @@ func (s *DBService) Stop() error {
 	}
 
 	if !IsRunning(pid) {
-		s.pidFile.Remove()
+		_ = s.pidFile.Remove()
 		return fmt.Errorf("DB not running (stale PID file)")
 	}
 
@@ -106,7 +106,7 @@ func (s *DBService) Stop() error {
 		return fmt.Errorf("stop DB: %w", err)
 	}
 
-	s.pidFile.Remove()
+	_ = s.pidFile.Remove()
 	fmt.Printf("DB stopped (PID %d)\n", pid)
 	return nil
 }
@@ -122,7 +122,7 @@ func (s *DBService) Status() (*ServiceStatus, error) {
 	}
 
 	if !IsRunning(pid) {
-		s.pidFile.Remove()
+		_ = s.pidFile.Remove()
 		return &ServiceStatus{
 			Running: false,
 			Message: fmt.Sprintf("not running (stale PID file: %d)", pid),
@@ -155,7 +155,7 @@ func (s *DBService) Status() (*ServiceStatus, error) {
 // Restart restarts the service.
 func (s *DBService) Restart(ctx context.Context) error {
 	// Try to stop (ignore errors if not running)
-	s.Stop()
+	_ = s.Stop()
 
 	// Start again
 	return s.Start(ctx)

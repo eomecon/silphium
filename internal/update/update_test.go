@@ -53,7 +53,7 @@ func newRelease(t *testing.T, asset []byte, checks string) *release {
 			w.WriteHeader(code)
 			return
 		}
-		fmt.Fprint(w, r.checks)
+		_, _ = fmt.Fprint(w, r.checks)
 	})
 	mux.HandleFunc("/releases/download/v"+testVersion+"/"+testAsset, func(w http.ResponseWriter, _ *http.Request) {
 		r.served["asset"]++
@@ -61,7 +61,7 @@ func newRelease(t *testing.T, asset []byte, checks string) *release {
 			w.WriteHeader(code)
 			return
 		}
-		w.Write(r.asset)
+		_, _ = w.Write(r.asset)
 	})
 	r.server = httptest.NewServer(mux)
 	t.Cleanup(r.server.Close)
@@ -98,8 +98,12 @@ func tarball(t *testing.T, content string) []byte {
 	if _, err := tw.Write(body); err != nil {
 		t.Fatalf("write tar body: %v", err)
 	}
-	tw.Close()
-	gz.Close()
+	if err := tw.Close(); err != nil {
+		t.Fatalf("close tar writer: %v", err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatalf("close gzip writer: %v", err)
+	}
 	return buf.Bytes()
 }
 

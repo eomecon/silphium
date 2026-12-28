@@ -42,7 +42,7 @@ func DetectRegion(ctx context.Context, client *http.Client) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("detect region from %s: %w", regionEndpoint, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("detect region from %s: status %d", regionEndpoint, resp.StatusCode)
 	}

@@ -48,13 +48,6 @@ func conventionSummarizer() *lazySummarizer {
 	}}
 }
 
-// historyBudget is estimate(digest) + the emitted history rows, the way a
-// caller would assemble the segment.
-func emittedTokens(row Summary, turns []Turn) int {
-	_, history := emit(row, turns)
-	return estimate(row.Content, history)
-}
-
 // ---- emit -----------------------------------------------------------------
 
 func TestEmitSkipsCoveredTurnsAndAppliesStubMap(t *testing.T) {

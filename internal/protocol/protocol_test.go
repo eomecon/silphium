@@ -8,19 +8,6 @@ import (
 	"testing"
 )
 
-func mustJSON(t *testing.T, v any) map[string]any {
-	t.Helper()
-	b, err := json.Marshal(v)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	var m map[string]any
-	if err := json.Unmarshal(b, &m); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	return m
-}
-
 func decodeBody(t *testing.T, b []byte) map[string]any {
 	t.Helper()
 	var m map[string]any

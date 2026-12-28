@@ -42,7 +42,7 @@ func (p *PIDFile) Lock() (func(), error) {
 	}
 
 	if err := lockFileExclusive(f); err != nil {
-		f.Close()
+		_ = f.Close()
 		return nil, fmt.Errorf("acquire pid lock: %w", err)
 	}
 
@@ -51,7 +51,7 @@ func (p *PIDFile) Lock() (func(), error) {
 	unlock := func() {
 		if p.lockFile != nil {
 			unlockFile(p.lockFile)
-			p.lockFile.Close()
+			_ = p.lockFile.Close()
 			p.lockFile = nil
 		}
 	}
@@ -67,7 +67,7 @@ func (p *PIDFile) IsLocked() bool {
 	if err != nil {
 		return false // No lock file exists
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	if err := lockFileExclusive(f); err != nil {
 		return true // Lock is held by another process
@@ -91,7 +91,7 @@ func (p *PIDFile) Write(pid int) error {
 	}
 
 	if err := os.Rename(tmp, p.path); err != nil {
-		os.Remove(tmp)
+		_ = os.Remove(tmp)
 		return fmt.Errorf("rename pid file: %w", err)
 	}
 
