@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.0 - 2026-12-30
+
+这一版把知识库与记忆从“存得下、搜得到”推进到“想得起来、说得清、能自维护”：语义召回、文档注入、切块检索、归因闭环、矛盾检测与定期维护。
+
+- **语义召回**：配置 `[embedding]`（OpenAI 兼容 `/embeddings`）后，召回在 BM25 之外增加一路向量检索并进入 RRF 融合，未配置或调用失败自动退回纯 BM25；零命中查询写入 `kb_event` 便于用真实查询评估（schema `0030_memory_embedding`）。
+- **文档注入与切块**：对话自动注入在记忆之外并入 `kb_doc_search` 命中的文档片段（`[gateway] doc_inject`，默认开启，按预算截断）；文档按标题/段落/窗口切块进入 `doc_chunk` 独立 FTS 索引，支持 PDF/DOCX 抽取正文，旧文档首次检索时懒回填（schema `0030_kb_doc_chunks`）。
+- **归因闭环**：回答未显式引用 `[kb:id]` 时按本轮注入记忆做相似度兜底对齐（高置信计分、低置信只留审计事件）；`task_run` 终态绑定注入/引用的记忆；新增用户“有用/没用”反馈接口。
+- **矛盾检测**：冲突检测从近重复升级为矛盾判定（同键异值、数值与单位归一、肯定/否定极性），按桶扫描并记录截断预算，结果区分 `contradiction` 与 `duplicate`。
+- **定期维护**：`kb maintain` 支持内置定时调度、候选 TTL 过期（可恢复、不删行）与 importance 时间衰减（幂等），配置在 `[kb.maintain]`（schema `0030_kb_maintenance`）。
+- **宿主兼容与质量**：`memory_search` 固化为 `kb_search` 的稳定别名并写入技能、MCP 说明与防回归测试；补齐 kb/memory 无库单测（kb 覆盖率 17.4% → 46%），CI 新增启动 SurrealDB 4.0 的 `kb-integration` job 跑集成测试。
+
 ## 0.6.6 - 2026-12-29
 
 这一版新增自研 Access Broker，让 AI 与客户端通过受控代理访问 SSH、数据库和 Kubernetes 资源，目标凭据不落地到调用方。
