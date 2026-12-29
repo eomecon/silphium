@@ -236,6 +236,7 @@ func (m *Memory) Tidy(ctx context.Context, ids []string, scope, typ, content str
 		return "", fmt.Errorf("写入合并条目没有返回记录")
 	}
 	newID := idString(rows[0].ID)
+	m.embedContent(ctx, newID, content)
 
 	for _, member := range members {
 		if member.Status == "stale" || member.Status == "deleted" {

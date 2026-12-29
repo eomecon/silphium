@@ -77,8 +77,9 @@ func (r *RecallMemory) Execute(ctx context.Context, args json.RawMessage) (strin
 	}
 
 	q := core.Query{
-		Text:  parsed.Query,
-		Limit: limit,
+		Text:   parsed.Query,
+		Limit:  limit,
+		Source: "memory_tool",
 	}
 	if parsed.Scope != "" {
 		q.Scopes = []string{parsed.Scope}

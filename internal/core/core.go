@@ -96,6 +96,9 @@ type Query struct {
 	Scope  string
 	Scopes []string
 	Limit  int
+	// Source names the entry point that issued the recall ("chat", "kb_search",
+	// ...). It is only used for telemetry such as zero-hit events.
+	Source string
 }
 
 // Item is one memory returned by Recall. It carries everything needed to point

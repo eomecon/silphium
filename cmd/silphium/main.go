@@ -357,7 +357,7 @@ func runPrune(args []string) error {
 	// --no-summary is given, which is also the way to release without a model.
 	var summarizer store.ArchiveSummarizer
 	if *apply && !*noSummary {
-		summarizer, err = archiveSummarizer(s, memory.New(s))
+		summarizer, err = archiveSummarizer(s, memory.New(s, memoryOptionsFromConfigFile()...))
 		if err != nil {
 			return err
 		}
@@ -588,7 +588,7 @@ func runChat(args []string) error {
 		return cli.NewSchemaMissingError(s.Config(), status)
 	}
 
-	memories := memory.New(s)
+	memories := memory.New(s, memoryOptionsFromConfigFile()...)
 
 	// Release abandoned sessions before the conversation starts. It runs on the
 	// same signal-aware context as the chat: Ctrl-C during it is allowed to cut

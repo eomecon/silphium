@@ -59,7 +59,7 @@ func runKBMaintain(args []string) error {
 		return fmt.Errorf("apply schema: %w", err)
 	}
 
-	svc := kb.New(s)
+	svc := kb.New(s, memoryOptionsFromConfigFile()...)
 	actor := driver.Actor{}
 	statsRaw, err := svc.Call(ctx, "kb_stats", actor, map[string]any{"days": *days})
 	if err != nil {

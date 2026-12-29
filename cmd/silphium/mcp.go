@@ -72,7 +72,7 @@ func runKBMCP(args []string) error {
 	}
 	defer func() { _ = s.Close(context.WithoutCancel(ctx)) }()
 
-	err = kb.ServeStdio(ctx, kb.New(s), os.Stdin, os.Stdout, actor)
+	err = kb.ServeStdio(ctx, kb.New(s, memoryOptions(cfg)...), os.Stdin, os.Stdout, actor)
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}

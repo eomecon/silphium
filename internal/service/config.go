@@ -24,6 +24,102 @@ type Config struct {
 
 	// Gateway configuration
 	Gateway GatewayConfig `toml:"gateway"`
+
+	// Embedding configuration (semantic recall). Zero value = BM25 only.
+	Embedding EmbeddingConfig `toml:"embedding"`
+}
+
+// EmbeddingConfig configures the semantic recall route. An empty model, or
+// provider "none"/"off"/"disabled", keeps memory on pure BM25. Provider picks
+// the wire protocol; only "openai" (OpenAI-compatible POST /embeddings) is
+// implemented. When base_url is empty, the gateway provider that serves model
+// (else the first enabled provider) is reused, so one provider entry is enough.
+type EmbeddingConfig struct {
+	Provider      string  `toml:"provider"`
+	BaseURL       string  `toml:"base_url"`
+	APIKey        string  `toml:"api_key"`
+	Model         string  `toml:"model"`
+	MinSimilarity float64 `toml:"min_similarity,omitempty"`
+}
+
+// EmbeddingEndpoint is the resolved embedding service connection.
+type EmbeddingEndpoint struct {
+	BaseURL       string
+	APIKey        string
+	Model         string
+	MinSimilarity float64
+}
+
+// Validate checks the embedding section for values that would silently do
+// nothing or misbehave.
+func (e EmbeddingConfig) Validate() error {
+	switch strings.ToLower(strings.TrimSpace(e.Provider)) {
+	case "", "openai", "openai-compatible", "openai_compatible", "none", "off", "disabled":
+	default:
+		return fmt.Errorf("embedding.provider %q 不支持（可选 openai / none）", e.Provider)
+	}
+	if e.MinSimilarity < 0 || e.MinSimilarity > 1 {
+		return fmt.Errorf("embedding.min_similarity 必须在 0..1 之间（当前 %v）", e.MinSimilarity)
+	}
+	return nil
+}
+
+// EmbeddingEndpoint resolves the embedding connection from this config. ok is
+// false when semantic recall is not configured.
+func (c *Config) EmbeddingEndpoint() (EmbeddingEndpoint, bool) {
+	ec := c.Embedding
+	provider := strings.ToLower(strings.TrimSpace(ec.Provider))
+	switch provider {
+	case "none", "off", "disabled":
+		return EmbeddingEndpoint{}, false
+	}
+	if provider != "" && provider != "openai" && provider != "openai-compatible" && provider != "openai_compatible" {
+		return EmbeddingEndpoint{}, false
+	}
+	model := strings.TrimSpace(ec.Model)
+	if model == "" {
+		return EmbeddingEndpoint{}, false
+	}
+	baseURL := strings.TrimSpace(ec.BaseURL)
+	apiKey := strings.TrimSpace(ec.APIKey)
+	if baseURL == "" {
+		p, ok := embeddingProvider(c.Gateway.Providers, model)
+		if !ok {
+			return EmbeddingEndpoint{}, false
+		}
+		baseURL, apiKey = strings.TrimSpace(p.BaseURL), strings.TrimSpace(p.APIKey)
+	}
+	if baseURL == "" {
+		return EmbeddingEndpoint{}, false
+	}
+	minSim := ec.MinSimilarity
+	if minSim <= 0 || minSim > 1 {
+		minSim = 0 // let the memory package apply its default
+	}
+	return EmbeddingEndpoint{BaseURL: baseURL, APIKey: apiKey, Model: model, MinSimilarity: minSim}, true
+}
+
+// embeddingProvider finds a gateway provider that can serve the embedding
+// model: the one listing it, else the first enabled provider with a base URL.
+func embeddingProvider(providers []ProviderConfig, model string) (ProviderConfig, bool) {
+	var fallback ProviderConfig
+	for _, p := range providers {
+		if p.Disabled || strings.TrimSpace(p.BaseURL) == "" {
+			continue
+		}
+		for _, m := range p.Models {
+			if strings.TrimSpace(m) == model {
+				return p, true
+			}
+		}
+		if fallback.Name == "" {
+			fallback = p
+		}
+	}
+	if fallback.Name != "" {
+		return fallback, true
+	}
+	return ProviderConfig{}, false
 }
 
 // DBConfig represents database configuration.
@@ -322,6 +418,7 @@ func DefaultConfig() *Config {
 			CompressKeep: 4,
 			LogFile:      filepath.Join(home, ".silphium", "gateway", "gateway.log"),
 		},
+		Embedding: EmbeddingConfig{Provider: "openai"},
 	}
 }
 
@@ -342,6 +439,9 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("decode config: %w", err)
 	}
 	if err := cfg.Gateway.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid config: %w", err)
+	}
+	if err := cfg.Embedding.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid config: %w", err)
 	}
 
