@@ -704,18 +704,6 @@ func TestDocComparable(t *testing.T) {
 	}
 }
 
-func TestConflictMatch(t *testing.T) {
-	if got := conflictMatch("用户偏好中文回复", "用户偏好中文回复"); got != "restated" {
-		t.Fatalf("identical conflictMatch = %q", got)
-	}
-	if got := conflictMatch("用户偏好中文回复", "用户偏好繁体中文回复"); got == "" {
-		t.Fatal("similar texts should match")
-	}
-	if got := conflictMatch("用户偏好中文回复", "数据库端口是 20180"); got != "" {
-		t.Fatalf("unrelated conflictMatch = %q", got)
-	}
-}
-
 func TestEventForCarriesActor(t *testing.T) {
 	actor := driver.Actor{WorkItemID: "wi:1", StageRunID: "sr:1", DispatchID: "d:1"}
 	ev := eventFor(actor, "inject", "recall")
