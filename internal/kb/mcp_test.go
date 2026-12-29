@@ -96,8 +96,8 @@ func TestServeStdioProtocol(t *testing.T) {
 
 	list := responses[2]["result"].(map[string]any)
 	tools := list["tools"].([]any)
-	if len(tools) != 30 {
-		t.Fatalf("tools/list = %d tools, want 30", len(tools))
+	if len(tools) != 31 {
+		t.Fatalf("tools/list = %d tools, want 31", len(tools))
 	}
 	if tools[0].(map[string]any)["name"] != "kb_search" {
 		t.Fatalf("first tool = %v", tools[0])

@@ -111,7 +111,7 @@ var requiredFields = map[string][]string{
 		"use_count", "last_used_at", "tags", "valid_from", "source_task",
 		"origin", "created_by_turn", "adopted_by", "rev",
 		"inject_count", "fetch_count", "cite_count", "ok_count", "fail_count",
-		"last_accessed_at"},
+		"last_accessed_at", "expired_at", "last_decay_at"},
 	// 0012 locked-version fields: without them a SCHEMAFULL conversation_summary
 	// rejects every locked write and the 0012 backfill cannot mark a row.
 	"conversation_summary": {"version", "locked", "locked_slot", "kind", "stub_map",

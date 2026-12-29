@@ -825,14 +825,30 @@ func (m *Memory) Forget(ctx context.Context, id string) error {
 	return nil
 }
 
-// Restore undoes a soft-delete: deleted_at=null, status=adopted, valid_until=null.
+// Restore undoes a soft-delete (deleted_at=null, status=adopted,
+// valid_until=null) or puts a TTL-expired candidate back in the candidate
+// pool. Stale rows retired by merge/drop stay retired.
 func (m *Memory) Restore(ctx context.Context, id string) error {
 	target, err := m.Get(ctx, id)
 	if err != nil {
 		return err
 	}
+	if target.Status == "stale" {
+		expiredAt, err := m.expiredAt(ctx, id)
+		if err != nil {
+			return fmt.Errorf("查询过期标记失败: %w", err)
+		}
+		if expiredAt != nil {
+			if _, err := store.QueryMany[row](ctx, m.store,
+				`UPDATE type::record($id) SET status = 'candidate', expired_at = NONE, rev = rev + 1;`,
+				map[string]any{"id": recordRef(id)}); err != nil {
+				return fmt.Errorf("恢复过期候选失败: %w", err)
+			}
+			return nil
+		}
+	}
 	if target.Status != "deleted" {
-		return errors.New("只能恢复已软删的记忆")
+		return errors.New("只能恢复已软删或已过期作废的记忆")
 	}
 	if _, err := store.QueryMany[row](ctx, m.store,
 		`UPDATE type::record($id) SET status = 'adopted', deleted_at = NONE, valid_until = NONE, rev = rev + 1;`,

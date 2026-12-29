@@ -42,8 +42,8 @@ func TestScanContentAllowsBenignText(t *testing.T) {
 
 func TestToolsSchemaIsWellFormed(t *testing.T) {
 	tools := Tools()
-	if len(tools) != 30 {
-		t.Fatalf("len(Tools()) = %d, want 30", len(tools))
+	if len(tools) != 31 {
+		t.Fatalf("len(Tools()) = %d, want 31", len(tools))
 	}
 	seen := map[string]bool{}
 	for _, tool := range tools {
@@ -67,7 +67,7 @@ func TestToolsSchemaIsWellFormed(t *testing.T) {
 			t.Errorf("tool %q missing required slice", tool.Name)
 		}
 	}
-	for _, name := range []string{"kb_search", "kb_adopt", "kb_edit", "kb_merge", "kb_tidy", "kb_stats", "kb_doc_save", "kb_doc_search", "kb_doc_forget", "kb_doc_restore", "kb_attach_import", "kb_attach_list", "kb_project_save", "kb_project_list"} {
+	for _, name := range []string{"kb_search", "kb_adopt", "kb_edit", "kb_merge", "kb_tidy", "kb_maintain", "kb_stats", "kb_doc_save", "kb_doc_search", "kb_doc_forget", "kb_doc_restore", "kb_attach_import", "kb_attach_list", "kb_project_save", "kb_project_list"} {
 		if !seen[name] {
 			t.Errorf("missing tool %q", name)
 		}

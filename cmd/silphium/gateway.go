@@ -161,7 +161,9 @@ func runGatewayServer(args []string) error {
 		srv.SetChatDeps(db, chatCore, memory.New(db))
 		srv.SetChatExtractor(srv.BuildChatExtractor())
 		srv.SetChatAgent(qodercn.New(""))
-		srv.SetKB(kb.New(db))
+		kbSvc := kb.New(db)
+		srv.SetKB(kbSvc)
+		startKBMaintainer(ctx, kbSvc, cfg.KB.Maintain)
 		if err := db.EnsureBuiltinKBMCPServer(ctx, kbMCPCommand()); err != nil {
 			fmt.Printf("gateway: silphium-kb MCP server registration skipped (%v)\n", err)
 		}

@@ -49,6 +49,8 @@ func (s *Service) Call(ctx context.Context, tool string, actor driver.Actor, arg
 		return s.restore(ctx, actor, args)
 	case "tidy":
 		return s.tidy(ctx, actor, args)
+	case "maintain":
+		return s.Maintain(ctx, actor, args)
 	case "record":
 		return s.record(ctx, actor, args)
 	case "stale":
