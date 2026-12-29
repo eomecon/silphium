@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/eomecon/silphium/internal/driver"
 	"github.com/eomecon/silphium/internal/store"
@@ -435,5 +436,81 @@ func TestKBDocMutationCap(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "单轮治理变更已达上限") {
 		t.Fatalf("cap error = %v, want 单轮治理变更已达上限", err)
+	}
+}
+
+// TestSearchDocsForInjection checks the automatic-injection search: active
+// documents come back as clipped snippets, deleted ones drop out, and blank or
+// punctuation-only queries never touch the index.
+func TestSearchDocsForInjection(t *testing.T) {
+	st := openTestStore(t)
+	svc := New(st)
+	ctx := context.Background()
+	marker := strings.ReplaceAll(time.Now().Format("150405.000000000"), ".", "")
+	session, err := st.CreateSession(ctx, "kb 注入检索集成测试", "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	turn, err := st.AppendTurn(ctx, session.ID, "user", "注入检索对话", false)
+	if err != nil {
+		t.Fatalf("AppendTurn: %v", err)
+	}
+	sid, tid := session.ID, turn.ID
+	actor := driver.Actor{SessionID: sid, TurnID: tid, BotKey: "kb-it"}
+	var created []string
+	t.Cleanup(func() { cleanupKBTest(t, st, sid, tid, created) })
+
+	title := "注入检索手册 " + marker
+	body := strings.Repeat("开场铺垫。", 200) + "部署前必须运行 make check 并核对清单。" + marker
+	res, err := svc.Call(ctx, "kb_doc_save", actor, map[string]any{
+		"title": title, "body": body, "reason": "创建注入检索测试文档",
+	})
+	if err != nil {
+		t.Fatalf("doc_save: %v", err)
+	}
+	doc := resultDoc(t, res)
+	created = append(created, doc.ID)
+
+	hits, err := svc.SearchDocs(ctx, "注入检索手册 "+marker, 0)
+	if err != nil {
+		t.Fatalf("SearchDocs: %v", err)
+	}
+	found := false
+	for _, hit := range hits {
+		if hit.ID != doc.ID {
+			continue
+		}
+		found = true
+		if hit.Title != title {
+			t.Fatalf("hit title = %q, want %q", hit.Title, title)
+		}
+		if n := utf8.RuneCountInString(hit.Content); n > docInjectSnippetRunes {
+			t.Fatalf("snippet is %d runes, want <= %d", n, docInjectSnippetRunes)
+		}
+		if !strings.Contains(hit.Content, marker) {
+			t.Fatalf("snippet lost the matched tail: %q", hit.Content)
+		}
+	}
+	if !found {
+		t.Fatalf("SearchDocs missing %s: %+v", doc.ID, hits)
+	}
+
+	if got, err := svc.SearchDocs(ctx, "???", 0); err != nil || len(got) != 0 {
+		t.Fatalf("punctuation query = %+v, %v; want empty nil", got, err)
+	}
+
+	if _, err := svc.Call(ctx, "kb_doc_forget", actor, map[string]any{
+		"id": doc.ID, "reason": "软删除以验证注入不召回",
+	}); err != nil {
+		t.Fatalf("doc_forget: %v", err)
+	}
+	hits, err = svc.SearchDocs(ctx, "注入检索手册 "+marker, 0)
+	if err != nil {
+		t.Fatalf("SearchDocs after forget: %v", err)
+	}
+	for _, hit := range hits {
+		if hit.ID == doc.ID {
+			t.Fatalf("deleted doc %s was still injected", doc.ID)
+		}
 	}
 }

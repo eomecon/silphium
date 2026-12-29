@@ -87,14 +87,15 @@ func (s *Server) prepareChatAgentRun(ctx context.Context, sess store.Session, us
 		messages = append(messages, core.Message{Role: t.Role, Content: t.Content})
 	}
 
-	var memories []core.Item
+	// Recall memories and knowledge-base snippets together; snippets are
+	// optional background and share the prompt budget with memories.
+	bg, err := s.recallChatBackground(ctx, userTurn.Content)
+	if err != nil {
+		return chatAgentRun{}, err
+	}
 	if s.memory != nil {
-		memories, err = s.memory.Recall(ctx, core.Query{Text: userTurn.Content, Limit: 5})
-		if err != nil {
-			return chatAgentRun{}, err
-		}
-		s.recordTurnMemories(ctx, userTurn.ID, memories)
-		s.logInjected(ctx, sess, userTurn, userTurn.Content, memories)
+		s.recordTurnMemories(ctx, userTurn.ID, bg.memories)
+		s.logInjected(ctx, sess, userTurn, userTurn.Content, bg.memories)
 	}
 	skills, mcp, err := s.chatAgentTools(ctx)
 	if err != nil {
@@ -109,7 +110,8 @@ func (s *Server) prepareChatAgentRun(ctx context.Context, sess store.Session, us
 		Text:        userTurn.Content,
 		History:     messages,
 		Summary:     summary.Content,
-		Memories:    memories,
+		Memories:    bg.memories,
+		Docs:        bg.docs,
 	})
 
 	model := strings.TrimSpace(sess.Model)

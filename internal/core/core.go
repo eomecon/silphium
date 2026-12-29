@@ -68,9 +68,22 @@ type Input struct {
 	// verbatim. It travels as its own system message, labelled as background:
 	// a summary that reads like an instruction makes the model act on the past
 	// instead of answering the present.
-	Summary     string
-	Memories    []Item
+	Summary  string
+	Memories []Item
+	// Docs are knowledge-base snippets retrieved for this turn. They travel
+	// with the recalled memories as dynamic background, after the history, so
+	// the stable prefix stays cacheable.
+	Docs        []DocHit
 	Attachments []Attachment
+}
+
+// DocHit is one knowledge-base document snippet offered to the model as
+// background. Content is a clipped excerpt, never the whole document.
+type DocHit struct {
+	ID      string
+	Title   string
+	Scope   string
+	Content string
 }
 
 // Message is one past turn included in the context.
