@@ -211,6 +211,16 @@ func (p *SecretProvider) resolveEncryptedFile(ref string) (SecretMaterial, error
 	if !filepath.IsAbs(path) {
 		return SecretMaterial{}, fmt.Errorf("%w: encrypted-file 路径必须是绝对路径或 ~/ 开头", ErrSecretUnavailable)
 	}
+	info, statErr := os.Lstat(path)
+	if statErr != nil {
+		return SecretMaterial{}, fmt.Errorf("%w: 无法读取加密密钥文件", ErrSecretUnavailable)
+	}
+	if !info.Mode().IsRegular() {
+		return SecretMaterial{}, fmt.Errorf("%w: encrypted-file 必须是普通文件", ErrSecretUnavailable)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return SecretMaterial{}, fmt.Errorf("%w: encrypted-file 权限必须是 0600", ErrSecretUnavailable)
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return SecretMaterial{}, fmt.Errorf("%w: 无法读取加密密钥文件", ErrSecretUnavailable)

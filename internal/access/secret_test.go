@@ -53,6 +53,19 @@ func TestSecretProviderEnvAndEncryptedFile(t *testing.T) {
 	if _, err := NewSecretProvider(testMasterKey(t)).Resolve(ctx, "encrypted-file://"+path); !errors.Is(err, ErrSecretUnavailable) {
 		t.Fatalf("wrong master key err = %v, want ErrSecretUnavailable", err)
 	}
+	link := filepath.Join(dir, "link.json")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Resolve(ctx, "encrypted-file://"+link); !errors.Is(err, ErrSecretUnavailable) {
+		t.Fatalf("symlink err = %v, want ErrSecretUnavailable", err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Resolve(ctx, "encrypted-file://"+path); !errors.Is(err, ErrSecretUnavailable) {
+		t.Fatalf("over-permissive secret file err = %v, want ErrSecretUnavailable", err)
+	}
 }
 
 func TestSecretProviderFailsClosed(t *testing.T) {

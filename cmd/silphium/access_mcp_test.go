@@ -128,6 +128,40 @@ func TestAccessMCPHostKeyErrorTellsUserNextStep(t *testing.T) {
 	}
 }
 
+func TestAccessCLIErrorRedactsAndCapsRawBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = io.WriteString(w, "upstream failed Bearer super-secret-token "+strings.Repeat("x", 4096))
+	}))
+	defer srv.Close()
+	client := &accessGatewayClient{baseURL: srv.URL, http: srv.Client()}
+	_, err := client.do(context.Background(), http.MethodGet, "/api/access/targets", nil, nil)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "super-secret-token") {
+		t.Fatalf("raw body leaked token: %s", msg)
+	}
+	if len(msg) > 2200 {
+		t.Fatalf("raw body not capped: len=%d", len(msg))
+	}
+}
+
+func TestAccessMCPExecRejectsInvalidArgs(t *testing.T) {
+	invalid := []map[string]any{
+		{"target": "web", "argv": []any{"uptime"}, "timeout_sec": float64(0)},
+		{"target": "web", "argv": []any{"uptime"}, "timeout_sec": float64(3601)},
+		{"target": "web", "argv": []any{"uptime"}, "effect": "allow"},
+		{"target": "web", "k8s": map[string]any{"verb": "get", "resource": "pods", "bogus": true}},
+	}
+	for _, args := range invalid {
+		if _, err := callAccessMCPTool(context.Background(), nil, "access_exec", args); err == nil {
+			t.Fatalf("args %+v should be rejected", args)
+		}
+	}
+}
+
 func TestAccessCLIErrorFormatIncludesSessionHint(t *testing.T) {
 	err := &accessAPIError{
 		Message: "SSH 主机密钥尚未信任", Kind: "host_key_untrusted",

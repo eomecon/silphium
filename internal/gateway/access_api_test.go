@@ -337,6 +337,15 @@ func TestAccessSessionListDetailEventsRecordingRoutes(t *testing.T) {
 		t.Fatalf("filter = %+v", stub.lastFilter)
 	}
 
+	w = doChatRequest(h, http.MethodGet, "/api/access/sessions?limit=abc", "", nil)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid limit status=%d body=%s", w.Code, w.Body.String())
+	}
+	w = doChatRequest(h, http.MethodGet, "/api/access/sessions?limit=0", "", nil)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("zero limit status=%d body=%s", w.Code, w.Body.String())
+	}
+
 	w = doChatRequest(h, http.MethodGet, "/api/access/sessions/as_1", "", nil)
 	if w.Code != http.StatusOK || stub.lastSession != "as_1" || !strings.Contains(w.Body.String(), `"as_1"`) {
 		t.Fatalf("session detail status=%d body=%s", w.Code, w.Body.String())

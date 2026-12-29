@@ -140,8 +140,14 @@ func callAccessMCPTool(ctx context.Context, client *accessGatewayClient, name st
 				return nil, fmt.Errorf("k8s 参数无效: %w", merr)
 			}
 			var parsed access.K8sRequest
-			if uerr := json.Unmarshal(raw, &parsed); uerr != nil {
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			dec.DisallowUnknownFields()
+			if uerr := dec.Decode(&parsed); uerr != nil {
 				return nil, fmt.Errorf("k8s 参数无效: %w", uerr)
+			}
+			var trailing any
+			if uerr := dec.Decode(&trailing); uerr != io.EOF {
+				return nil, fmt.Errorf("k8s 参数无效: 只能提供一个对象")
 			}
 			k8sReq = &parsed
 		}
@@ -169,11 +175,17 @@ func callAccessMCPTool(ctx context.Context, client *accessGatewayClient, name st
 		if err != nil {
 			return nil, err
 		}
-		timeoutSec, _, err := opsMCPIntArg(args, "timeout_sec")
+		effect = strings.ToLower(strings.TrimSpace(effect))
+		switch effect {
+		case "", access.EffectRead, access.EffectWrite, access.EffectDestructive:
+		default:
+			return nil, fmt.Errorf("effect 必须是 read、write 或 destructive")
+		}
+		timeoutSec, hasTimeout, err := opsMCPIntArg(args, "timeout_sec")
 		if err != nil {
 			return nil, err
 		}
-		if timeoutSec < 0 || timeoutSec > 3600 {
+		if hasTimeout && (timeoutSec < 1 || timeoutSec > 3600) {
 			return nil, fmt.Errorf("timeout_sec 必须在 1–3600 之间")
 		}
 		req := access.ExecRequest{

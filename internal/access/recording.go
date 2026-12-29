@@ -187,11 +187,14 @@ func (r *Recorder) Read(rec Recording) ([]byte, error) {
 	if err != nil {
 		return nil, errors.New("录像解密失败")
 	}
+	if rec.SHA256 == "" || rec.Size < 0 {
+		return nil, errors.New("录像元数据不完整")
+	}
 	sum := sha256.Sum256(plaintext)
-	if rec.SHA256 != "" && hex.EncodeToString(sum[:]) != rec.SHA256 {
+	if hex.EncodeToString(sum[:]) != rec.SHA256 {
 		return nil, errors.New("录像校验和不匹配")
 	}
-	if rec.Size > 0 && len(plaintext) != rec.Size {
+	if len(plaintext) != rec.Size {
 		return nil, errors.New("录像长度不匹配")
 	}
 	return plaintext, nil

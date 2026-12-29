@@ -621,7 +621,21 @@ func (w *sftpWire) execute(ctx context.Context, req ExecRequest, maxBytes int) (
 }
 
 func redactSFTPResult(res *SFTPResult, r *Redactor) {
-	if res == nil || len(res.Content) == 0 || r == nil {
+	if res == nil || r == nil {
+		return
+	}
+	res.Operation = r.Redact(res.Operation)
+	res.Path = r.Redact(res.Path)
+	res.PathTo = r.Redact(res.PathTo)
+	if res.Entry != nil {
+		res.Entry.Name = r.Redact(res.Entry.Name)
+		res.Entry.Path = r.Redact(res.Entry.Path)
+	}
+	for i := range res.Entries {
+		res.Entries[i].Name = r.Redact(res.Entries[i].Name)
+		res.Entries[i].Path = r.Redact(res.Entries[i].Path)
+	}
+	if len(res.Content) == 0 {
 		return
 	}
 	redacted := r.RedactBytes(res.Content)

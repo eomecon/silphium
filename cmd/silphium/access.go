@@ -119,7 +119,11 @@ func (c *accessGatewayClient) do(ctx context.Context, method, path string, query
 				Status: resp.StatusCode, Session: payload.Session,
 			}
 		}
-		msg := strings.TrimSpace(string(data))
+		msg := access.NewRedactor().Redact(strings.TrimSpace(string(data)))
+		msg = strings.ToValidUTF8(msg, "")
+		if len(msg) > 2048 {
+			msg = msg[:2048] + "..."
+		}
 		if msg == "" {
 			msg = resp.Status
 		}
@@ -207,6 +211,16 @@ func (a *accessStringList) Set(v string) error {
 	return nil
 }
 
+func validateAccessSecretRef(ref string) error {
+	ref = strings.TrimSpace(ref)
+	for _, prefix := range []string{"env://", "keychain://", "encrypted-file://"} {
+		if strings.HasPrefix(ref, prefix) && len(ref) > len(prefix) {
+			return nil
+		}
+	}
+	return fmt.Errorf("--secret-ref 必须使用 env://、keychain:// 或 encrypted-file://")
+}
+
 func printAccessJSON(v any) error {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
@@ -263,8 +277,11 @@ func runAccessGateway(args []string) error {
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
-		if strings.TrimSpace(*key) == "" || strings.TrimSpace(*address) == "" {
-			return fmt.Errorf("--key 和 --address 必填")
+		if strings.TrimSpace(*key) == "" || strings.TrimSpace(*address) == "" || strings.TrimSpace(*secretRef) == "" {
+			return fmt.Errorf("--key、--address 和 --secret-ref 必填")
+		}
+		if err := validateAccessSecretRef(*secretRef); err != nil {
+			return err
 		}
 		client, err := newAccessGatewayClient(access.TraceContext{Actor: "cli"})
 		if err != nil {
@@ -432,9 +449,8 @@ func runAccessAccount(args []string) error {
 		if *key == "" || *target == "" || *secretRef == "" {
 			return fmt.Errorf("--key、--target 和 --secret-ref 必填")
 		}
-		if strings.Contains(*secretRef, "://") && !strings.HasPrefix(*secretRef, "env://") &&
-			!strings.HasPrefix(*secretRef, "keychain://") && !strings.HasPrefix(*secretRef, "encrypted-file://") {
-			return fmt.Errorf("--secret-ref 必须使用 env://、keychain:// 或 encrypted-file://")
+		if err := validateAccessSecretRef(*secretRef); err != nil {
+			return err
 		}
 		client, err := newAccessGatewayClient(access.TraceContext{Actor: "cli"})
 		if err != nil {

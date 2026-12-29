@@ -519,6 +519,9 @@ func parseKubeConnection(target Target, material SecretMaterial) (*KubeConnectio
 	if err != nil || (serverURL.Scheme != "https" && serverURL.Scheme != "http") || serverURL.Host == "" {
 		return nil, fmt.Errorf("%w: kubeconfig server 无效", ErrSecretUnavailable)
 	}
+	if serverURL.User != nil {
+		return nil, fmt.Errorf("%w: kubeconfig server 不允许包含用户信息", ErrSecretUnavailable)
+	}
 	if strings.TrimSpace(target.Address) != "" {
 		host := strings.TrimSpace(target.Address)
 		if target.Port > 0 {
@@ -527,6 +530,9 @@ func parseKubeConnection(target Target, material SecretMaterial) (*KubeConnectio
 			host = net.JoinHostPort(host, serverURL.Port())
 		}
 		serverURL.Host = host
+	}
+	if serverURL.Scheme == "http" && !isLoopbackKubeHost(serverURL.Hostname()) {
+		return nil, fmt.Errorf("%w: kubeconfig 明文 HTTP 仅允许回环地址", ErrSecretUnavailable)
 	}
 	conn := &KubeConnection{
 		Server:   strings.TrimRight(serverURL.String(), "/"),
@@ -725,8 +731,9 @@ func runKubeOperation(ctx context.Context, client *KubeHTTPClient, op KubeOperat
 		result.Namespace = ""
 	}
 	if op.Verb == KubeVerbExec {
-		stdout, stderr, err := runKubeExec(ctx, client, op, min(kubeMaxExecOutput, maxBytes))
+		stdout, stderr, truncated, err := runKubeExec(ctx, client, op, min(kubeMaxExecOutput, maxBytes))
 		result.ContentType = "text/plain"
+		result.Truncated = truncated
 		result.Body = string(stdout)
 		if len(stderr) > 0 {
 			if result.Body != "" {
@@ -814,11 +821,14 @@ func runKubeOperation(ctx context.Context, client *KubeHTTPClient, op KubeOperat
 	return result, nil
 }
 
-func runKubeExec(ctx context.Context, client *KubeHTTPClient, op KubeOperation, maxOutput int) ([]byte, []byte, error) {
+func runKubeExec(ctx context.Context, client *KubeHTTPClient, op KubeOperation, maxOutput int) ([]byte, []byte, bool, error) {
+	if maxOutput <= 0 {
+		maxOutput = kubeMaxExecOutput
+	}
 	wsURL := client.conn.Server + kubeResourcePath(op, "/exec")
 	parsed, err := url.Parse(wsURL)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	if parsed.Scheme == "https" {
 		parsed.Scheme = "wss"
@@ -858,11 +868,12 @@ func runKubeExec(ctx context.Context, client *KubeHTTPClient, op KubeOperation, 
 			_ = resp.Body.Close()
 		}
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
-		return nil, nil, fmt.Errorf("k8s exec 握手失败: %w", err)
+		return nil, nil, false, fmt.Errorf("k8s exec 握手失败: %w", err)
 	}
 	defer func() { _ = ws.Close() }()
+	ws.SetReadLimit(int64(maxOutput) + 64<<10)
 	stop := context.AfterFunc(ctx, func() { _ = ws.Close() })
 	defer stop()
 	var stdout, stderr bytes.Buffer
@@ -870,12 +881,12 @@ func runKubeExec(ctx context.Context, client *KubeHTTPClient, op KubeOperation, 
 		msgType, data, readErr := ws.ReadMessage()
 		if readErr != nil {
 			if ctx.Err() != nil {
-				return stdout.Bytes(), stderr.Bytes(), ctx.Err()
+				return stdout.Bytes(), stderr.Bytes(), false, ctx.Err()
 			}
 			if websocket.IsCloseError(readErr, websocket.CloseNormalClosure, websocket.CloseGoingAway) || errors.Is(readErr, io.EOF) {
 				break
 			}
-			return stdout.Bytes(), stderr.Bytes(), fmt.Errorf("k8s exec 读取失败: %w", readErr)
+			return stdout.Bytes(), stderr.Bytes(), false, fmt.Errorf("k8s exec 读取失败: %w", readErr)
 		}
 		if len(data) == 0 || (msgType != websocket.BinaryMessage && msgType != websocket.TextMessage) {
 			continue
@@ -886,13 +897,13 @@ func runKubeExec(ctx context.Context, client *KubeHTTPClient, op KubeOperation, 
 		case 1:
 			if stdout.Len()+len(payload) > maxOutput {
 				fmt.Fprintf(&stdout, "\n[truncated]")
-				return stdout.Bytes(), stderr.Bytes(), nil
+				return stdout.Bytes(), stderr.Bytes(), true, nil
 			}
 			stdout.Write(payload)
 		case 2:
 			if stderr.Len()+len(payload) > maxOutput {
 				fmt.Fprintf(&stderr, "\n[truncated]")
-				return stdout.Bytes(), stderr.Bytes(), nil
+				return stdout.Bytes(), stderr.Bytes(), true, nil
 			}
 			stderr.Write(payload)
 		case 3:
@@ -908,10 +919,19 @@ func runKubeExec(ctx context.Context, client *KubeHTTPClient, op KubeOperation, 
 			if msg == "" {
 				msg = "exec 返回错误"
 			}
-			return stdout.Bytes(), stderr.Bytes(), errors.New(msg)
+			return stdout.Bytes(), stderr.Bytes(), false, errors.New(msg)
 		}
 	}
-	return stdout.Bytes(), stderr.Bytes(), nil
+	return stdout.Bytes(), stderr.Bytes(), false, nil
+}
+
+func isLoopbackKubeHost(host string) bool {
+	host = strings.TrimSpace(host)
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func redactK8sResult(res *K8sResult, redactor *Redactor) {
@@ -926,7 +946,11 @@ func redactK8sResult(res *K8sResult, redactor *Redactor) {
 	res.ContentType = redactor.Redact(res.ContentType)
 	body := redactor.Redact(res.Body)
 	if res.Resource == "secrets" {
-		body = redactKubeSecretJSON(body)
+		if res.Truncated {
+			body = redactedMarker
+		} else {
+			body = redactKubeSecretJSON(body)
+		}
 	}
 	res.Body = body
 }
@@ -934,12 +958,12 @@ func redactK8sResult(res *K8sResult, redactor *Redactor) {
 func redactKubeSecretJSON(body string) string {
 	var doc any
 	if err := json.Unmarshal([]byte(body), &doc); err != nil {
-		return body
+		return redactedMarker
 	}
 	redactKubeSecretFields(doc)
 	out, err := json.Marshal(doc)
 	if err != nil {
-		return body
+		return redactedMarker
 	}
 	return string(out)
 }
@@ -955,7 +979,17 @@ func redactKubeSecretFields(v any) {
 						m[k] = redactedMarker
 					}
 					node[key] = m
-					continue
+				} else if val != nil {
+					node[key] = redactedMarker
+				}
+				continue
+			case "annotations":
+				if ann, ok := val.(map[string]any); ok {
+					for k, av := range ann {
+						if strings.Contains(strings.ToLower(k), "last-applied-configuration") {
+							ann[k] = redactEmbeddedKubeSecret(av)
+						}
+					}
 				}
 			}
 			redactKubeSecretFields(val)
@@ -965,6 +999,23 @@ func redactKubeSecretFields(v any) {
 			redactKubeSecretFields(item)
 		}
 	}
+}
+
+func redactEmbeddedKubeSecret(v any) any {
+	raw, ok := v.(string)
+	if !ok {
+		return redactedMarker
+	}
+	var doc any
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		return redactedMarker
+	}
+	redactKubeSecretFields(doc)
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return redactedMarker
+	}
+	return string(out)
 }
 
 func k8sResultJSON(res *K8sResult, limit int) []byte {

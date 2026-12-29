@@ -352,6 +352,26 @@ func (s *Store) RejectSession(ctx context.Context, key, actor, reason string) (S
 	return s.finishSessionTx(ctx, queries)
 }
 
+func (s *Store) UpdateSessionRedaction(ctx context.Context, key, actor, command string, payload map[string]any) error {
+	now := time.Now().UTC()
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	vars := map[string]any{
+		"key": key, "now": now, "actor": actor, "command": command, "payload": payload,
+	}
+	queries := []surrealdb.QueryStmt{
+		{SQL: `BEGIN TRANSACTION;`, Vars: vars},
+		{SQL: `UPDATE access_session SET command = $command, updated_at = $now WHERE key = $key;`, Vars: vars},
+		{SQL: `UPDATE access_event SET payload = $payload WHERE session_key = $key AND seq = 1;`, Vars: vars},
+		{SQL: `COMMIT TRANSACTION;`, Vars: vars},
+	}
+	if err := s.runTx(ctx, queries, nil); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (s *Store) MarkConnected(ctx context.Context, key, address, fingerprint, gateway, actor string) (Session, error) {
 	now := time.Now().UTC()
 	vars := map[string]any{

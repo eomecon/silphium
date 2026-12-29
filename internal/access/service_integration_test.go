@@ -394,7 +394,7 @@ func TestAccessServiceEndToEndT8(t *testing.T) {
 	}
 	for _, grant := range []Grant{
 		{Key: prefix + "shell", TargetKey: target.Key, AccountKey: account.Key,
-			Effect: EffectWrite, AllowShell: true, Enabled: true},
+			Effect: EffectWrite, AllowShell: true, AllowPTY: true, Enabled: true},
 		{Key: prefix + "sftp-read", TargetKey: target.Key, AccountKey: account.Key,
 			Effect: EffectRead, AllowSFTP: true, Enabled: true},
 		{Key: prefix + "sftp-write", TargetKey: target.Key, AccountKey: account.Key,
@@ -491,6 +491,22 @@ func TestAccessServiceEndToEndT8(t *testing.T) {
 	if !found {
 		t.Fatalf("list entries = %+v", listRes.SFTP.Entries)
 	}
+	failRes, failErr := svc.Exec(ctx, trace, ExecRequest{
+		TargetKey: target.Key, AccountKey: account.Key, SFTP: true, SFTPOp: "download",
+		RemotePath: "/missing-" + targetPassword + ".txt",
+	})
+	if failErr == nil {
+		t.Fatalf("missing sftp file unexpectedly succeeded: %+v", failRes.SFTP)
+	}
+	if failRes.SFTP == nil || strings.Contains(failRes.SFTP.Path, targetPassword) {
+		t.Fatalf("failed sftp result = %+v", failRes.SFTP)
+	}
+	failEvents, err := svc.Events(ctx, failRes.Session.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEventKinds(t, failEvents, EventConnected, EventCommandStarted, EventFileTransferred, EventSessionCreated)
+	assertNoSecret(t, targetPassword, failRes.Session, failEvents)
 }
 
 func assertEventKinds(t *testing.T, events []Event, want ...string) {

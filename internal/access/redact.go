@@ -17,6 +17,14 @@ var redactionPatterns = []struct {
 		repl: "[REDACTED PRIVATE KEY]",
 	},
 	{
+		re:   regexp.MustCompile(`(?i)("(?:password|passwd|secret|token|api[_-]?key|access_token|refresh_token|client_secret|id_token)"\s*:\s*)"(?:\\.|[^"\\])*"`),
+		repl: "${1}\"" + redactedMarker + "\"",
+	},
+	{
+		re:   regexp.MustCompile(`(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]+`),
+		repl: "${1}" + redactedMarker,
+	},
+	{
 		re:   regexp.MustCompile(`(?i)(authorization\s*:\s*bearer\s+)[^\s]+`),
 		repl: "${1}" + redactedMarker,
 	},

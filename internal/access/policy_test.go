@@ -1,6 +1,9 @@
 package access
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func basePolicyInput() PolicyInput {
 	return PolicyInput{
@@ -153,6 +156,64 @@ func TestPolicyGatesShellPTYAndSFTPByGrantFlags(t *testing.T) {
 	}
 }
 
+func TestPolicyShellRequiresPTY(t *testing.T) {
+	in := basePolicyInput()
+	in.Grants = []Grant{{
+		Key: "g-shell", TargetKey: "web", Effect: EffectWrite, AllowShell: true, Enabled: true,
+	}}
+	in.Request = ExecRequest{TargetKey: "web", Shell: true, Effect: EffectWrite, Input: []byte("id")}
+	decision := Check(in)
+	if decision.Allow || decision.Reason != "授权未开启 allow_pty" {
+		t.Fatalf("shell without allow_pty = %+v", decision)
+	}
+	in.Grants[0].AllowShell = false
+	decision = Check(in)
+	if decision.Allow || decision.Reason != "授权未开启 allow_shell" {
+		t.Fatalf("shell without allow_shell = %+v", decision)
+	}
+}
+
+func TestPolicyExecRequiresArgvAllow(t *testing.T) {
+	in := basePolicyInput()
+	in.Grants = []Grant{{
+		Key: "g-shell", TargetKey: "web", Effect: EffectDestructive,
+		AllowShell: true, AllowPTY: true, Enabled: true,
+	}}
+	in.Request = ExecRequest{TargetKey: "web", Argv: []string{"cat", "/etc/shadow"}, Effect: EffectDestructive}
+	decision := Check(in)
+	if decision.Allow {
+		t.Fatalf("shell-only grant authorized exec: %+v", decision)
+	}
+
+	in = basePolicyInput()
+	in.Grants = []Grant{{
+		Key: "g-sftp", TargetKey: "web", Effect: EffectRead, AllowSFTP: true, Enabled: true,
+	}}
+	in.Request = ExecRequest{TargetKey: "web", Argv: []string{"id"}, Effect: EffectRead}
+	decision = Check(in)
+	if decision.Allow {
+		t.Fatalf("sftp-only grant authorized exec: %+v", decision)
+	}
+
+	in = basePolicyInput()
+	in.Grants = []Grant{{
+		Key: "g-empty", TargetKey: "web", Effect: EffectRead, Enabled: true,
+	}}
+	in.Request = ExecRequest{TargetKey: "web", Argv: []string{"id"}, Effect: EffectRead}
+	if decision := Check(in); decision.Allow {
+		t.Fatalf("exec grant with empty argv_allow authorized exec: %+v", decision)
+	}
+}
+
+func TestPolicyInteractiveExecMissingPTYReason(t *testing.T) {
+	in := basePolicyInput()
+	in.Request.Interactive = true
+	decision := Check(in)
+	if decision.Allow || decision.Reason != "授权未开启 allow_pty" {
+		t.Fatalf("interactive exec without allow_pty = %+v", decision)
+	}
+}
+
 func TestPolicySFTPRemoveDestructiveNeedsApproval(t *testing.T) {
 	in := basePolicyInput()
 	in.Grants = []Grant{{
@@ -174,5 +235,38 @@ func TestSummarizeOutputCapsTotal(t *testing.T) {
 	}
 	if !outTrunc || !errTrunc {
 		t.Fatalf("truncation flags = %v/%v", outTrunc, errTrunc)
+	}
+}
+
+func TestPolicyShellDeniesArgvDenyAndRequiresPTY(t *testing.T) {
+	in := basePolicyInput()
+	in.Grants = []Grant{{
+		Key: "g-shell", TargetKey: "web", Effect: EffectWrite,
+		AllowShell: true, AllowPTY: true, ArgvDeny: []string{`rm\s+-rf`}, Enabled: true,
+	}}
+	in.Request = ExecRequest{TargetKey: "web", Shell: true, Input: []byte("rm -rf /"), Effect: EffectWrite}
+	decision := Check(in)
+	if decision.Allow || !strings.Contains(decision.Reason, "argv_deny") {
+		t.Fatalf("shell deny decision = %+v", decision)
+	}
+	in.Request.Input = []byte("ls -la")
+	if decision := Check(in); !decision.Allow {
+		t.Fatalf("safe shell denied: %+v", decision)
+	}
+}
+
+func TestPolicyRejectsModeConflicts(t *testing.T) {
+	cases := []ExecRequest{
+		{TargetKey: "web", SFTP: true, SFTPOp: "download", RemotePath: "/tmp/x", Input: []byte("id")},
+		{TargetKey: "web", Query: "SELECT 1", Content: []byte("x")},
+		{TargetKey: "web", Shell: true, Input: []byte("id"), RemotePath: "/tmp/x"},
+		{TargetKey: "web", Argv: []string{"id"}, Content: []byte("x")},
+	}
+	for _, req := range cases {
+		in := basePolicyInput()
+		in.Request = req
+		if decision := Check(in); decision.Allow || !strings.Contains(decision.Reason, "模式冲突") {
+			t.Fatalf("conflict request %+v decided %+v", req, decision)
+		}
 	}
 }

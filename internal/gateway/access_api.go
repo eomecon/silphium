@@ -421,9 +421,12 @@ func (s *Server) handleAccessSessions(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit := 50
 	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
-		if parsed, err := strconv.Atoi(raw); err == nil {
-			limit = parsed
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed <= 0 {
+			writeAPIError(w, http.StatusBadRequest, "limit 无效")
+			return
 		}
+		limit = parsed
 	}
 	items, err := s.access.Sessions(r.Context(), access.SessionFilter{
 		TargetKey: strings.TrimSpace(q.Get("target")),

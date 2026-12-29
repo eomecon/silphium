@@ -50,6 +50,21 @@ func TestRecorderRoundTripAndTamperDetection(t *testing.T) {
 	if _, err := rec.Read(bad); err == nil {
 		t.Fatal("tampered hash should fail")
 	}
+	bad = meta
+	bad.SHA256 = ""
+	if _, err := rec.Read(bad); err == nil {
+		t.Fatal("missing hash should fail")
+	}
+	bad = meta
+	bad.Size = meta.Size + 1
+	if _, err := rec.Read(bad); err == nil {
+		t.Fatal("tampered size should fail")
+	}
+	bad = meta
+	bad.Size = 0
+	if _, err := rec.Read(bad); err == nil {
+		t.Fatal("zero size with non-empty plaintext should fail")
+	}
 	badRecorder, err := NewRecorder(dir, testMasterKey(t))
 	if err != nil {
 		t.Fatal(err)

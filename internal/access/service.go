@@ -362,8 +362,8 @@ func (s *Service) Exec(ctx context.Context, trace TraceContext, req ExecRequest)
 		}
 		switch mode {
 		case ModeSFTP:
-			if req.Interactive || req.Shell || len(req.Argv) > 0 {
-				return ExecResult{}, fmt.Errorf("%w: sftp 模式不接受 argv 或交互参数", ErrValidation)
+			if req.Interactive || req.Shell || len(req.Argv) > 0 || len(req.Input) > 0 {
+				return ExecResult{}, fmt.Errorf("%w: sftp 模式不接受 argv、input 或交互参数", ErrValidation)
 			}
 			if _, ok := sftpOperationEffect(req.SFTPOp); !ok {
 				return ExecResult{}, fmt.Errorf("%w: 不支持的 sftp_op", ErrUnsupportedProtocol)
@@ -388,6 +388,9 @@ func (s *Service) Exec(ctx context.Context, trace TraceContext, req ExecRequest)
 			if len(req.Argv) > 0 {
 				return ExecResult{}, fmt.Errorf("%w: shell 模式不接受 argv", ErrValidation)
 			}
+			if len(req.Content) > 0 || req.SFTPOp != "" || req.RemotePath != "" || req.RemotePathTo != "" {
+				return ExecResult{}, fmt.Errorf("%w: shell 模式不接受 sftp 参数", ErrValidation)
+			}
 			if len(req.Input) > min(s.recordingLimit, 1<<20) {
 				return ExecResult{}, fmt.Errorf("%w: input 超过上限", ErrValidation)
 			}
@@ -399,6 +402,9 @@ func (s *Service) Exec(ctx context.Context, trace TraceContext, req ExecRequest)
 				if strings.ContainsRune(arg, 0) {
 					return ExecResult{}, fmt.Errorf("%w: argv 包含 NUL", ErrValidation)
 				}
+			}
+			if len(req.Content) > 0 || req.SFTPOp != "" || req.RemotePath != "" || req.RemotePathTo != "" {
+				return ExecResult{}, fmt.Errorf("%w: exec 模式不接受 sftp 参数", ErrValidation)
 			}
 			if len(req.Input) > min(s.recordingLimit, 1<<20) {
 				return ExecResult{}, fmt.Errorf("%w: input 超过上限", ErrValidation)
@@ -620,6 +626,58 @@ func (s *Service) Exec(ctx context.Context, trace TraceContext, req ExecRequest)
 		return ExecResult{Session: failed}, safeErr
 	}
 
+	fullArgv := redactedArgv
+	fullCommand := redactedCommand
+	switch mode {
+	case ModeExec:
+		fullArgv = make([]string, len(req.Argv))
+		for i, arg := range req.Argv {
+			fullArgv[i] = redactor.Redact(arg)
+		}
+		fullCommand = shellJoin(fullArgv)
+	case ModeShell:
+		fullCommand = "shell"
+	case ModeSFTP:
+		fullCommand = "sftp " + req.SFTPOp + " " + redactor.Redact(req.RemotePath)
+		if req.RemotePathTo != "" {
+			fullCommand += " -> " + redactor.Redact(req.RemotePathTo)
+		}
+	case ModeQuery:
+		fullCommand = redactor.Redact(req.Query)
+	case ModeK8s:
+		if kubeOp != nil {
+			fullCommand = kubeOperationSummary(*kubeOp, redactor)
+		}
+	}
+	redactedArgv = fullArgv
+	redactedCommand = fullCommand
+	sessionPayload["command"] = redactedCommand
+	if mode == ModeExec {
+		sessionPayload["argv"] = redactedArgv
+	}
+	if mode == ModeSFTP {
+		sessionPayload["remote_path"] = redactor.Redact(req.RemotePath)
+		if req.RemotePathTo != "" {
+			sessionPayload["remote_path_to"] = redactor.Redact(req.RemotePathTo)
+		}
+	}
+	if mode == ModeQuery {
+		sessionPayload["normalized_query"] = redactor.Redact(normalizedQuery)
+	}
+	if mode == ModeK8s && kubeOp != nil {
+		sessionPayload["k8s"] = kubeOperationPayload(*kubeOp, redactor)
+	}
+	if err := s.store.UpdateSessionRedaction(ctx, current.Key, trace.Actor, redactedCommand, sessionPayload); err != nil {
+		safeErr := fmt.Errorf("%w: 更新脱敏会话元数据失败", ErrConnectFailed)
+		failed, ferr := s.failActive(current.Key, FailUpdate{
+			ErrorKind: ErrorKind(safeErr), Error: safeErr.Error(),
+		}, nil, trace.Actor)
+		if ferr != nil {
+			return ExecResult{Session: current}, safeErr
+		}
+		return ExecResult{Session: failed}, safeErr
+	}
+
 	if token, terr := s.store.IssueTicket(ctx, current.Key, target.Key, account.Key, effect, 2*time.Minute); terr != nil {
 		failed, ferr := s.failActive(current.Key, FailUpdate{
 			ErrorKind: ErrorKind(ErrConnectFailed), Error: "无法签发会话票据",
@@ -770,43 +828,44 @@ func (s *Service) Exec(ctx context.Context, trace TraceContext, req ExecRequest)
 		result, kerr := runKubeOperation(execCtx, kubeClient, *kubeOp, limits)
 		redactK8sResult(&result, redactor)
 		bytesOut = len(result.Body)
+		k8sResult = &result
 		if kerr != nil {
 			errMsg := fmt.Errorf("%w: %s", ErrExecFailed, redactor.Redact(kerr.Error()))
 			stderr := []byte(errMsg.Error())
 			outcome = sshCommandOutcome{
 				Stderr: stderr, StderrBytes: len(stderr), ExitCode: 1, Err: errMsg,
 			}
-			if result.StatusCode != 0 || result.Body != "" {
-				k8sResult = &result
-			}
 		} else {
 			stdout := k8sResultJSON(&result, s.recordingLimit)
-			k8sResult = &result
 			outcome = sshCommandOutcome{
 				Stdout: stdout, StdoutBytes: len(stdout),
 				RecordingTruncated: result.Truncated,
 			}
-			payload := map[string]any{
-				"verb": kubeOp.Verb, "resource": kubeOp.Resource, "api_group": kubeOp.APIGroup,
-				"namespace": kubeOp.policyNamespace(), "name": kubeOp.Name,
-				"status_code": result.StatusCode, "effect": effect,
-				"bytes_in": bytesIn, "bytes_out": bytesOut, "truncated": result.Truncated,
-			}
-			if kubeOp.Container != "" {
-				payload["container"] = redactor.Redact(kubeOp.Container)
-			}
-			if len(kubeOp.Command) > 0 {
-				payload["command"] = redactor.Redact(strings.Join(kubeOp.Command, " "))
-			}
-			if kubeOp.Port > 0 {
-				payload["port"] = kubeOp.Port
-			}
-			if kubeOp.Verb == KubeVerbPortForward {
-				payload["path"] = redactor.Redact(kubeOp.Path)
-			}
-			if _, eventErr := s.persistK8sExecuted(current.Key, payload, trace.Actor); eventErr != nil {
-				outcome.Err = fmt.Errorf("%w: 记录 Kubernetes 操作事件失败", ErrConnectFailed)
-			}
+		}
+		payload := map[string]any{
+			"verb": kubeOp.Verb, "resource": kubeOp.Resource, "api_group": kubeOp.APIGroup,
+			"namespace": kubeOp.policyNamespace(), "name": kubeOp.Name,
+			"status_code": result.StatusCode, "effect": effect,
+			"exit_code": outcome.ExitCode,
+			"bytes_in":  bytesIn, "bytes_out": bytesOut, "truncated": result.Truncated,
+		}
+		if kubeOp.Container != "" {
+			payload["container"] = redactor.Redact(kubeOp.Container)
+		}
+		if len(kubeOp.Command) > 0 {
+			payload["command"] = redactor.Redact(strings.Join(kubeOp.Command, " "))
+		}
+		if kubeOp.Port > 0 {
+			payload["port"] = kubeOp.Port
+		}
+		if kubeOp.Verb == KubeVerbPortForward {
+			payload["path"] = redactor.Redact(kubeOp.Path)
+		}
+		if kerr != nil {
+			payload["error"] = redactor.Redact(kerr.Error())
+		}
+		if _, eventErr := s.persistK8sExecuted(current.Key, payload, trace.Actor); eventErr != nil && outcome.Err == nil {
+			outcome.Err = fmt.Errorf("%w: 记录 Kubernetes 操作事件失败", ErrConnectFailed)
 		}
 	case ModeQuery:
 		limits := dbResultLimits{
@@ -859,22 +918,31 @@ func (s *Service) Exec(ctx context.Context, trace TraceContext, req ExecRequest)
 			Stdout: sftpRecordingMeta(*sftpResult), StdoutBytes: out,
 			RecordingTruncated: truncated, Err: opErr,
 		}
-		if opErr == nil {
-			payload := map[string]any{
-				"operation": sftpResult.Operation,
-				"path":      redactor.Redact(sftpResult.Path),
-				"size":      sftpResult.Size,
-				"sha256":    sftpResult.SHA256,
-				"bytes_in":  in,
-				"bytes_out": out,
-				"truncated": sftpResult.Truncated,
-			}
-			if sftpResult.PathTo != "" {
-				payload["path_to"] = redactor.Redact(sftpResult.PathTo)
-			}
-			if _, eventErr := s.persistFileTransferred(current.Key, payload, trace.Actor); eventErr != nil {
-				outcome.Err = fmt.Errorf("%w: 记录文件传输事件失败", ErrConnectFailed)
-			}
+		sftpPayload := map[string]any{
+			"operation": req.SFTPOp,
+			"path":      redactor.Redact(sftpResult.Path),
+			"size":      sftpResult.Size,
+			"sha256":    sftpResult.SHA256,
+			"bytes_in":  in,
+			"bytes_out": out,
+			"truncated": sftpResult.Truncated,
+		}
+		if sftpResult.Path == "" {
+			sftpPayload["path"] = redactor.Redact(req.RemotePath)
+		}
+		if sftpResult.Operation == "" && req.SFTPOp != "" {
+			sftpPayload["operation"] = req.SFTPOp
+		}
+		if sftpResult.PathTo != "" {
+			sftpPayload["path_to"] = redactor.Redact(sftpResult.PathTo)
+		} else if req.RemotePathTo != "" {
+			sftpPayload["path_to"] = redactor.Redact(req.RemotePathTo)
+		}
+		if opErr != nil {
+			sftpPayload["error"] = redactor.Redact(opErr.Error())
+		}
+		if _, eventErr := s.persistFileTransferred(current.Key, sftpPayload, trace.Actor); eventErr != nil && outcome.Err == nil {
+			outcome.Err = fmt.Errorf("%w: 记录文件传输事件失败", ErrConnectFailed)
 		}
 	case ModeShell:
 		outcome = runSSHCommandWithOptions(execCtx, client, sshRunOptions{
@@ -1016,6 +1084,7 @@ func (s *Service) Exec(ctx context.Context, trace TraceContext, req ExecRequest)
 		StdoutTruncated: outTrunc, StderrTruncated: errTrunc,
 		StdoutBytes: outcome.StdoutBytes, StderrBytes: outcome.StderrBytes,
 		InputBytes: bytesIn, OutputSHA256: rec.SHA256, Recording: recPtr, SFTP: sftpResult, DB: dbResult,
+		K8s: k8sResult,
 	}, finalErr
 }
 

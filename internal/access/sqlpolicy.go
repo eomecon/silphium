@@ -35,6 +35,33 @@ var (
 		"do": true, "copy": true, "load": true, "replace": true,
 		"shutdown": true, "kill": true, "install": true, "uninstall": true,
 	}
+	sqlDestructiveFunctions = map[string]bool{
+		"pg_read_file": true, "pg_read_binary_file": true, "pg_ls_dir": true,
+		"pg_stat_file": true, "pg_ls_logdir": true, "pg_ls_waldir": true,
+		"pg_ls_archive_statusdir": true, "pg_ls_tmpdir": true,
+		"lo_import": true, "lo_export": true, "lo_from_bytea": true,
+		"lo_put": true, "lo_create": true, "lo_unlink": true,
+		"dblink": true, "dblink_exec": true, "dblink_connect": true,
+		"dblink_connect_u": true, "dblink_disconnect": true,
+		"dblink_send_query": true, "dblink_get_result": true,
+		"pg_terminate_backend": true, "pg_cancel_backend": true,
+		"pg_reload_conf": true, "pg_rotate_logfile": true,
+		"pg_switch_wal": true, "pg_switch_xlog": true,
+		"pg_create_restore_point": true, "pg_promote": true,
+		"pg_logical_emit_message": true, "pg_start_backup": true,
+		"pg_stop_backup": true, "pg_backup_start": true, "pg_backup_stop": true,
+		"pg_wal_replay_pause": true, "pg_wal_replay_resume": true,
+		"pg_sleep": true, "pg_sleep_for": true, "pg_sleep_until": true,
+		"load_file": true, "sys_exec": true, "sys_eval": true,
+		"sleep": true, "benchmark": true,
+	}
+	sqlWriteFunctions = map[string]bool{
+		"set_config": true, "nextval": true, "setval": true,
+		"get_lock": true, "release_lock": true, "pg_notify": true,
+		"pg_advisory_lock": true, "pg_advisory_xact_lock": true,
+		"pg_try_advisory_lock": true, "pg_advisory_unlock": true,
+		"setseed": true,
+	}
 )
 
 // analyzeSQL tokenizes and classifies a single SQL statement. It fails closed:
@@ -93,6 +120,15 @@ func classifySQL(first string, tokens []string) (string, error) {
 		}
 		if tok == "into" && i+1 < len(tokens) && (tokens[i+1] == "outfile" || tokens[i+1] == "dumpfile") {
 			hasDestructive = true
+		}
+		if i+1 < len(tokens) && tokens[i+1] == "(" {
+			fn := strings.Trim(tok, "\"`")
+			if sqlDestructiveFunctions[fn] {
+				hasDestructive = true
+			}
+			if sqlWriteFunctions[fn] {
+				hasWrite = true
+			}
 		}
 	}
 	if hasDestructive {

@@ -36,11 +36,15 @@ func validEffect(effect string) bool {
 func Check(in PolicyInput) Decision {
 	req := in.Request
 	mode := requestMode(req)
-	if req.SFTP && (req.Shell || req.Interactive || req.Query != "") ||
-		mode == ModeQuery && (req.SFTP || req.Shell || req.Interactive || len(req.Argv) > 0) ||
-		mode == ModeK8s && (req.Query != "" || req.SFTP || req.Shell || req.Interactive ||
-			len(req.Argv) > 0 || len(req.Input) > 0 || len(req.Content) > 0 ||
-			req.SFTPOp != "" || req.RemotePath != "" || req.RemotePathTo != "") {
+	hasSFTPFields := req.SFTPOp != "" || req.RemotePath != "" || req.RemotePathTo != "" || len(req.Content) > 0
+	if mode == ModeK8s && (req.Query != "" || req.SFTP || req.Shell || req.Interactive ||
+		len(req.Argv) > 0 || len(req.Input) > 0 || hasSFTPFields) ||
+		mode == ModeQuery && (req.SFTP || req.Shell || req.Interactive || len(req.Argv) > 0 ||
+			len(req.Input) > 0 || hasSFTPFields) ||
+		mode == ModeSFTP && (req.Shell || req.Interactive || req.Query != "" ||
+			len(req.Argv) > 0 || len(req.Input) > 0) ||
+		mode == ModeShell && (req.Query != "" || req.SFTP || len(req.Argv) > 0 || hasSFTPFields) ||
+		mode == ModeExec && (req.Query != "" || req.SFTP || req.Shell || hasSFTPFields) {
 		return Decision{Effect: normalizedEffect(req.Effect), Reason: "操作模式冲突"}
 	}
 	var kubeOp *KubeOperation
@@ -173,19 +177,21 @@ func checkSSHPolicy(in PolicyInput, effect, mode string, base []Grant) Decision 
 	bestRank := 0
 	bestPrefix := -1
 	sawLowerEffect := false
-	sawMissingCapability := false
+	sawMissingShell := false
+	sawMissingPTY := false
+	sawMissingSFTP := false
 	for i := range base {
 		g := &base[i]
 		if mode == ModeSFTP && !g.AllowSFTP {
-			sawMissingCapability = true
+			sawMissingSFTP = true
 			continue
 		}
 		if mode == ModeShell && !g.AllowShell {
-			sawMissingCapability = true
+			sawMissingShell = true
 			continue
 		}
-		if req.Interactive && !g.AllowPTY {
-			sawMissingCapability = true
+		if (mode == ModeShell || req.Interactive) && !g.AllowPTY {
+			sawMissingPTY = true
 			continue
 		}
 		rank := effectRank(g.Effect)
@@ -194,7 +200,15 @@ func checkSSHPolicy(in PolicyInput, effect, mode string, base []Grant) Decision 
 			continue
 		}
 		prefixLen := 0
+		if mode == ModeShell {
+			if reason := deniedByPattern(g.ArgvDeny, []string{string(req.Input)}); reason != "" {
+				return Decision{Effect: effect, Reason: reason, GrantKey: g.Key}
+			}
+		}
 		if mode == ModeExec {
+			if len(g.ArgvAllow) == 0 {
+				continue
+			}
 			if reason := deniedByPattern(g.ArgvDeny, req.Argv); reason != "" {
 				return Decision{Effect: effect, Reason: reason, GrantKey: g.Key}
 			}
@@ -215,12 +229,14 @@ func checkSSHPolicy(in PolicyInput, effect, mode string, base []Grant) Decision 
 		if sawLowerEffect {
 			return Decision{Effect: effect, Reason: "授权 effect 不足"}
 		}
-		if sawMissingCapability {
-			switch mode {
-			case ModeSFTP:
-				return Decision{Effect: effect, Reason: "授权未开启 allow_sftp"}
-			case ModeShell:
+		if sawMissingShell || sawMissingPTY || sawMissingSFTP {
+			switch {
+			case sawMissingShell && sawMissingPTY:
+				return Decision{Effect: effect, Reason: "授权未开启 allow_shell/allow_pty"}
+			case sawMissingShell:
 				return Decision{Effect: effect, Reason: "授权未开启 allow_shell"}
+			case sawMissingSFTP:
+				return Decision{Effect: effect, Reason: "授权未开启 allow_sftp"}
 			default:
 				return Decision{Effect: effect, Reason: "授权未开启 allow_pty"}
 			}
@@ -430,7 +446,7 @@ func deniedByPattern(patterns []string, argv []string) string {
 
 func argvAllowed(prefixes [][]string, argv []string) (int, bool) {
 	if len(prefixes) == 0 {
-		return 0, true
+		return 0, false
 	}
 	best := -1
 	for _, prefix := range prefixes {

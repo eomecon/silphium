@@ -6,6 +6,25 @@ import (
 	"testing"
 )
 
+func TestRedactorJSONKeysAndStandaloneBearer(t *testing.T) {
+	r := NewRedactor()
+	cases := []struct {
+		input  string
+		leaked []string
+	}{
+		{`{"token":"abc.def","password": "hunter2"}`, []string{"abc.def", "hunter2"}},
+		{`Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig`, []string{"eyJhbGciOiJIUzI1NiJ9"}},
+	}
+	for _, tc := range cases {
+		out := r.Redact(tc.input)
+		for _, leaked := range tc.leaked {
+			if strings.Contains(out, leaked) {
+				t.Fatalf("Redact(%q) leaked %q: %q", tc.input, leaked, out)
+			}
+		}
+	}
+}
+
 func TestRedactorRemovesResolvedSecretValuesAndPatterns(t *testing.T) {
 	secret := "s3cr3t-value"
 	r := NewRedactor(secret)

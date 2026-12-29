@@ -126,6 +126,30 @@ func TestAnalyzeSQLClassification(t *testing.T) {
 			name: "mysql show read", engine: EngineMySQL,
 			query: "SHOW TABLES", effect: EffectRead, norm: "show tables",
 		},
+		{
+			name: "postgres sleep destructive", engine: EnginePostgres,
+			query: "SELECT pg_sleep(5) FROM users", effect: EffectDestructive,
+		},
+		{
+			name: "postgres qualified read file destructive", engine: EnginePostgres,
+			query: "SELECT pg_catalog.pg_read_file('/etc/passwd')", effect: EffectDestructive,
+		},
+		{
+			name: "postgres quoted dangerous function destructive", engine: EnginePostgres,
+			query: `SELECT "pg_sleep"(5)`, effect: EffectDestructive,
+		},
+		{
+			name: "postgres set config write", engine: EnginePostgres,
+			query: "SELECT set_config('work_mem', '1MB', false)", effect: EffectWrite,
+		},
+		{
+			name: "mysql load file destructive", engine: EngineMySQL,
+			query: "SELECT LOAD_FILE('/etc/passwd')", effect: EffectDestructive,
+		},
+		{
+			name: "benign function stays read", engine: EnginePostgres,
+			query: "SELECT lower(name) FROM users", effect: EffectRead,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -269,7 +293,8 @@ func TestPolicyDBDeniesSQLNotAllowed(t *testing.T) {
 
 func TestPolicyDBDeniesQueryDenyPattern(t *testing.T) {
 	in := baseDBPolicyInput()
-	in.Request.Query = "SELECT pg_sleep(5) FROM users"
+	in.Grants[0].QueryDeny = []string{`from users`}
+	in.Request.Query = "SELECT id FROM users WHERE id = 1"
 	decision := Check(in)
 	if decision.Allow || !strings.Contains(decision.Reason, "query_deny") {
 		t.Fatalf("decision = %+v, want query_deny", decision)

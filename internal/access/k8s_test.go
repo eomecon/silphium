@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -317,5 +318,107 @@ func TestKubeExecWebSocket(t *testing.T) {
 		if !strings.Contains(gotQuery, want) {
 			t.Fatalf("exec query missing %q: %s", want, gotQuery)
 		}
+	}
+}
+
+func TestKubeParseRejectsRemotePlaintextAndUserinfo(t *testing.T) {
+	cases := []struct {
+		name   string
+		server string
+		target Target
+	}{
+		{name: "remote http", server: "http://10.0.0.5:8080", target: Target{Kind: TargetKindK8s}},
+		{name: "remote override of loopback http", server: "http://127.0.0.1:8080", target: Target{Kind: TargetKindK8s, Address: "10.0.0.5"}},
+		{name: "userinfo", server: "https://user:pass@example.com", target: Target{Kind: TargetKindK8s}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := kubeTestConfig(tc.server, "tok", "")
+			material, err := parseSecretMaterial([]byte(cfg))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := parseKubeConnection(tc.target, material); err == nil {
+				t.Fatalf("parseKubeConnection(%s) succeeded, want error", tc.server)
+			}
+		})
+	}
+}
+
+func TestKubeSecretRedactionFailClosedAndAnnotations(t *testing.T) {
+	redactor := NewRedactor()
+	truncated := K8sResult{Resource: "secrets", Body: `{"kind":"Secret","data":{"password":"c2VjcmV0`, Truncated: true}
+	redactK8sResult(&truncated, redactor)
+	if truncated.Body != redactedMarker {
+		t.Fatalf("truncated secret body = %q, want marker", truncated.Body)
+	}
+	malformed := K8sResult{Resource: "secrets", Body: `{"kind":"Secret","data":`}
+	redactK8sResult(&malformed, redactor)
+	if malformed.Body != redactedMarker {
+		t.Fatalf("malformed secret body = %q, want marker", malformed.Body)
+	}
+	nonMap := K8sResult{Resource: "secrets", Body: `{"kind":"Secret","data":"plain-secret","stringData":"other-secret"}`}
+	redactK8sResult(&nonMap, redactor)
+	if strings.Contains(nonMap.Body, "plain-secret") || strings.Contains(nonMap.Body, "other-secret") {
+		t.Fatalf("non-map secret leaked: %s", nonMap.Body)
+	}
+	if !strings.Contains(nonMap.Body, redactedMarker) {
+		t.Fatalf("non-map secret missing marker: %s", nonMap.Body)
+	}
+	embedded, _ := json.Marshal(map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Secret",
+		"data":       map[string]any{"token": "c2VjcmV0"},
+	})
+	annotated := K8sResult{Resource: "secrets", Body: fmt.Sprintf(
+		`{"kind":"Secret","metadata":{"annotations":{"kubectl.kubernetes.io/last-applied-configuration":%q}},"data":{"password":"cGFzcw=="}}`,
+		string(embedded))}
+	redactK8sResult(&annotated, redactor)
+	if strings.Contains(annotated.Body, "c2VjcmV0") || strings.Contains(annotated.Body, "cGFzcw==") {
+		t.Fatalf("annotation secret leaked: %s", annotated.Body)
+	}
+}
+
+func TestKubeExecTruncationPropagates(t *testing.T) {
+	const token = "trunc-token"
+	upgrader := websocket.Upgrader{Subprotocols: []string{kubeExecProtocol}, CheckOrigin: func(*http.Request) bool { return true }}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		ws, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = ws.Close() }()
+		_ = ws.WriteMessage(websocket.BinaryMessage, append([]byte{1}, []byte("0123456789abcdef")...))
+		_ = ws.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
+		time.Sleep(10 * time.Millisecond)
+	}))
+	defer server.Close()
+	material, err := parseSecretMaterial([]byte(kubeTestConfig(server.URL, token, "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := parseKubeConnection(Target{Kind: TargetKindK8s}, material)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := newKubeHTTPClient(conn, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	op, err := normalizeKubeOperation(&K8sRequest{Verb: "exec", Resource: "pods", Name: "web", Command: []string{"cat", "big"}}, Target{Kind: TargetKindK8s})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := runKubeOperation(context.Background(), client, op, 8)
+	if err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	if !res.Truncated || !strings.Contains(res.Body, "[truncated]") {
+		t.Fatalf("truncation not propagated: %+v", res)
 	}
 }

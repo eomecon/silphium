@@ -115,6 +115,23 @@ func TestAccessServiceEndToEndT10Kubernetes(t *testing.T) {
 		t.Fatalf("list result = %+v", listRes.K8s)
 	}
 
+	failRes, failErr := svc.Exec(ctx, trace, ExecRequest{
+		TargetKey: target.Key, AccountKey: account.Key,
+		K8s: &K8sRequest{Verb: "get", Resource: "pods", Namespace: "default", Name: "missing"},
+	})
+	if failErr == nil {
+		t.Fatalf("missing pod unexpectedly succeeded: %+v", failRes.K8s)
+	}
+	if failRes.K8s == nil || failRes.K8s.StatusCode != http.StatusNotFound {
+		t.Fatalf("failed k8s result = %+v", failRes.K8s)
+	}
+	failEvents, err := svc.Events(ctx, failRes.Session.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEventKinds(t, failEvents, EventConnected, EventCommandStarted, EventK8sExecuted, EventSessionCreated)
+	assertNoSecret(t, kubeToken, failRes.Session, failEvents)
+
 	denied, err := svc.Exec(ctx, trace, ExecRequest{
 		TargetKey: target.Key, AccountKey: account.Key,
 		K8s: &K8sRequest{Verb: "get", Resource: "pods", Namespace: "kube-system", Name: "web"},
