@@ -389,3 +389,41 @@ func TestDatabaseRunnerConcludesOnlyDoneRuns(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 }
+
+// TestDatabaseRunnerOnTaskTerminal: the terminal hook fires for done and
+// failed runs with the finished status, and never for a refused dispatch.
+func TestDatabaseRunnerOnTaskTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status string
+	}{
+		{"done", nil, "done"},
+		{"failed", errors.New("boom"), "failed"},
+	} {
+		s := newFakeTaskStore()
+		runner := &eventRunner{result: Result{Output: "ok", Steps: 1}, err: tc.err}
+		d := NewDatabaseRunner(runner, s, "session:s1", "turn:t1", nil)
+		var got []store.TaskRun
+		d.OnTaskTerminal = func(_ context.Context, run store.TaskRun) { got = append(got, run) }
+		_, _ = d.Run(context.Background(), Task{Instruction: "x"}, Options{})
+		if len(got) != 1 {
+			t.Fatalf("%s: terminal hook called %d times", tc.name, len(got))
+		}
+		run := got[0]
+		if run.ID != "task_run:1" || run.Status != tc.status || run.SessionID != "session:s1" || run.TurnID != "turn:t1" {
+			t.Fatalf("%s: run = %+v", tc.name, run)
+		}
+	}
+
+	s := newFakeTaskStore()
+	d := NewDatabaseRunner(&eventRunner{}, s, "session:s1", "turn:t1", nil)
+	called := 0
+	d.OnTaskTerminal = func(context.Context, store.TaskRun) { called++ }
+	if err := d.Reject(context.Background(), Task{Instruction: "x"}, 1, "先别动"); err != nil {
+		t.Fatalf("Reject: %v", err)
+	}
+	if called != 0 {
+		t.Fatalf("aborted dispatch called terminal hook %d times", called)
+	}
+}

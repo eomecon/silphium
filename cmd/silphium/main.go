@@ -17,7 +17,9 @@ import (
 	"github.com/eomecon/silphium/internal/compact"
 	"github.com/eomecon/silphium/internal/core"
 	"github.com/eomecon/silphium/internal/debuglog"
+	"github.com/eomecon/silphium/internal/driver"
 	"github.com/eomecon/silphium/internal/extract"
+	"github.com/eomecon/silphium/internal/kb"
 	"github.com/eomecon/silphium/internal/llm"
 	"github.com/eomecon/silphium/internal/memory"
 	"github.com/eomecon/silphium/internal/store"
@@ -811,6 +813,11 @@ func wireModel(app *cli.App, s *store.Store, memories *memory.Memory, approve fu
 	// tool's critical path: the conclusion costs a model call, and the tool
 	// result must not wait for it.
 	dbRunner.OnTaskDone = conclusionSink(extractor, memories)
+	// A done or failed exec_task binds the memories it carried to an outcome
+	// event, so the L4 counter has a terminal signal besides reply citations.
+	dbRunner.OnTaskTerminal = func(ctx context.Context, run store.TaskRun) {
+		kb.AttributeTaskRun(ctx, s, memories, driver.Actor{SessionID: run.SessionID, TurnID: run.TurnID}, run)
+	}
 	return cfg, nil
 }
 

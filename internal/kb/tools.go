@@ -458,6 +458,12 @@ func (s *Service) record(ctx context.Context, actor driver.Actor, args map[strin
 		"outcome": outcome,
 		"note":    truncateRunes(strArg(args, "note"), auditStringMaxRunes),
 	}
+	if source := strArg(args, "source"); source != "" {
+		ev.Payload["source"] = truncateRunes(source, 64)
+	}
+	if who := strArg(args, "who"); who != "" {
+		ev.Payload["who"] = truncateRunes(who, 64)
+	}
 	if err := s.gate(ctx, ev); err != nil {
 		return nil, err
 	}
