@@ -770,6 +770,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/kb/tools", s.handleKBTools)
 	mux.HandleFunc("GET /api/kb/stats", s.handleKBStats)
 	mux.HandleFunc("POST /api/kb/tools/{tool}", s.handleKBToolCall)
+	mux.HandleFunc("POST /api/kb/feedback", s.handleKBFeedback)
 
 	// Access broker API.
 	mux.HandleFunc("GET /api/access/targets", s.handleAccessTargets)

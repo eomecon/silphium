@@ -29,6 +29,12 @@ type DatabaseRunner struct {
 	// terminal state. It runs in its own goroutine, so a slow observer (a model
 	// call that distils a conclusion) cannot delay the tool result.
 	OnTaskDone func(ctx context.Context, run store.TaskRun, result Result)
+	// OnTaskTerminal observes a run that reached done or failed, right after
+	// the task_run row is final, with the final run (including its memories).
+	// Used to bind KB outcomes to the task result; it runs inline because it
+	// only writes counters and audit events, and a cancellation must not drop
+	// the attribution.
+	OnTaskTerminal func(ctx context.Context, run store.TaskRun)
 }
 
 // SetContext updates the session and turn IDs for the next run.
@@ -97,17 +103,35 @@ func (d *DatabaseRunner) Run(ctx context.Context, task Task, opts Options) (Resu
 		steps = result.Steps
 		cost = result.Cost
 	}
-	_, _ = d.store.FinishTaskRun(writeCtx, taskRunID, status, steps, cost)
+	finished, finishErr := d.store.FinishTaskRun(writeCtx, taskRunID, status, steps, cost)
+	if finishErr != nil || finished.ID == "" {
+		finished = taskRun
+	}
+	finished.Status = status
+	finished.Steps = steps
+	finished.Cost = cost
+	if finished.SessionID == "" {
+		finished.SessionID = d.sessionID
+	}
+	if finished.TurnID == "" {
+		finished.TurnID = d.turnID
+	}
+	if len(finished.Memories) == 0 && len(taskRun.Memories) > 0 {
+		finished.Memories = taskRun.Memories
+	}
+
+	// Bind the task's terminal state to the memories that guided it before
+	// any async consumer runs, and only for states where the task actually
+	// ran: a done run is a success signal, a failed one a failure signal.
+	if d.OnTaskTerminal != nil && (status == "done" || status == "failed") {
+		d.OnTaskTerminal(writeCtx, finished)
+	}
 
 	// The conclusion sink is fed after the row is final, on its own goroutine:
 	// distilling a memory costs a model call, and the tool result must not wait
 	// for it. Only a successful run has a conclusion worth keeping; a failed or
 	// refused one would teach the wrong lesson.
 	if d.OnTaskDone != nil && status == "done" {
-		finished := taskRun
-		finished.Status = status
-		finished.Steps = steps
-		finished.Cost = cost
 		go d.OnTaskDone(writeCtx, finished, result)
 	}
 

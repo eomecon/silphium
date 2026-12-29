@@ -80,3 +80,52 @@ func (s *Server) handleKBToolCall(w http.ResponseWriter, r *http.Request) {
 	}
 	writeAPIJSON(w, http.StatusOK, result)
 }
+
+// handleKBFeedback records an explicit "useful / not useful" vote for one
+// memory row. It is a thin wrapper over kb_record so the counters and the
+// kb_event audit trail stay identical to the MCP tool; the payload carries
+// who=user and source=feedback so a user vote is distinguishable from an
+// automatic attribution.
+func (s *Server) handleKBFeedback(w http.ResponseWriter, r *http.Request) {
+	if s.kb == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "知识库服务未启用")
+		return
+	}
+	var body struct {
+		ID      string `json:"id"`
+		Helpful *bool  `json:"helpful"`
+		Note    string `json:"note"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "请求体不是合法 JSON")
+		return
+	}
+	id := strings.TrimSpace(body.ID)
+	if id == "" {
+		writeAPIError(w, http.StatusBadRequest, "缺少 id")
+		return
+	}
+	if body.Helpful == nil {
+		writeAPIError(w, http.StatusBadRequest, "缺少 helpful")
+		return
+	}
+	outcome := "fail"
+	if *body.Helpful {
+		outcome = "ok"
+	}
+	args := map[string]any{
+		"id":      id,
+		"outcome": outcome,
+		"source":  "feedback",
+		"who":     "user",
+	}
+	if note := strings.TrimSpace(body.Note); note != "" {
+		args["note"] = note
+	}
+	result, err := s.kb.Call(r.Context(), "kb_record", driver.Actor{}, args)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeAPIJSON(w, http.StatusOK, result)
+}
