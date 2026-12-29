@@ -48,6 +48,7 @@ export function AppShell() {
   const isBots = pathname === "/ui/bots" || pathname === "/bots";
   const isTools = pathname === "/ui/tools" || pathname === "/tools";
   const isKnowledge = pathname === "/ui/knowledge" || pathname === "/knowledge";
+  const isAccess = pathname === "/ui/access" || pathname === "/access";
 
   const statsQuery = useQuery({
     queryKey: ["stats"],
@@ -77,14 +78,16 @@ export function AppShell() {
             ? "工具 · Silphium Gateway"
             : isKnowledge
               ? "知识库 · Silphium Gateway"
-              : isWork
-                ? "任务 · Silphium Gateway"
-                : isChat
-                  ? "工作区 · Silphium Gateway"
-                  : isSettings
-                    ? "模型 · Silphium Gateway"
-                    : "Silphium Gateway";
-  }, [isObservability, isDebug, isBots, isTools, isKnowledge, isChat, isWork, isSettings]);
+              : isAccess
+                ? "访问 · Silphium Gateway"
+                : isWork
+                  ? "任务 · Silphium Gateway"
+                  : isChat
+                    ? "工作区 · Silphium Gateway"
+                    : isSettings
+                      ? "模型 · Silphium Gateway"
+                      : "Silphium Gateway";
+  }, [isObservability, isDebug, isBots, isTools, isKnowledge, isAccess, isChat, isWork, isSettings]);
 
   useEffect(() => {
     const previous = previousPath.current;
@@ -244,6 +247,17 @@ export function AppShell() {
                   <path d="M3 12a1.5 1.5 0 0 1 1.5-1.5H12M6 6h3.5M6 8.5h2.5" />
                 </svg>
                 <span className="side-nav-label">知识库</span>
+              </Link>
+              <Link
+                to="/access"
+                className="side-nav-item"
+                aria-current={isAccess ? "page" : undefined}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M6.2 9.8a3 3 0 0 0 4.2 0l2.2-2.2a3 3 0 0 0-4.2-4.2l-1 1" />
+                  <path d="M9.8 6.2a3 3 0 0 0-4.2 0L3.4 8.4a3 3 0 0 0 4.2 4.2l1-1" />
+                </svg>
+                <span className="side-nav-label">访问</span>
               </Link>
             </nav>
           )}

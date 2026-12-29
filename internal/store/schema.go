@@ -20,6 +20,8 @@ var requiredTables = []string{
 	"debug_call", "debug_feedback", "kb_event",
 	"ops_capability", "ops_adapter", "ops_profile", "ops_playbook", "ops_playbook_version",
 	"ops_run", "ops_step_run", "ops_gate", "ops_evidence", "ops_event", "ops_lock",
+	"access_target", "access_account", "access_grant", "access_ticket", "access_session",
+	"access_event", "access_recording", "access_host_key", "access_gateway",
 }
 
 // requiredAnalyzers are the analyzers fulltext indexes depend on.
@@ -77,6 +79,16 @@ var requiredIndexes = map[string][]string{
 	"ops_evidence":         {"ops_evidence_run_created"},
 	"ops_event":            {"ops_event_ts", "ops_event_run_ts", "ops_event_kind_ts"},
 	"ops_lock":             {"ops_lock_target_key", "ops_lock_expires"},
+	// 0027: access broker ledger.
+	"access_target":    {"access_target_key"},
+	"access_account":   {"access_account_key", "access_account_target"},
+	"access_grant":     {"access_grant_key", "access_grant_target"},
+	"access_ticket":    {"access_ticket_key", "access_ticket_token_hash", "access_ticket_session"},
+	"access_session":   {"access_session_key", "access_session_trace", "access_session_target", "access_session_status", "access_session_created_at"},
+	"access_event":     {"access_event_session_seq", "access_event_session_kind"},
+	"access_recording": {"access_recording_key", "access_recording_session"},
+	"access_host_key":  {"access_host_key_key", "access_host_key_address", "access_host_key_session"},
+	"access_gateway":   {"access_gateway_key"},
 }
 
 // requiredFields maps a table to fields doctor expects on it. Fields added by a
@@ -179,6 +191,29 @@ var requiredFields = map[string][]string{
 		"profile_key", "session_id", "turn_id", "bot_key", "work_item_id", "stage_run_id",
 		"dispatch_id", "reason", "payload"},
 	"ops_lock": {"target_key", "run_id", "acquired_at", "heartbeat_at", "expires_at"},
+	"access_target": {"key", "kind", "name", "project", "env", "address", "port", "engine",
+		"database", "kube_context", "gateway_key", "tls", "labels", "enabled", "created_at",
+		"created_by", "updated_at", "updated_by"},
+	"access_account": {"key", "target_key", "auth_type", "username", "secret_ref", "is_default",
+		"enabled", "created_at", "created_by", "updated_at", "updated_by"},
+	"access_grant": {"key", "target_key", "account_key", "profile_key", "effect", "argv_allow",
+		"argv_deny", "query_allow", "query_deny", "kube_namespaces", "kube_resources",
+		"kube_verbs", "kube_deny", "allow_shell", "allow_pty", "allow_sftp",
+		"require_approval", "enabled", "created_at", "created_by", "updated_at", "updated_by"},
+	"access_ticket": {"key", "token_hash", "session_key", "target_key", "account_key", "effect",
+		"expires_at", "used_at", "created_at"},
+	"access_session": {"key", "trace_session", "trace_turn", "trace_run", "trace_step", "actor",
+		"profile_key", "target_key", "account_key", "protocol", "mode", "status", "effect",
+		"command", "policy_snapshot", "approval_ref", "host_key_fingerprint", "host_key_address",
+		"gateway_key", "started_at", "ended_at", "exit_code", "error_kind", "error", "bytes_in",
+		"bytes_out", "truncated", "recording_key", "event_seq", "created_at", "updated_at"},
+	"access_event": {"session_key", "seq", "ts", "kind", "actor", "payload"},
+	"access_recording": {"key", "session_key", "format", "path", "sha256", "size", "encrypted",
+		"key_id", "wrapped_key", "duration_ms", "truncated", "created_at"},
+	"access_host_key": {"key", "session_key", "target_key", "address", "algorithm", "fingerprint",
+		"status", "first_seen", "approved_at", "approved_by"},
+	"access_gateway": {"key", "name", "address", "port", "username", "auth_type", "secret_ref",
+		"enabled", "created_at", "updated_at"},
 }
 
 // SchemaStatus reports what the database is missing.

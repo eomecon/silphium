@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/eomecon/silphium/internal/access"
 	"github.com/eomecon/silphium/internal/debuglog"
 	"github.com/eomecon/silphium/internal/driver"
 	"github.com/eomecon/silphium/internal/driver/qodercn"
@@ -187,6 +188,9 @@ func runGatewayServer(args []string) error {
 				}
 			}()
 		}
+		if svc := attachAccess(ctx, srv, db); svc != nil {
+			defer svc.Shutdown()
+		}
 		defer func() {
 			cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
@@ -285,6 +289,29 @@ func attachOps(ctx context.Context, srv *gateway.Server, db *store.Store) *ops.E
 	}
 	srv.SetOps(gateway.NewLocalOpsService(st, engine))
 	return engine
+}
+
+// attachAccess wires the access broker into the gateway and interrupts any
+// sessions left active by a previous process.
+func attachAccess(ctx context.Context, srv *gateway.Server, db *store.Store) *access.Service {
+	st := access.NewStore(db)
+	svc, err := access.NewService(st, access.ServiceOptions{
+		DataDir: filepath.Join(service.HomeDir(), ".silphium", "access"),
+	})
+	if err != nil {
+		fmt.Printf("gateway: access disabled (init: %v)\n", err)
+		return nil
+	}
+	recovered, err := svc.Init(ctx)
+	if err != nil {
+		fmt.Printf("gateway: access disabled (recover: %v)\n", err)
+		return nil
+	}
+	if recovered > 0 {
+		fmt.Printf("gateway: access recovered %d interrupted session(s)\n", recovered)
+	}
+	srv.SetAccess(svc)
+	return svc
 }
 
 // applyGatewayStartFlags parses the start/restart overrides. Flags apply to this

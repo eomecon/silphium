@@ -6,6 +6,7 @@ import { WorkPage } from "./pages/WorkPage";
 import { BotsPage } from "./pages/BotsPage";
 import { ToolsPage } from "./pages/ToolsPage";
 import { KnowledgePage } from "./pages/KnowledgePage";
+import { AccessPage } from "./pages/AccessPage";
 import { ModelsPage } from "./pages/ModelsPage";
 import { ObservabilityPage } from "./pages/ObservabilityPage";
 import { DebugPage } from "./pages/DebugPage";
@@ -65,6 +66,12 @@ const knowledgeRoute = createRoute({
   component: KnowledgePage,
 });
 
+const accessRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/access",
+  component: AccessPage,
+});
+
 const modelsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings/models",
@@ -83,7 +90,18 @@ const debugRoute = createRoute({
   component: DebugPage,
 });
 
-const routeTree = rootRoute.addChildren([homeRoute, chatRoute, workRoute, botsRoute, toolsRoute, knowledgeRoute, modelsRoute, observabilityRoute, debugRoute]);
+const routeTree = rootRoute.addChildren([
+  homeRoute,
+  chatRoute,
+  workRoute,
+  botsRoute,
+  toolsRoute,
+  knowledgeRoute,
+  accessRoute,
+  modelsRoute,
+  observabilityRoute,
+  debugRoute,
+]);
 
 export const router = createRouter({
   routeTree,

@@ -85,6 +85,9 @@ type Server struct {
 	// Ops orchestration control plane
 	ops OpsService
 
+	// Access broker: SSH (and later DB/K8s) proxying with audit ledger.
+	access AccessService
+
 	// Authenticated proxy to the host-local database for remote clients.
 	dbProxy *dbProxy
 }
@@ -767,6 +770,25 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/kb/tools", s.handleKBTools)
 	mux.HandleFunc("GET /api/kb/stats", s.handleKBStats)
 	mux.HandleFunc("POST /api/kb/tools/{tool}", s.handleKBToolCall)
+
+	// Access broker API.
+	mux.HandleFunc("GET /api/access/targets", s.handleAccessTargets)
+	mux.HandleFunc("POST /api/access/targets", s.handleAccessTargets)
+	mux.HandleFunc("GET /api/access/gateways", s.handleAccessGateways)
+	mux.HandleFunc("POST /api/access/gateways", s.handleAccessGateways)
+	mux.HandleFunc("GET /api/access/accounts", s.handleAccessAccounts)
+	mux.HandleFunc("POST /api/access/accounts", s.handleAccessAccounts)
+	mux.HandleFunc("GET /api/access/grants", s.handleAccessGrants)
+	mux.HandleFunc("POST /api/access/grants", s.handleAccessGrants)
+	mux.HandleFunc("POST /api/access/exec", s.handleAccessExec)
+	mux.HandleFunc("GET /api/access/sessions", s.handleAccessSessions)
+	mux.HandleFunc("GET /api/access/sessions/{key}", s.handleAccessSession)
+	mux.HandleFunc("GET /api/access/sessions/{key}/events", s.handleAccessSessionEvents)
+	mux.HandleFunc("GET /api/access/sessions/{key}/recording", s.handleAccessSessionRecording)
+	mux.HandleFunc("POST /api/access/sessions/{key}/cancel", s.handleAccessSessionCancel)
+	mux.HandleFunc("POST /api/access/sessions/{key}/approve", s.handleAccessSessionApprove)
+	mux.HandleFunc("POST /api/access/sessions/{key}/reject", s.handleAccessSessionReject)
+	mux.HandleFunc("POST /api/access/sessions/{key}/trust-host-key", s.handleAccessSessionTrustHostKey)
 
 	// Bare root serves the dashboard; other unmatched paths 404 instead of
 	// silently returning HTML 200 to an API client with a wrong endpoint.

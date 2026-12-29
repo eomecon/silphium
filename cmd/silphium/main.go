@@ -70,6 +70,8 @@ func run(args []string) error {
 		return runSkill(args[1:])
 	case "ops":
 		return runOps(args[1:])
+	case "access":
+		return runAccess(args[1:])
 	case "tool", "tools":
 		return runTool(args[1:])
 	case "mcp":
@@ -105,8 +107,9 @@ func usage() {
   silphium db       管理 SurrealDB（start/stop/status/restart/reload/schema）
   silphium skill    管理 Agent 技能并为 Bot 绑定技能（list/show/install/remove/bind/unbind）
   silphium ops      运维编排（capability/profile/playbook/run/gate/evidence/event）
+  silphium access   访问代理（SSH target/account/grant/exec/session/recording）
   silphium tool     内置工具（list/ocr/help）
-  silphium mcp      内置 MCP 服务（kb：知识库；ops：运维编排摘要信封）
+  silphium mcp      内置 MCP 服务（kb：知识库；ops：运维编排摘要信封；access：访问代理）
   silphium kb       知识库维护（maintain：盘点统计/陈旧/冲突/近义聚类，默认 dry-run）
   silphium gateway  管理 API 网关（start/stop/status/restart/reload/providers/tokens，start/restart 可带 --host/--port）
   silphium setup    新机器一键初始化（配置 + surreal + DB + schema + 网关 + agent 配置）
@@ -125,6 +128,14 @@ ops 参数:
   gate decide
   evidence list|show
   event list
+
+access 参数:
+  target list|add
+  account list|add
+  grant list|add
+  exec --target <target> -- <argv...>
+  sessions | show | events | recording
+  approve | reject | cancel | trust <session_key>
 
 tool 参数:
   list [--json]     列出内置工具

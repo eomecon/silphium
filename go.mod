@@ -10,8 +10,11 @@ require (
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/charmbracelet/x/term v0.2.2
 	github.com/eomecon/heron v0.0.1
+	github.com/gorilla/websocket v1.5.3
 	github.com/surrealdb/surrealdb.go/v2 v2.0.1
-	golang.org/x/sys v0.47.0
+	golang.org/x/crypto v0.62.0
+	golang.org/x/sys v0.51.0
+	gopkg.in/yaml.v3 v3.0.1
 )
 
 // heron is forked under third_party/heron so its command runner compiles and
@@ -32,7 +35,6 @@ require (
 	github.com/cloudwego/base64x v0.1.6 // indirect
 	github.com/fxamacker/cbor/v2 v2.9.2 // indirect
 	github.com/gofrs/uuid v4.4.0+incompatible // indirect
-	github.com/gorilla/websocket v1.5.3 // indirect
 	github.com/klauspost/cpuid/v2 v2.2.9 // indirect
 	github.com/lucasb-eyer/go-colorful v1.4.1 // indirect
 	github.com/mattn/go-runewidth v0.0.31 // indirect

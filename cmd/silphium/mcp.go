@@ -28,6 +28,8 @@ func runMCP(args []string) error {
 		return runKBMCP(args[1:])
 	case "ops":
 		return runOpsMCP(args[1:])
+	case "access":
+		return runAccessMCP(args[1:])
 	default:
 		return fmt.Errorf("usage: silphium mcp <kb|ops> [--endpoint ...]")
 	}
