@@ -74,3 +74,57 @@ jobs:
       # database packages are deliberately not gated.
       - name: Coverage floors
         run: make cover-check
+
+  # The kb and memory suites talk to a live SurrealDB when
+  # SILPHIUM_TEST_ENDPOINT is set and silently skip themselves otherwise, so
+  # the check job above never exercises them. Start a throwaway instance on an
+  # isolated port and run the suites that need it against a fresh in-memory
+  # store (each suite applies the schema itself).
+  kb-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Cache SurrealDB binary
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/bin/surreal
+          key: surreal-${{ runner.os }}-v4.0.2
+
+      - name: Start SurrealDB
+        run: |
+          SURREAL_BIN=$(sh scripts/install-surreal.sh)
+          echo "using $SURREAL_BIN ($("$SURREAL_BIN" version))"
+          "$SURREAL_BIN" start --user root --pass root --bind 127.0.0.1:20199 memory \
+            > "$RUNNER_TEMP/surreal.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/surreal.pid"
+          for _ in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:20199/health > /dev/null; then
+              echo "SurrealDB is ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "SurrealDB failed to become healthy"
+          cat "$RUNNER_TEMP/surreal.log"
+          exit 1
+
+      - name: KB and memory integration tests
+        env:
+          SILPHIUM_TEST_ENDPOINT: ws://127.0.0.1:20199
+          SILPHIUM_TEST_USER: root
+          SILPHIUM_TEST_PASS: root
+        run: go test -count=1 -p 1 -timeout 5m -cover ./internal/kb/... ./internal/memory/...
+
+      - name: Stop SurrealDB
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/surreal.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/surreal.pid")" 2>/dev/null || true
+          fi

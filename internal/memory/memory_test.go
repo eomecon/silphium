@@ -519,6 +519,11 @@ func openTestStore(t *testing.T) *store.Store {
 		t.Fatalf("连接测试库失败: %v", err)
 	}
 	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	// The suite runs against a fresh database in CI, so apply the schema
+	// itself instead of relying on a pre-provisioned one.
+	if _, err := s.ApplySchema(ctx); err != nil {
+		t.Fatalf("ApplySchema: %v", err)
+	}
 	return s
 }
 
