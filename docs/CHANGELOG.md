@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.6 - 2026-12-29
+
+这一版新增自研 Access Broker，让 AI 与客户端通过受控代理访问 SSH、数据库和 Kubernetes 资源，目标凭据不落地到调用方。
+
+- **访问代理（Access Broker）**：新增 SSH/SFTP、MySQL/PostgreSQL 与 Kubernetes 连接代理；目标凭据仅通过 `secret_ref` 在运行时解析，调用方只获得受控会话与短期凭据，连接全程经代理执行。
+- **策略与审计**：按目标与操作做策略校验、破坏性操作人工审批/拒绝/取消、SSH 主机密钥信任、命令与输出脱敏、加密会话录像及事件时间线；被拒绝的操作同样留下可追溯会话。
+- **接入与观测**：新增 `silphium access` CLI、`silphium mcp access`、`/api/access/*` Gateway API 与 `/ui/access` 访问观测页，支持会话筛选、详情、时间线、录像查看与人工处置；新增 schema `0027`–`0029`，并补充代理、策略、脱敏、录像、数据库与 Kubernetes 测试。
+
 ## 0.6.5 - 2026-12-29
 
 - **运维编排（Ops）**：新增能力包/适配器登记、项目环境 profile、不可变剧本版本、人工确认门、Docker/本地沙箱执行、脱敏证据、追加式审计事件与并发写锁；提供 `/api/ops/*`、`silphium ops` CLI 与 `silphium mcp ops`（9 个只返回摘要信封的工具）。
