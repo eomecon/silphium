@@ -57,6 +57,7 @@ func Tools() []ToolDef {
 		{
 			Name: "kb_search",
 			Description: "Search adopted knowledge-base memories by text. Returns rows with ids, scope/type, content and attribution counters. " +
+				"Stable host-compatibility alias: memory_search (same schema and handler; do not remove). " +
 				"Searches are logged in kb_event; cite the ones you actually relied on as [kb:<id>] in your answer.",
 			InputSchema: objectSchema([]string{"query"}, map[string]any{
 				"query":  strProp("Search text (Chinese or English)"),
@@ -349,8 +350,10 @@ func Tools() []ToolDef {
 		{
 			// memory_search is a stable alias of kb_search for MCP hosts (e.g.
 			// Alma's MCP memory source) that pick their memory tool by name.
+			// Do not remove it as redundant: hosts depend on this name.
 			Name: "memory_search",
-			Description: "Alias of kb_search: search adopted knowledge-base memories by text. Returns rows with ids, scope/type, content and attribution counters. " +
+			Description: "Stable alias of kb_search for MCP hosts that discover their memory tool by a memory_* name; same schema and handler, do not remove. " +
+				"Search adopted knowledge-base memories by text. Returns rows with ids, scope/type, content and attribution counters. " +
 				"Searches are logged in kb_event; cite the ones you actually relied on as [kb:<id>] in your answer.",
 			InputSchema: objectSchema([]string{"query"}, map[string]any{
 				"query":  strProp("Search text (Chinese or English)"),

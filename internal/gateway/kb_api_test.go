@@ -43,7 +43,7 @@ func TestKBToolsEndpoint(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if len(payload.Tools) != 30 || payload.Tools[0].Name != "kb_search" {
+	if len(payload.Tools) != 31 || payload.Tools[0].Name != "kb_search" || payload.Tools[30].Name != "memory_search" {
 		t.Fatalf("tools = %+v", payload.Tools)
 	}
 }

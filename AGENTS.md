@@ -1,3 +1,14 @@
+## Read codetuner-guide before any change
+
+<!-- ct-flow:guide -->
+
+Any change to this repo (source, config, docs, scripts, or generated files) starts with the skill `codetuner-guide`. Load that skill when a skill can be loaded. Otherwise read the first file that exists and follow it:
+
+- `~/.agents/skills/codetuner-guide/SKILL.md`
+- `~/.grok/skills/codetuner-guide/SKILL.md`
+
+Do not edit before that. If neither file exists, continue with the rules already in this file.
+
 # AGENTS.md
 
 Project conventions for AI coding agents (Codex CLI / Claude Code / Cursor). **Read this before changing code.**
@@ -32,6 +43,10 @@ make check     # pre-commit: fmt-check + vet + test + lint
 - **Sessions auto-recycle**: 7 days untouched → export + summarize + placeholder, turn rows kept for references.
 - **Context compression is lossy**: original stays in `turn` table, only "what to send to model" changes.
 - **Service management**: DB and Gateway run as managed services with PID tracking, auto-dependency (Gateway starts DB), and graceful shutdown.
+- **`memory_search` is a stable alias of `kb_search`**: MCP hosts (e.g. Alma) discover their
+  memory tool by a `memory_*` name. `memory_search` shares `kb_search`'s schema, handler and
+  `kb_event` logging; it is part of the host-compatibility contract and is not redundant. Keep
+  the alias in `Tools()`, `Call()` and the skill/MCP instructions — never remove it.
 
 ## Architecture
 
@@ -65,20 +80,11 @@ Gateway compresses tool outputs before forwarding to upstream:
 - Don't auto-adopt memory candidates from the extractor (it only produces candidates; agent
   governance must be evented, attributable, and reversible).
 - Don't physically delete memory rows; forget/restore keep the row and flip status.
+- Don't remove the `memory_search` tool alias; it is a stable host-compatibility alias of
+  `kb_search` (see Key Design Decisions).
 
 ## 编码完成后必须静默补齐 pre-commit
 
 <!-- ct-flow:init -->
 
 Initialization runs with the skill-opening sync_gate. Do not `git commit --no-verify`. Do not install from the public network with `pip` / `npm` / `go install`.
-
-## Read codetuner-guide before any change
-
-<!-- ct-flow:guide -->
-
-Any change to this repo (source, config, docs, scripts, or generated files) starts with the skill `codetuner-guide`. Load that skill when a skill can be loaded. Otherwise read the first file that exists and follow it:
-
-- `~/.agents/skills/codetuner-guide/SKILL.md`
-- `~/.grok/skills/codetuner-guide/SKILL.md`
-
-Do not edit before that. If neither file exists, continue with the rules already in this file.

@@ -1,6 +1,8 @@
 package kb
 
 import (
+	"context"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -167,5 +169,65 @@ func TestRevsArg(t *testing.T) {
 	}
 	if got := revsArg(map[string]any{}); len(got) != 0 {
 		t.Fatalf("empty revsArg = %+v", got)
+	}
+}
+
+// TestMemorySearchAliasMatchesKbSearch guards the stable host-compatibility
+// alias memory_search. It is not redundant: MCP hosts (e.g. Alma) pick their
+// memory tool by a memory_* name. Do not delete the alias to "clean up" the
+// tool list; if this test fails after a tool-list change, restore
+// memory_search in Tools()/Call() instead.
+func TestMemorySearchAliasMatchesKbSearch(t *testing.T) {
+	byName := map[string]ToolDef{}
+	for _, tool := range Tools() {
+		byName[tool.Name] = tool
+	}
+	canonical, ok := byName["kb_search"]
+	if !ok {
+		t.Fatal("kb_search tool is missing")
+	}
+	alias, ok := byName["memory_search"]
+	if !ok {
+		t.Fatal("memory_search alias is missing: it is a stable alias of kb_search and must not be removed")
+	}
+	if !reflect.DeepEqual(alias.InputSchema, canonical.InputSchema) {
+		t.Fatalf("memory_search input schema = %#v, want same as kb_search %#v", alias.InputSchema, canonical.InputSchema)
+	}
+	if !strings.Contains(canonical.Description, "memory_search") {
+		t.Errorf("kb_search description does not advertise the memory_search alias: %q", canonical.Description)
+	}
+	if !strings.Contains(alias.Description, "kb_search") {
+		t.Errorf("memory_search description does not point at kb_search: %q", alias.Description)
+	}
+
+	// Both names must dispatch to the same handler. Validation errors fire
+	// before the store is touched, so a zero Service is enough to compare.
+	svc := &Service{}
+	cases := []struct {
+		args map[string]any
+		want string
+	}{
+		{map[string]any{}, "缺少 query"},
+		{map[string]any{"query": "x", "scope": "bogus"}, "未知 scope"},
+	}
+	for _, tc := range cases {
+		for _, name := range []string{"kb_search", "memory_search"} {
+			if _, err := svc.Call(context.Background(), name, driver.Actor{}, tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("%s(%v) error = %v, want %q", name, tc.args, err, tc.want)
+			}
+		}
+	}
+}
+
+// TestAliasDocumentedInSkillAndInstructions keeps the alias discoverable in
+// every agent-facing description; the alias is a contract, not a secret.
+func TestAliasDocumentedInSkillAndInstructions(t *testing.T) {
+	for name, text := range map[string]string{
+		"BuiltinSkillMarkdown": BuiltinSkillMarkdown,
+		"mcpInstructions":      mcpInstructions,
+	} {
+		if !strings.Contains(text, "memory_search") || !strings.Contains(text, "kb_search") {
+			t.Errorf("%s must document memory_search as the alias of kb_search", name)
+		}
 	}
 }

@@ -23,12 +23,20 @@ You have full governed access to Silphium's built-in knowledge base through the 
 
 ## During a task
 
-1. Before answering or changing code, call ` + "`kb_search`" + ` for relevant conventions, preferences, decisions, and past lessons, and ` + "`kb_doc_search`" + ` for project documents and imported attachments.
+1. Before answering or changing code, call ` + "`kb_search`" + ` (or its stable alias ` + "`memory_search`" + ` if your host discovers memory tools by a ` + "`memory_*`" + ` name) for relevant conventions, preferences, decisions, and past lessons, and ` + "`kb_doc_search`" + ` for project documents and imported attachments.
 2. Call ` + "`kb_get`" + `/` + "`kb_doc_get`" + ` only when you need the full row; search results are enough to judge relevance. Use ` + "`kb_project_list`" + ` / ` + "`kb_project_get`" + ` to resolve project context and ` + "`kb_attach_list`" + ` to find imported files.
 3. When the answer relies on a row, cite it inline as ` + "`[kb:<id>]`" + ` (use the exact id returned by the tools, e.g. ` + "`[kb:memory:abc]`" + ` or ` + "`[kb:doc:abc]`" + `). Do not invent ids.
 4. After using a memory row, call ` + "`kb_record`" + ` with ` + "`outcome`" + ` ` + "`ok`" + ` or ` + "`fail`" + ` and a short note. If it failed, explain why so the row can be edited or dropped.
 5. When you learn a durable preference, fact, or decision, call ` + "`kb_propose`" + `. It creates a candidate; candidates are not active until adopted.
 6. When a durable document or local file matters, use ` + "`kb_doc_save`" + ` or ` + "`kb_attach_import`" + `; link it to a project with ` + "`project`" + ` and keep secrets out of the content.
+
+## Tool aliases
+
+` + "`memory_search`" + ` is a stable alias of ` + "`kb_search`" + ` for MCP hosts (e.g. Alma) that discover their memory tool by a ` + "`memory_*`" + ` name. Both names take the same arguments and run the same handler, so searches are logged identically in ` + "`kb_event`" + `. The alias is a host-compatibility contract, not redundancy: never remove it.
+
+| Alias | Canonical tool |
+| --- | --- |
+| ` + "`memory_search`" + ` | ` + "`kb_search`" + ` |
 
 ## When asked to organize or maintain the KB
 

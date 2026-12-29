@@ -53,6 +53,38 @@ func runMCPLines(t *testing.T, caller ToolCaller, actor driver.Actor, lines []st
 	return responses
 }
 
+func TestMCPToolsListAdvertisesMemorySearchAlias(t *testing.T) {
+	caller := &fakeCaller{result: map[string]any{"items": []string{}}}
+	actor := driver.Actor{SessionID: "session:s1", TurnID: "turn:t1"}
+	responses := runMCPLines(t, caller, actor, []string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_search","arguments":{"query":"go"}}}`,
+	})
+	if len(responses) != 3 {
+		t.Fatalf("got %d responses, want 3", len(responses))
+	}
+	instructions := responses[0]["result"].(map[string]any)["instructions"].(string)
+	if !strings.Contains(instructions, "memory_search") || !strings.Contains(instructions, "kb_search") {
+		t.Fatalf("initialize instructions do not document memory_search alias: %q", instructions)
+	}
+	// memory_search is a stable alias of kb_search; never drop it from tools/list.
+	tools := responses[1]["result"].(map[string]any)["tools"].([]any)
+	found := false
+	for _, raw := range tools {
+		if raw.(map[string]any)["name"] == "memory_search" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("tools/list is missing the memory_search alias (stable host-compatibility alias, do not remove)")
+	}
+	if caller.tool != "memory_search" || caller.args["query"] != "go" {
+		t.Fatalf("alias call = tool %q args %v", caller.tool, caller.args)
+	}
+}
+
 func TestServeStdioProtocol(t *testing.T) {
 	caller := &fakeCaller{result: map[string]any{"items": []string{"memory:a"}}}
 	actor := driver.Actor{SessionID: "session:s1", TurnID: "turn:t1"}
