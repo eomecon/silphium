@@ -330,6 +330,9 @@ type background struct {
 	pinned []Item
 	// recall is the full-text channel, with anything already in pinned removed.
 	recall []Item
+	// docs are knowledge-base snippets retrieved for this turn; they share the
+	// background budget with recall.
+	docs []DocHit
 }
 
 // background collects both memory channels for this turn.
@@ -343,10 +346,11 @@ type background struct {
 // refusing to answer.
 func (c *Chat) background(ctx context.Context, s *runStream, in Input) background {
 	if c.Memory == nil {
-		return background{recall: in.Memories}
+		return background{recall: in.Memories, docs: in.Docs}
 	}
 
 	var bg background
+	bg.docs = in.Docs
 	kept, skipped, err := c.Memory.Pinned(ctx, pinnedBudget)
 	if err == nil {
 		bg.pinned = kept
@@ -491,11 +495,24 @@ func wireMessages(in Input, bg background) []llm.Message {
 		out = append(out, llm.Message{Role: message.Role, Content: message.Content})
 	}
 	userText := in.Text
+	// Recalled memories and document snippets share one background block and
+	// one budget; memories are charged first.
+	bgText := ""
 	if message, ok := memoryMessage(bg.recall); ok {
-		if userText != "" {
-			userText = message.Content + "\n\n" + userText
+		bgText = message.Content
+	}
+	if message, ok := docMessage(bg.docs, docBudget(bgText)); ok {
+		if bgText != "" {
+			bgText += "\n\n" + message.Content
 		} else {
-			userText = message.Content
+			bgText = message.Content
+		}
+	}
+	if bgText != "" {
+		if userText != "" {
+			userText = bgText + "\n\n" + userText
+		} else {
+			userText = bgText
 		}
 	}
 	if userText != "" {

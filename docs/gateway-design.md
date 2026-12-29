@@ -118,6 +118,7 @@ port = 20188
 host = "127.0.0.1"
 default_model = "deepseek/deepseek-chat"  # 可选：虚拟模型 silphium 的目标模型（自动路由关闭时使用）
 auto_route = false                        # 开启后对 model == "silphium" 自动选路
+doc_inject = true                         # 对话自动注入知识库文档片段（与记忆共享预算）；false 关闭
 compress = true
 compress_min = 1500
 compress_keep = 4

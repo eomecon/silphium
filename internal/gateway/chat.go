@@ -483,20 +483,16 @@ func (s *Server) streamChatTurn(w http.ResponseWriter, r *http.Request, sess sto
 		})
 	}
 
-	// Recall memories.
-	var memories []core.Item
+	// Recall memories and knowledge-base snippets together; snippets are
+	// optional background and share the prompt budget with memories.
+	bg, err := s.recallChatBackground(ctx, userTurn.Content, "gateway_chat")
+	if err != nil {
+		s.writeSSEError(w, flusher, err)
+		return
+	}
 	if s.memory != nil {
-		memories, err = s.memory.Recall(ctx, core.Query{
-			Text:   userTurn.Content,
-			Limit:  5,
-			Source: "gateway_chat",
-		})
-		if err != nil {
-			s.writeSSEError(w, flusher, err)
-			return
-		}
-		s.recordTurnMemories(ctx, userTurn.ID, memories)
-		s.logInjected(ctx, sess, userTurn, userTurn.Content, memories)
+		s.recordTurnMemories(ctx, userTurn.ID, bg.memories)
+		s.logInjected(ctx, sess, userTurn, userTurn.Content, bg.memories)
 	}
 
 	input := core.Input{
@@ -507,7 +503,8 @@ func (s *Server) streamChatTurn(w http.ResponseWriter, r *http.Request, sess sto
 		Text:        userTurn.Content,
 		History:     messages,
 		Summary:     summary.Content,
-		Memories:    memories,
+		Memories:    bg.memories,
+		Docs:        bg.docs,
 	}
 
 	// Run core and stream events.
@@ -591,20 +588,16 @@ func (s *Server) syncChatTurn(w http.ResponseWriter, r *http.Request, sess store
 		})
 	}
 
-	// Recall memories.
-	var memories []core.Item
+	// Recall memories and knowledge-base snippets together; snippets are
+	// optional background and share the prompt budget with memories.
+	bg, err := s.recallChatBackground(ctx, userTurn.Content, "gateway_chat")
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	if s.memory != nil {
-		memories, err = s.memory.Recall(ctx, core.Query{
-			Text:   userTurn.Content,
-			Limit:  5,
-			Source: "gateway_chat",
-		})
-		if err != nil {
-			writeAPIError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		s.recordTurnMemories(ctx, userTurn.ID, memories)
-		s.logInjected(ctx, sess, userTurn, userTurn.Content, memories)
+		s.recordTurnMemories(ctx, userTurn.ID, bg.memories)
+		s.logInjected(ctx, sess, userTurn, userTurn.Content, bg.memories)
 	}
 
 	input := core.Input{
@@ -615,7 +608,8 @@ func (s *Server) syncChatTurn(w http.ResponseWriter, r *http.Request, sess store
 		Text:        userTurn.Content,
 		History:     messages,
 		Summary:     summary.Content,
-		Memories:    memories,
+		Memories:    bg.memories,
+		Docs:        bg.docs,
 	}
 
 	// Run core and collect events.

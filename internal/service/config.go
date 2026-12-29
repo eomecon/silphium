@@ -248,7 +248,11 @@ type GatewayConfig struct {
 	DefaultModel string `toml:"default_model"`
 	// AutoRoute lets requests for the virtual model choose a configured model
 	// by intent and model metadata instead of always using DefaultModel.
-	AutoRoute bool   `toml:"auto_route"`
+	AutoRoute bool `toml:"auto_route"`
+	// DocInject adds knowledge-base document snippets to the chat background
+	// alongside recalled memories. On by default; set false to keep chat
+	// injection memory-only.
+	DocInject bool   `toml:"doc_inject"`
 	LogFile   string `toml:"log_file"`
 	// Providers must stay last so the TOML encoder writes the array of tables
 	// after all scalar gateway fields.
@@ -416,6 +420,7 @@ func DefaultConfig() *Config {
 			Compress:     true,
 			CompressMin:  1500,
 			CompressKeep: 4,
+			DocInject:    true,
 			LogFile:      filepath.Join(home, ".silphium", "gateway", "gateway.log"),
 		},
 		Embedding: EmbeddingConfig{Provider: "openai"},
