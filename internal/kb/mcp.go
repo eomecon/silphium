@@ -20,7 +20,7 @@ const (
 	mcpMaxLineBytes    = 16 << 20
 )
 
-const mcpInstructions = "Silphium built-in knowledge base. Search memories with kb_search and documents with kb_doc_search before starting a task, " +
+const mcpInstructions = "Silphium built-in knowledge base. Search memories with kb_search (alias memory_search) and documents with kb_doc_search before starting a task, " +
 	"cite rows you rely on as [kb:<id>], and record outcomes with kb_record. " +
 	"You can also import attachments (kb_attach_import), list them (kb_attach_list), and manage project profiles (kb_project_save/get/list). " +
 	"All governance writes (adopt, edit, merge, pin, forget, doc_save, doc_forget, attach_import, project_save, ...) require a reason, honor rev, and are audited in kb_event. " +

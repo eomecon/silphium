@@ -42,13 +42,13 @@ func TestScanContentAllowsBenignText(t *testing.T) {
 
 func TestToolsSchemaIsWellFormed(t *testing.T) {
 	tools := Tools()
-	if len(tools) != 30 {
-		t.Fatalf("len(Tools()) = %d, want 30", len(tools))
+	if len(tools) != 31 {
+		t.Fatalf("len(Tools()) = %d, want 31", len(tools))
 	}
 	seen := map[string]bool{}
 	for _, tool := range tools {
-		if tool.Name == "" || !strings.HasPrefix(tool.Name, "kb_") {
-			t.Fatalf("tool name %q must start with kb_", tool.Name)
+		if tool.Name == "" || (tool.Name != "memory_search" && !strings.HasPrefix(tool.Name, "kb_")) {
+			t.Fatalf("tool name %q must start with kb_ (or be the memory_search alias)", tool.Name)
 		}
 		if seen[tool.Name] {
 			t.Fatalf("duplicate tool %q", tool.Name)

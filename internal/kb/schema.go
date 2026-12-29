@@ -346,5 +346,18 @@ func Tools() []ToolDef {
 				"limit":      intProp("Max events (default 50, max 500)"),
 			}),
 		},
+		{
+			// memory_search is a stable alias of kb_search for MCP hosts (e.g.
+			// Alma's MCP memory source) that pick their memory tool by name.
+			Name: "memory_search",
+			Description: "Alias of kb_search: search adopted knowledge-base memories by text. Returns rows with ids, scope/type, content and attribution counters. " +
+				"Searches are logged in kb_event; cite the ones you actually relied on as [kb:<id>] in your answer.",
+			InputSchema: objectSchema([]string{"query"}, map[string]any{
+				"query":  strProp("Search text (Chinese or English)"),
+				"scope":  enumProp("Restrict to one scope", "person", "project"),
+				"scopes": strArrayProp("Restrict to several scopes (default: person + project)"),
+				"limit":  intProp("Max rows (default 5, max 50)"),
+			}),
+		},
 	}
 }

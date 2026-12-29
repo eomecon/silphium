@@ -16,12 +16,17 @@ import (
 )
 
 // Call dispatches one tool invocation. Tool names may be given with or without
-// the kb_ prefix.
+// the kb_ prefix. memory_search is an alias of kb_search for MCP hosts that
+// look up their memory tool by a memory-style name.
 func (s *Service) Call(ctx context.Context, tool string, actor driver.Actor, args map[string]any) (any, error) {
 	if args == nil {
 		args = map[string]any{}
 	}
-	name := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(tool)), "kb_")
+	name := strings.ToLower(strings.TrimSpace(tool))
+	if name == "memory_search" {
+		name = "kb_search"
+	}
+	name = strings.TrimPrefix(name, "kb_")
 	switch name {
 	case "search":
 		return s.search(ctx, actor, args)
