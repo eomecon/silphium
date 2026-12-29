@@ -1,3 +1,14 @@
+## Read codetuner-guide before any change
+
+<!-- ct-flow:guide -->
+
+Any change to this repo (source, config, docs, scripts, or generated files) starts with the skill `codetuner-guide`. Load that skill when a skill can be loaded. Otherwise read the first file that exists and follow it:
+
+- `~/.agents/skills/codetuner-guide/SKILL.md`
+- `~/.grok/skills/codetuner-guide/SKILL.md`
+
+Do not edit before that. If neither file exists, continue with the rules already in this file.
+
 # AGENTS.md
 
 Project conventions for AI coding agents (Codex CLI / Claude Code / Cursor). **Read this before changing code.**
@@ -71,14 +82,3 @@ Gateway compresses tool outputs before forwarding to upstream:
 <!-- ct-flow:init -->
 
 Initialization runs with the skill-opening sync_gate. Do not `git commit --no-verify`. Do not install from the public network with `pip` / `npm` / `go install`.
-
-## Read codetuner-guide before any change
-
-<!-- ct-flow:guide -->
-
-Any change to this repo (source, config, docs, scripts, or generated files) starts with the skill `codetuner-guide`. Load that skill when a skill can be loaded. Otherwise read the first file that exists and follow it:
-
-- `~/.agents/skills/codetuner-guide/SKILL.md`
-- `~/.grok/skills/codetuner-guide/SKILL.md`
-
-Do not edit before that. If neither file exists, continue with the rules already in this file.

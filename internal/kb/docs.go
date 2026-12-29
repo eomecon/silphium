@@ -1,7 +1,6 @@
 package kb
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -21,8 +20,11 @@ import (
 )
 
 const (
-	maxDocTitleRunes      = 200
-	maxDocRunes           = 20000
+	maxDocTitleRunes = 200
+	// maxDocRunes caps a whole document body. Chunked search removes the old
+	// 20000-rune single-FTS-record cap, so the whole-body limit now matches the
+	// 2 MiB attachment cap; individual chunks are capped at kbchunk.DefaultMaxRunes.
+	maxDocRunes           = maxAttachmentBytes
 	maxDocSourceRunes     = 200
 	maxDocTags            = 50
 	maxDocTagRunes        = 64
@@ -319,6 +321,9 @@ func (s *Service) docSave(ctx context.Context, actor driver.Actor, args map[stri
 		s.logError(ctx, ev, args, reason, err)
 		return nil, err
 	}
+	if err := s.syncDocChunks(ctx, ev, updated.ID, updated.Body); err != nil {
+		return nil, err
+	}
 	return map[string]any{"id": updated.ID, "item": docViewOf(updated)}, nil
 }
 
@@ -382,6 +387,9 @@ func (s *Service) docCreate(ctx context.Context, actor driver.Actor, args map[st
 		s.logError(ctx, ev, args, reason, err)
 		return nil, err
 	}
+	if err := s.syncDocChunks(ctx, ev, doc.ID, doc.Body); err != nil {
+		return nil, err
+	}
 	return map[string]any{"id": doc.ID, "item": docViewOf(doc)}, nil
 }
 
@@ -430,11 +438,16 @@ func (s *Service) docSearch(ctx context.Context, actor driver.Actor, args map[st
 		"scope": filter.Scope, "status": filter.Status,
 		"project": filter.ProjectID, "limit": filter.Limit,
 	}
-	items, err := s.store.SearchKBDocs(ctx, query, filter)
+	docHits, err := s.store.SearchKBDocHits(ctx, query, filter)
 	if err != nil {
 		s.logError(ctx, ev, args, "", err)
 		return nil, err
 	}
+	items := make([]store.KBDoc, 0, len(docHits))
+	for _, h := range docHits {
+		items = append(items, h.Doc)
+	}
+	hitViews := docHitViews(docHits)
 	hits := make([]string, 0, len(items))
 	for _, item := range items {
 		hits = append(hits, item.ID)
@@ -442,8 +455,12 @@ func (s *Service) docSearch(ctx context.Context, actor driver.Actor, args map[st
 	ev.TargetIDs = hits
 	ev.HitIDs = hits
 	ev.Payload["count"] = len(items)
+	ev.Payload["hit_count"] = len(hitViews)
 	s.logRead(ctx, ev, start)
-	return map[string]any{"query": query, "count": len(items), "items": docViews(items)}, nil
+	return map[string]any{
+		"query": query, "count": len(items), "items": docViews(items),
+		"hits": hitViews, "hit_count": len(hitViews),
+	}, nil
 }
 
 func (s *Service) docGet(ctx context.Context, actor driver.Actor, args map[string]any) (any, error) {
@@ -542,6 +559,16 @@ func (s *Service) setDocStatus(ctx context.Context, actor driver.Actor, args map
 		s.logError(ctx, ev, args, reason, err)
 		return nil, err
 	}
+	// Forget drops the searchable chunks so a forgotten document stops
+	// matching; restore rebuilds them from the kept body.
+	if status == "deleted" {
+		if err := s.store.DeleteKBDocChunks(ctx, updated.ID); err != nil {
+			s.logError(ctx, ev, args, reason, err)
+			return nil, err
+		}
+	} else if err := s.syncDocChunks(ctx, ev, updated.ID, updated.Body); err != nil {
+		return nil, err
+	}
 	return map[string]any{"id": updated.ID, "item": docViewOf(updated)}, nil
 }
 
@@ -605,10 +632,8 @@ func (s *Service) attachImport(ctx context.Context, actor driver.Actor, args map
 	if title == "" {
 		title = name
 	}
-	body := ""
-	if utf8.Valid(data) && !bytes.ContainsRune(data, 0) {
-		body = string(data)
-	} else {
+	body, ok := extractAttachmentText(ctx, absPath, name, mimeType, data)
+	if !ok {
 		body = fmt.Sprintf("附件：%s\n类型：%s\n大小：%d 字节\nSHA256：%s", name, mimeType, len(data), sha)
 	}
 	projectID, err := s.resolveProjectRef(ctx, strArg(args, "project"))
@@ -664,6 +689,9 @@ func (s *Service) attachImport(ctx context.Context, actor driver.Actor, args map
 	})
 	if err != nil {
 		s.logError(ctx, ev, args, reason, err)
+		return nil, err
+	}
+	if err := s.syncDocChunks(ctx, ev, doc.ID, doc.Body); err != nil {
 		return nil, err
 	}
 	attach, err := s.store.CreateKBAttach(ctx, store.KBAttach{

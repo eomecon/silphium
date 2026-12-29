@@ -205,7 +205,7 @@ func Tools() []ToolDef {
 			InputSchema: objectSchema([]string{"reason"}, map[string]any{
 				"id":      strProp("Existing doc id to update (omit to create)"),
 				"title":   strProp("Document title (max 200 chars; required on create)"),
-				"body":    strProp("Document body (max 20000 chars)"),
+				"body":    strProp("Document body (chunked for search; whole body max 2 MiB chars)"),
 				"scope":   enumProp("Document scope", "person", "project"),
 				"project": strProp("Project key or project id to link"),
 				"tags":    strArrayProp("Optional tags"),
@@ -216,7 +216,7 @@ func Tools() []ToolDef {
 		},
 		{
 			Name:        "kb_doc_search",
-			Description: "Full-text search knowledge-base documents by title/body. Returns adopted docs unless status asks otherwise; logs a doc_search event.",
+			Description: "Full-text search knowledge-base documents by title and chunks. Returns adopted docs unless status asks otherwise; hits carries the matching chunks (parent doc_id, index, heading, rune offset, text) plus title-only matches. Logs a doc_search event.",
 			InputSchema: objectSchema([]string{"query"}, map[string]any{
 				"query":   strProp("Search text (Chinese or English)"),
 				"status":  enumProp("Status filter", "adopted", "deleted", "all"),
@@ -264,7 +264,7 @@ func Tools() []ToolDef {
 		},
 		{
 			Name:        "kb_attach_import",
-			Description: "Import a local file as a knowledge-base attachment and searchable document, hashing it with sha256 and linking doc/attach. Text files become doc body; binary files get metadata body. Never stores secrets.",
+			Description: "Import a local file as a knowledge-base attachment and searchable document, hashing it with sha256 and linking doc/attach. UTF-8 text, PDF (via local pdftotext when present) and DOCX bodies become chunked doc text; other binaries get a metadata body. Never stores secrets.",
 			InputSchema: objectSchema([]string{"path", "reason"}, map[string]any{
 				"path":    strProp("Local file path (absolute or ~/...)"),
 				"title":   strProp("Document title (default file name)"),
