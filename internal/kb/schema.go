@@ -32,6 +32,10 @@ func intProp(desc string) map[string]any {
 	return map[string]any{"type": "integer", "description": desc}
 }
 
+func floatProp(desc string) map[string]any {
+	return map[string]any{"type": "number", "description": desc}
+}
+
 func boolProp(desc string) map[string]any {
 	return map[string]any{"type": "boolean", "description": desc}
 }
@@ -182,6 +186,24 @@ func Tools() []ToolDef {
 			InputSchema: objectSchema(nil, map[string]any{
 				"apply":  boolProp("Actually merge clusters (default false = dry run)"),
 				"reason": reasonProp(),
+			}),
+		},
+		{
+			Name: "kb_maintain",
+			Description: "Full KB maintenance pass: stale list, conflicts, near-duplicate clusters, candidate TTL sweep " +
+				"(untouched candidates older than candidate_ttl_days become stale with an expiry stamp and can be restored), " +
+				"and time-based importance decay (incremental, floored, capped). Dry-run by default; apply=true performs all mutations with a reason.",
+			InputSchema: objectSchema(nil, map[string]any{
+				"apply":              boolProp("Actually merge clusters, expire candidates and apply decay (default false = dry run)"),
+				"age_days":           intProp("Stale window in days (default 30)"),
+				"candidate_ttl_days": intProp("Retire untouched candidates older than this many days (default 30)"),
+				"expire":             boolProp("Run the candidate TTL sweep (default true)"),
+				"decay":              boolProp("Run importance decay (default true)"),
+				"decay_rate_per_day": floatProp("Importance lost per idle day (default 0.005)"),
+				"decay_floor":        floatProp("Lowest importance decay may reach (default 0.05)"),
+				"decay_max_step":     floatProp("Maximum drop per pass (default 0.2)"),
+				"limit":              intProp("Max rows per mutation step (default 500)"),
+				"reason":             reasonProp(),
 			}),
 		},
 		{

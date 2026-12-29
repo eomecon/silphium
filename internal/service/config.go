@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/eomecon/silphium/internal/vendor"
@@ -27,6 +28,7 @@ type Config struct {
 
 	// Embedding configuration (semantic recall). Zero value = BM25 only.
 	Embedding EmbeddingConfig `toml:"embedding"`
+	KB        KBConfig        `toml:"kb"`
 }
 
 // EmbeddingConfig configures the semantic recall route. An empty model, or
@@ -120,6 +122,67 @@ func embeddingProvider(providers []ProviderConfig, model string) (ProviderConfig
 		return fallback, true
 	}
 	return ProviderConfig{}, false
+}
+
+// KBConfig groups knowledge-base maintenance settings.
+type KBConfig struct {
+	Maintain KBMaintainConfig `toml:"maintain"`
+}
+
+// KBMaintainConfig configures the built-in periodic `kb maintain` task that
+// runs inside the gateway process. It is disabled by default and, once
+// enabled, is dry-run until apply=true is set.
+type KBMaintainConfig struct {
+	Enabled          bool    `toml:"enabled"`
+	Apply            bool    `toml:"apply"`
+	Interval         string  `toml:"interval"` // Go duration between runs, e.g. "24h"; ignored when at is set
+	At               string  `toml:"at"`       // local time of day "HH:MM"; empty means use interval
+	AgeDays          int     `toml:"age_days"`
+	CandidateTTLDays int     `toml:"candidate_ttl_days"`
+	Expire           bool    `toml:"expire"`
+	Decay            bool    `toml:"decay"`
+	DecayRatePerDay  float64 `toml:"decay_rate_per_day"`
+	DecayFloor       float64 `toml:"decay_floor"`
+	DecayMaxStep     float64 `toml:"decay_max_step"`
+	Timeout          string  `toml:"timeout"`
+}
+
+// Validate rejects malformed maintenance settings at config load time.
+func (k KBConfig) Validate() error {
+	m := k.Maintain
+	if s := strings.TrimSpace(m.Interval); s != "" {
+		d, err := time.ParseDuration(s)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("kb.maintain.interval must be a positive duration, got %q", m.Interval)
+		}
+	}
+	if s := strings.TrimSpace(m.At); s != "" {
+		if _, err := time.Parse("15:04", s); err != nil {
+			return fmt.Errorf("kb.maintain.at must be HH:MM, got %q", m.At)
+		}
+	}
+	if s := strings.TrimSpace(m.Timeout); s != "" {
+		d, err := time.ParseDuration(s)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("kb.maintain.timeout must be a positive duration, got %q", m.Timeout)
+		}
+	}
+	if m.AgeDays < 0 || m.AgeDays > 365 {
+		return fmt.Errorf("kb.maintain.age_days must be within [1,365], got %d", m.AgeDays)
+	}
+	if m.CandidateTTLDays < 0 || m.CandidateTTLDays > 3650 {
+		return fmt.Errorf("kb.maintain.candidate_ttl_days must be within [1,3650], got %d", m.CandidateTTLDays)
+	}
+	if m.DecayRatePerDay < 0 || m.DecayRatePerDay > 1 {
+		return fmt.Errorf("kb.maintain.decay_rate_per_day must be within [0,1], got %v", m.DecayRatePerDay)
+	}
+	if m.DecayFloor < 0 || m.DecayFloor >= 1 {
+		return fmt.Errorf("kb.maintain.decay_floor must be within [0,1), got %v", m.DecayFloor)
+	}
+	if m.DecayMaxStep < 0 || m.DecayMaxStep > 1 {
+		return fmt.Errorf("kb.maintain.decay_max_step must be within [0,1], got %v", m.DecayMaxStep)
+	}
+	return nil
 }
 
 // DBConfig represents database configuration.
@@ -424,6 +487,19 @@ func DefaultConfig() *Config {
 			LogFile:      filepath.Join(home, ".silphium", "gateway", "gateway.log"),
 		},
 		Embedding: EmbeddingConfig{Provider: "openai"},
+		KB: KBConfig{Maintain: KBMaintainConfig{
+			Enabled:          false,
+			Apply:            false,
+			Interval:         "24h",
+			AgeDays:          30,
+			CandidateTTLDays: 30,
+			Expire:           true,
+			Decay:            true,
+			DecayRatePerDay:  0.005,
+			DecayFloor:       0.05,
+			DecayMaxStep:     0.2,
+			Timeout:          "5m",
+		}},
 	}
 }
 
@@ -447,6 +523,9 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("invalid config: %w", err)
 	}
 	if err := cfg.Embedding.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid config: %w", err)
+	}
+	if err := cfg.KB.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid config: %w", err)
 	}
 

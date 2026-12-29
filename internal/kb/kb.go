@@ -31,6 +31,7 @@ const (
 var mutationKinds = map[string]bool{
 	"propose": true, "adopt": true, "drop": true, "edit": true, "merge": true,
 	"pin": true, "unpin": true, "forget": true, "restore": true, "tidy": true,
+	"maintain": true,
 	"doc_save": true, "doc_forget": true, "doc_restore": true,
 	"attach_import": true, "project_save": true,
 }
@@ -221,7 +222,7 @@ func (s *Service) checkMutationCap(ctx context.Context, actor driver.Actor) erro
 		if ev.Outcome != "ok" || !mutationKinds[ev.Kind] {
 			continue
 		}
-		if ev.Kind == "tidy" {
+		if ev.Kind == "tidy" || ev.Kind == "maintain" {
 			if apply, ok := ev.Payload["apply"].(bool); ok && !apply {
 				continue
 			}
