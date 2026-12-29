@@ -322,8 +322,10 @@ func Tools() []ToolDef {
 		},
 		{
 			Name:        "kb_conflicts",
-			Description: "Detect near-duplicate conflicts: memory candidate-vs-adopted/adopted-vs-adopted pairs plus adopted document pairs.",
-			InputSchema: objectSchema(nil, map[string]any{}),
+			Description: "Read-only conflict scan: near-duplicates (restated/similar) and contradictions (same slot key with different values, same numeric entity/unit with different values, or negation vs affirmative on the same topic), across memory candidate-vs-adopted/adopted-vs-adopted pairs and adopted document pairs. Contradictions carry confidence/evidence; low-confidence findings are listed only and never change state.",
+			InputSchema: objectSchema(nil, map[string]any{
+				"limit": intProp("Max rows scanned per source (candidate/adopted/doc); default 200, max 500; truncation is recorded"),
+			}),
 		},
 		{
 			Name:        "kb_stats",
