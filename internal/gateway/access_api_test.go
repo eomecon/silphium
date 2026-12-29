@@ -19,6 +19,7 @@ type stubAccessService struct {
 	lastActor   string
 	lastComment string
 	lastSession string
+	lastFilter  access.SessionFilter
 	execResult  access.ExecResult
 	execErr     error
 }
@@ -57,8 +58,9 @@ func (s *stubAccessService) Session(_ context.Context, key string) (access.Sessi
 	s.lastSession = key
 	return access.Session{Key: key, Status: access.StatusClosed}, nil
 }
-func (s *stubAccessService) Sessions(context.Context, access.SessionFilter) ([]access.Session, error) {
-	return nil, nil
+func (s *stubAccessService) Sessions(_ context.Context, filter access.SessionFilter) ([]access.Session, error) {
+	s.lastFilter = filter
+	return []access.Session{{Key: "as_listed", Status: access.StatusActive}}, nil
 }
 func (s *stubAccessService) Events(_ context.Context, key string) ([]access.Event, error) {
 	s.lastSession = key
@@ -282,3 +284,137 @@ func TestAccessTraceHeadersOverrideActorJSON(t *testing.T) {
 		t.Fatal("host key error should map to 403")
 	}
 }
+
+func TestAccessAccountAndGrantRoutes(t *testing.T) {
+	stub := &stubAccessService{}
+	srv := NewServer(newTestConfig("http://127.0.0.1:1"))
+	srv.SetAccess(stub)
+	h := srv.routes()
+
+	w := doChatRequest(h, http.MethodGet, "/api/access/accounts?target=web", "", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list accounts status = %d, body=%s", w.Code, w.Body.String())
+	}
+	w = doChatRequest(h, http.MethodPost, "/api/access/accounts",
+		`{"key":"ops","target_key":"web","auth_type":"ssh_key","username":"root","secret_ref":"env://OPS","default":true}`, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("put account status = %d, body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"default":true`) || !strings.Contains(w.Body.String(), `"enabled":true`) {
+		t.Fatalf("account defaults = %s", w.Body.String())
+	}
+	w = doChatRequest(h, http.MethodPost, "/api/access/accounts", ``, nil)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("empty account body status = %d, body=%s", w.Code, w.Body.String())
+	}
+
+	w = doChatRequest(h, http.MethodGet, "/api/access/grants?target=web", "", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list grants status = %d, body=%s", w.Code, w.Body.String())
+	}
+	w = doChatRequest(h, http.MethodPost, "/api/access/grants",
+		`{"key":"g1","target_key":"web","effect":"allow","argv_allow":[["uptime"]],"allow_shell":true}`, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("put grant status = %d, body=%s", w.Code, w.Body.String())
+	}
+	if len(stub.lastGrant.ArgvAllow) != 1 || stub.lastGrant.ArgvAllow[0][0] != "uptime" || !stub.lastGrant.AllowShell {
+		t.Fatalf("grant = %+v", stub.lastGrant)
+	}
+}
+
+func TestAccessSessionListDetailEventsRecordingRoutes(t *testing.T) {
+	stub := &stubAccessService{}
+	srv := NewServer(newTestConfig("http://127.0.0.1:1"))
+	srv.SetAccess(stub)
+	h := srv.routes()
+
+	w := doChatRequest(h, http.MethodGet, "/api/access/sessions?target=web&status=pending&trace=tr1&limit=7", "", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "as_listed") {
+		t.Fatalf("list sessions status=%d body=%s", w.Code, w.Body.String())
+	}
+	if stub.lastFilter.TargetKey != "web" || stub.lastFilter.Status != "pending" ||
+		stub.lastFilter.TraceID != "tr1" || stub.lastFilter.Limit != 7 {
+		t.Fatalf("filter = %+v", stub.lastFilter)
+	}
+
+	w = doChatRequest(h, http.MethodGet, "/api/access/sessions/as_1", "", nil)
+	if w.Code != http.StatusOK || stub.lastSession != "as_1" || !strings.Contains(w.Body.String(), `"as_1"`) {
+		t.Fatalf("session detail status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	w = doChatRequest(h, http.MethodGet, "/api/access/sessions/as_1/events", "", nil)
+	if w.Code != http.StatusOK || stub.lastSession != "as_1" || !strings.Contains(w.Body.String(), "session.created") {
+		t.Fatalf("events status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	w = doChatRequest(h, http.MethodGet, "/api/access/sessions/as_1/recording", "", nil)
+	if w.Code != http.StatusOK || stub.lastSession != "as_1" || !strings.Contains(w.Body.String(), "exec-jsonl") {
+		t.Fatalf("recording status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestAccessSessionCancelRoute(t *testing.T) {
+	stub := &stubAccessService{}
+	srv := NewServer(newTestConfig("http://127.0.0.1:1"))
+	srv.SetAccess(stub)
+	h := srv.routes()
+
+	w := doChatRequest(h, http.MethodPost, "/api/access/sessions/as_1/cancel", `{"comment":"operator cancel"}`, func(r *http.Request) {
+		r.Header.Set("X-Silphium-Actor", "human")
+	})
+	if w.Code != http.StatusOK || stub.lastSession != "as_1" ||
+		stub.lastActor != "human" || stub.lastComment != "operator cancel" {
+		t.Fatalf("cancel status=%d session=%q actor=%q reason=%q body=%s",
+			w.Code, stub.lastSession, stub.lastActor, stub.lastComment, w.Body.String())
+	}
+	w = doChatRequest(h, http.MethodPost, "/api/access/sessions/as_1/cancel", `{"reason":"stop"}`, nil)
+	if w.Code != http.StatusOK || stub.lastComment != "stop" {
+		t.Fatalf("cancel reason status=%d reason=%q", w.Code, stub.lastComment)
+	}
+	w = doChatRequest(h, http.MethodPost, "/api/access/sessions/as_1/cancel", `{"bogus":true}`, nil)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("cancel invalid body status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestAccessErrorResponseMapping(t *testing.T) {
+	cases := []struct {
+		err  error
+		want int
+	}{
+		{nil, http.StatusOK},
+		{access.ErrValidation, http.StatusBadRequest},
+		{access.ErrNotFound, http.StatusNotFound},
+		{access.ErrExists, http.StatusConflict},
+		{access.ErrConflict, http.StatusConflict},
+		{access.ErrSessionClosed, http.StatusConflict},
+		{access.ErrUnsupportedProtocol, http.StatusNotImplemented},
+		{access.ErrRecordingLimit, http.StatusRequestEntityTooLarge},
+		{access.ErrOutputLimit, http.StatusRequestEntityTooLarge},
+		{access.ErrTimeout, http.StatusGatewayTimeout},
+		{access.ErrConnectFailed, http.StatusBadGateway},
+		{access.ErrExecFailed, http.StatusBadGateway},
+		{access.ErrSecretUnavailable, http.StatusFailedDependency},
+		{access.ErrDenied, http.StatusForbidden},
+		{access.ErrApprovalRequired, http.StatusForbidden},
+		{access.ErrApprovalRejected, http.StatusForbidden},
+		{access.ErrHostKeyUntrusted, http.StatusForbidden},
+		{access.ErrHostKeyMismatch, http.StatusForbidden},
+		{access.ErrHostKeyRejected, http.StatusForbidden},
+		{err: &testAccessError{}, want: http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		if got := accessHTTPStatus(tc.err); got != tc.want {
+			t.Errorf("accessHTTPStatus(%v) = %d, want %d", tc.err, got, tc.want)
+		}
+	}
+	rec := httptest.NewRecorder()
+	writeAccessError(rec, access.ErrValidation)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"kind":"validation"`) {
+		t.Fatalf("writeAccessError code=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+type testAccessError struct{}
+
+func (*testAccessError) Error() string { return "boom" }

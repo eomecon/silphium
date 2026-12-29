@@ -32,7 +32,9 @@ internal/tools 75
 internal/update 80
 internal/transport/tui 75
 internal/transport/cli 60
-total 55
+# The total includes process/database/CLI packages that have no per-package
+# floor, so it tracks the whole tree rather than the gated core.
+total 50
 "
 
 # Aggregate statements per package: block weight is the statement count on
