@@ -41,8 +41,8 @@ type Service struct {
 	mem   *memory.Memory
 }
 
-func New(st *store.Store) *Service {
-	return &Service{store: st, mem: memory.New(st)}
+func New(st *store.Store, opts ...memory.Option) *Service {
+	return &Service{store: st, mem: memory.New(st, opts...)}
 }
 
 // Memory exposes the underlying memory store for callers (e.g. web API) that
@@ -404,7 +404,7 @@ func (s *Service) search(ctx context.Context, actor driver.Actor, args map[strin
 	if limit > 50 {
 		limit = 50
 	}
-	items, err := s.mem.Recall(ctx, core.Query{Text: query, Scopes: scopes, Limit: limit})
+	items, err := s.mem.Recall(ctx, core.Query{Text: query, Scopes: scopes, Limit: limit, Source: "kb_search"})
 	ev := s.baseEvent(actor, "search")
 	ev.Query = query
 	if err != nil {

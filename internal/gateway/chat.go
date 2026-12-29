@@ -487,8 +487,9 @@ func (s *Server) streamChatTurn(w http.ResponseWriter, r *http.Request, sess sto
 	var memories []core.Item
 	if s.memory != nil {
 		memories, err = s.memory.Recall(ctx, core.Query{
-			Text:  userTurn.Content,
-			Limit: 5,
+			Text:   userTurn.Content,
+			Limit:  5,
+			Source: "gateway_chat",
 		})
 		if err != nil {
 			s.writeSSEError(w, flusher, err)
@@ -594,8 +595,9 @@ func (s *Server) syncChatTurn(w http.ResponseWriter, r *http.Request, sess store
 	var memories []core.Item
 	if s.memory != nil {
 		memories, err = s.memory.Recall(ctx, core.Query{
-			Text:  userTurn.Content,
-			Limit: 5,
+			Text:   userTurn.Content,
+			Limit:  5,
+			Source: "gateway_chat",
 		})
 		if err != nil {
 			writeAPIError(w, http.StatusInternalServerError, err.Error())

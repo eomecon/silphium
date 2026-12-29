@@ -89,7 +89,7 @@ func (s *Server) prepareChatAgentRun(ctx context.Context, sess store.Session, us
 
 	var memories []core.Item
 	if s.memory != nil {
-		memories, err = s.memory.Recall(ctx, core.Query{Text: userTurn.Content, Limit: 5})
+		memories, err = s.memory.Recall(ctx, core.Query{Text: userTurn.Content, Limit: 5, Source: "gateway_agent"})
 		if err != nil {
 			return chatAgentRun{}, err
 		}

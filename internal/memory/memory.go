@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -35,12 +36,27 @@ const DefaultRecallLimit = 5
 
 // Memory is one connection's view of the memory table.
 type Memory struct {
-	store *store.Store
+	store    *store.Store
+	embedder Embedder
+	// minVectorSimilarity is the cosine floor for the semantic route.
+	minVectorSimilarity float64
+
+	// embedMu guards embedFailUntil, the short circuit breaker that keeps a
+	// dead embedding endpoint from adding a timeout to every recall.
+	embedMu        sync.Mutex
+	embedFailUntil time.Time
 }
 
-// New returns a Memory backed by an open store.
-func New(s *store.Store) *Memory {
-	return &Memory{store: s}
+// New returns a Memory backed by an open store. Without WithEmbedder it stays
+// on the pure BM25 route.
+func New(s *store.Store, opts ...Option) *Memory {
+	m := &Memory{store: s, minVectorSimilarity: defaultMinVectorSimilarity}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(m)
+		}
+	}
+	return m
 }
 
 // row mirrors the memory table as it is selected. Record ids decode through the
@@ -75,6 +91,10 @@ type row struct {
 	OKCount       int        `json:"ok_count"`
 	FailCount     int        `json:"fail_count"`
 	LastAccessed  *time.Time `json:"last_accessed_at"`
+	// Embedding fields are only selected by the semantic recall queries; every
+	// other read leaves them zero.
+	Embedding      []float64 `json:"embedding"`
+	EmbeddingModel *string   `json:"embedding_model"`
 }
 
 func (r row) item() core.Item {
@@ -228,7 +248,9 @@ func (m *Memory) Propose(ctx context.Context, c core.Candidate) (string, error) 
 	if len(rows) == 0 {
 		return "", errors.New("写入候选没有返回记录")
 	}
-	return idString(rows[0].ID), nil
+	id := idString(rows[0].ID)
+	m.embedContent(ctx, id, rows[0].Content)
+	return id, nil
 }
 
 // byDedupe returns the id of the row with this hash, or "".
@@ -348,6 +370,7 @@ func (m *Memory) AdoptBy(ctx context.Context, id, by string) error {
 		map[string]any{"id": recordRef(id), "by": by}); err != nil {
 		return fmt.Errorf("入册失败: %w", err)
 	}
+	m.ensureEmbedding(ctx, target.ID, target.Content)
 
 	older, err := store.QueryMany[row](ctx, m.store, `SELECT `+selectFields+` FROM memory
 		WHERE scope = $scope AND type = $type AND status = 'adopted' AND id != type::record($id);`,
@@ -399,14 +422,17 @@ func (m *Memory) Get(ctx context.Context, id string) (core.Item, error) {
 }
 
 // Recall implements core.Memory: full-text search over adopted rows, scoped,
-// then ranked by reciprocal rank fusion over three signals (memory-redesign
-// 3.4).
+// then ranked by reciprocal rank fusion (memory-redesign 3.4).
 //
-// The candidate set is the full-text hits, limit*4 of them; the three rankings
-// are computed inside that set in Go, because RRF only consumes ranks and BM25
-// scores do not share a unit with importance or recency. A route whose values
-// are all equal is dropped rather than voting for the tie order.
+// The candidate set is the full-text hits, limit*4 of them, widened by the
+// semantic (vector) route when an embedder is configured: rows with no lexical
+// overlap can still be recalled by meaning. The rankings are computed in Go,
+// because RRF only consumes ranks and BM25 scores do not share a unit with
+// cosine similarity, importance or recency. A route whose values are all equal
+// is dropped rather than voting for the tie order. When nothing is recalled at
+// all, the query is recorded in kb_event so zero-hit questions can be reviewed.
 func (m *Memory) Recall(ctx context.Context, q core.Query) ([]core.Item, error) {
+	started := time.Now()
 	limit := q.Limit
 	if limit <= 0 {
 		limit = DefaultRecallLimit
@@ -460,7 +486,13 @@ func (m *Memory) Recall(ctx context.Context, q core.Query) ([]core.Item, error) 
 	for _, r := range rows {
 		candidates = append(candidates, r.item())
 	}
-	items := fuse(candidates, limit)
+	// The semantic route runs alongside BM25; a missing or failing embedder
+	// simply yields no hits and leaves the BM25-only behaviour untouched.
+	vector := m.vectorRecall(ctx, text, scopes, limit*recallCandidateFactor)
+	items := fuseHybrid(candidates, vector, limit)
+	if len(items) == 0 {
+		m.recordRecallMiss(ctx, q, scopes, limit, time.Since(started))
+	}
 	m.markUsedInBackground(ctx, items)
 	return items, nil
 }
@@ -710,6 +742,7 @@ func (m *Memory) EditBy(ctx context.Context, id, newContent, by string) (string,
 		return "", errors.New("创建新记忆没有返回记录")
 	}
 	newID := idString(rows[0].ID)
+	m.embedContent(ctx, newID, newContent)
 
 	// Point the old row's superseded_by to the new row.
 	if _, err := store.QueryMany[row](ctx, m.store,
@@ -794,6 +827,7 @@ func (m *Memory) MergeBy(ctx context.Context, ids []string, mergedContent, by st
 		return "", errors.New("创建合并记忆没有返回记录")
 	}
 	newID := idString(rows[0].ID)
+	m.embedContent(ctx, newID, mergedContent)
 
 	// Point all old rows' superseded_by to the new row.
 	for _, target := range targets {

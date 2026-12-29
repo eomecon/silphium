@@ -206,7 +206,7 @@ func (a *App) searchMemories(ctx context.Context, term string) {
 		return
 	}
 	items, ok := a.queryMemories(ctx, func() ([]core.Item, error) {
-		return a.Memories.Recall(ctx, core.Query{Text: term, Limit: 10})
+		return a.Memories.Recall(ctx, core.Query{Text: term, Limit: 10, Source: "cli"})
 	})
 	if !ok {
 		return

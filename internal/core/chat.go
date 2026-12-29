@@ -459,7 +459,7 @@ func (c *Chat) recall(ctx context.Context, in Input) []Item {
 	if c.Memory == nil || in.Text == "" {
 		return nil
 	}
-	items, err := c.Memory.Recall(ctx, Query{Text: in.Text, Scopes: recallScopes, Limit: recallLimit})
+	items, err := c.Memory.Recall(ctx, Query{Text: in.Text, Scopes: recallScopes, Limit: recallLimit, Source: "chat"})
 	if err != nil {
 		return nil
 	}
