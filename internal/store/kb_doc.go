@@ -271,38 +271,17 @@ func (s *Store) ListKBDocs(ctx context.Context, f KBDocFilter) ([]KBDoc, error) 
 	return out, nil
 }
 
-// SearchKBDocs runs a fulltext search over title and body using the same zh
-// analyzer as the doc_title_ft/doc_body_ft indexes.
+// SearchKBDocs is the document-only view of SearchKBDocHits: same query,
+// same ordering, one parent KBDoc per hit. Callers that want the matching
+// chunk details should call SearchKBDocHits.
 func (s *Store) SearchKBDocs(ctx context.Context, query string, f KBDocFilter) ([]KBDoc, error) {
-	query = strings.TrimSpace(query)
-	if query == "" {
-		return nil, errors.New("搜索关键词不能为空")
-	}
-	terms, err := s.analyzeText(ctx, query)
+	hits, err := s.SearchKBDocHits(ctx, query, f)
 	if err != nil {
-		return nil, fmt.Errorf("分析文档检索词失败: %w", err)
+		return nil, err
 	}
-	conds, vars := f.conditions()
-	matches := make([]string, 0, len(terms))
-	for i, term := range terms {
-		key := fmt.Sprintf("t%d", i)
-		vars[key] = term
-		matches = append(matches, fmt.Sprintf(`(title @@ $%s OR body @@ $%s)`, key, key))
-	}
-	conds = append([]string{`(` + strings.Join(matches, " OR ") + `)`}, conds...)
-	limit, offset := f.bounds()
-	vars["limit"] = limit
-	vars["offset"] = offset
-	rows, err := list[kbDocRow](ctx, s.db,
-		`SELECT `+kbDocFields+`, search::score(1) AS score FROM doc WHERE `+
-			strings.Join(conds, " AND ")+
-			` ORDER BY score DESC, created_at DESC LIMIT $limit START $offset;`, vars)
-	if err != nil {
-		return nil, fmt.Errorf("检索文档失败: %w", err)
-	}
-	out := make([]KBDoc, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, r.doc())
+	out := make([]KBDoc, 0, len(hits))
+	for _, h := range hits {
+		out = append(out, h.Doc)
 	}
 	return out, nil
 }

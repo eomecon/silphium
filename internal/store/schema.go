@@ -12,7 +12,7 @@ import (
 
 // requiredTables are the tables schema/0001_init.surql must have created.
 var requiredTables = []string{
-	"session", "turn", "attach", "run_event", "memory", "doc",
+	"session", "turn", "attach", "run_event", "memory", "doc", "doc_chunk",
 	"derived_from", "cites", "about", "task_run", "gateway_usage", "gateway_route_event",
 	"project", "bot", "agent_driver_profile", "workflow_template", "work_item",
 	"stage_run", "task", "gate", "artifact", "dispatch", "dispatch_event",
@@ -34,7 +34,9 @@ var requiredIndexes = map[string][]string{
 	"attach":    {"attach_turn", "attach_doc", "attach_sha256"},
 	"run_event": {"run_event_run_seq"},
 	"memory":    {"memory_dedupe", "memory_content_ft"},
-	"doc":       {"doc_title_ft", "doc_body_ft", "doc_scope_status", "doc_project", "doc_created_at"},
+	"doc":       {"doc_title_ft", "doc_scope_status", "doc_project", "doc_created_at"},
+	// 0030: chunked fulltext search replaces the whole-body doc index.
+	"doc_chunk": {"doc_chunk_doc", "doc_chunk_doc_idx", "doc_chunk_text_ft"},
 	"task_run":  {"task_run_session", "task_run_turn"},
 	// 0012: one locked row per session is enforced by this unique index.
 	"conversation_summary": {"conversation_summary_locked_slot"},
@@ -129,7 +131,9 @@ var requiredFields = map[string][]string{
 		"latency_ms", "status", "upstream_error", "breakdown_json", "rejected_json"},
 	// 0018 SDLC control plane. Each row is written with all of these fields;
 	// SCHEMAFULL rejects an insert that names an undefined field.
-	"doc":                  {"rev", "status", "source", "tags", "updated_by", "updated_at", "deleted_at"},
+	"doc": {"rev", "status", "source", "tags", "updated_by", "updated_at", "deleted_at", "chunked"},
+	// 0030 chunked search: doc_chunk rows are written by ReplaceKBDocChunks.
+	"doc_chunk":            {"doc", "idx", "text", "heading", "offset", "created_at"},
 	"attach":               {"doc", "source"},
 	"project":              {"key", "name", "path", "description", "rev", "updated_by", "created_at", "updated_at"},
 	"bot":                  {"key", "name", "role", "description", "system_prompt", "driver_profile_key", "allowed_tools", "skill_keys", "enabled"},

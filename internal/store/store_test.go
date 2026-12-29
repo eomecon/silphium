@@ -67,6 +67,11 @@ func TestSchemaDefinesWhatPlanRequires(t *testing.T) {
 			if strings.Contains(stmt, "IF NOT EXISTS") || strings.Contains(stmt, "OVERWRITE") {
 				continue
 			}
+			// REMOVE ... IF EXISTS drops the object when present and is a no-op
+			// when already gone, so re-applying the migration is idempotent.
+			if strings.HasPrefix(upper, "REMOVE ") && strings.Contains(upper, "IF EXISTS") {
+				continue
+			}
 			// A guarded backfill is idempotent for the same reason: WHERE ...
 			// IS NONE touches only rows that were never filled, so a second run
 			// changes nothing. It is the only UPDATE form allowed here.
@@ -85,6 +90,7 @@ func TestSchemaDefinesWhatPlanRequires(t *testing.T) {
 		"derived_from", "cites", "about",
 		"DEFINE ANALYZER IF NOT EXISTS zh", "DEFINE ANALYZER IF NOT EXISTS en",
 		"turn_content_ft", "memory_content_ft", "doc_title_ft", "doc_body_ft",
+		"doc_chunk_text_ft", "DEFINE TABLE IF NOT EXISTS doc_chunk",
 		"turn_session_seq", "memory_dedupe",
 		// run_event.type must accept the tool events; 0003's IF NOT EXISTS
 		// could not widen it on an existing database, 0004 does.
