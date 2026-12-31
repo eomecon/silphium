@@ -17,11 +17,12 @@ import (
 	"github.com/eomecon/silphium/internal/store"
 )
 
-// runMCP serves built-in MCP servers over stdio: `kb` for the knowledge base
-// and `ops` for the ops orchestration summary envelope.
+// runMCP serves built-in MCP servers over stdio: `kb` for the knowledge base,
+// `ops` for the ops orchestration summary envelope, `access` for the access
+// broker and `cmdb` for the read-only configuration-item ledger.
 func runMCP(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: silphium mcp <kb|ops> [--endpoint ...]")
+		return fmt.Errorf("usage: silphium mcp <kb|ops|access|cmdb> [--endpoint ...]")
 	}
 	switch args[0] {
 	case "kb":
@@ -30,8 +31,10 @@ func runMCP(args []string) error {
 		return runOpsMCP(args[1:])
 	case "access":
 		return runAccessMCP(args[1:])
+	case "cmdb":
+		return runCMDBMCP(args[1:])
 	default:
-		return fmt.Errorf("usage: silphium mcp <kb|ops> [--endpoint ...]")
+		return fmt.Errorf("usage: silphium mcp <kb|ops|access|cmdb> [--endpoint ...]")
 	}
 }
 

@@ -88,6 +88,9 @@ type Server struct {
 	// Access broker: SSH (and later DB/K8s) proxying with audit ledger.
 	access AccessService
 
+	// Configuration-item ledger (CMDB).
+	cmdb CMDBService
+
 	// Authenticated proxy to the host-local database for remote clients.
 	dbProxy *dbProxy
 }
@@ -771,6 +774,24 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/kb/stats", s.handleKBStats)
 	mux.HandleFunc("POST /api/kb/tools/{tool}", s.handleKBToolCall)
 	mux.HandleFunc("POST /api/kb/feedback", s.handleKBFeedback)
+
+	// CMDB ledger API.
+	mux.HandleFunc("GET /api/cmdb/cis", s.handleCMDBSearchCIs)
+	mux.HandleFunc("POST /api/cmdb/cis", s.handleCMDBCreateCI)
+	mux.HandleFunc("GET /api/cmdb/cis/{key}", s.handleCMDBGetCI)
+	mux.HandleFunc("POST /api/cmdb/cis/{key}", s.handleCMDBUpdateCI)
+	mux.HandleFunc("POST /api/cmdb/cis/{key}/retire", s.handleCMDBRetireCI)
+	mux.HandleFunc("POST /api/cmdb/cis/{key}/restore", s.handleCMDBRestoreCI)
+	mux.HandleFunc("GET /api/cmdb/cis/{key}/neighbors", s.handleCMDBNeighbors)
+	mux.HandleFunc("GET /api/cmdb/cis/{key}/context", s.handleCMDBContext)
+	mux.HandleFunc("GET /api/cmdb/cis/{key}/events", s.handleCMDBEvents)
+	mux.HandleFunc("GET /api/cmdb/rels", s.handleCMDBListRels)
+	mux.HandleFunc("POST /api/cmdb/rels", s.handleCMDBAddRel)
+	mux.HandleFunc("DELETE /api/cmdb/rels", s.handleCMDBRemoveRel)
+	mux.HandleFunc("GET /api/cmdb/links", s.handleCMDBListLinks)
+	mux.HandleFunc("POST /api/cmdb/links", s.handleCMDBAddLink)
+	mux.HandleFunc("DELETE /api/cmdb/links", s.handleCMDBRemoveLink)
+	mux.HandleFunc("POST /api/cmdb/seed", s.handleCMDBSeed)
 
 	// Access broker API.
 	mux.HandleFunc("GET /api/access/targets", s.handleAccessTargets)

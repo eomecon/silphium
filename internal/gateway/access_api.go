@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/eomecon/silphium/internal/access"
+	"github.com/eomecon/silphium/internal/cmdb"
 )
 
 const (
@@ -67,6 +69,7 @@ type accessTargetInput struct {
 	TLS         bool              `json:"tls"`
 	Labels      map[string]string `json:"labels"`
 	Enabled     *bool             `json:"enabled"`
+	CIKey       string            `json:"ci_key,omitempty"`
 }
 
 func (in accessTargetInput) target() access.Target {
@@ -278,23 +281,105 @@ func (s *Server) handleAccessTargets(w http.ResponseWriter, r *http.Request) {
 			writeAccessError(w, err)
 			return
 		}
-		writeAPIJSON(w, http.StatusOK, accessListResponse[access.Target]{Items: items})
+		filtered, err := s.filterAccessTargets(r, items)
+		if err != nil {
+			writeCMDBError(w, err)
+			return
+		}
+		writeAPIJSON(w, http.StatusOK, accessListResponse[access.Target]{Items: filtered})
 	case http.MethodPost:
 		var in accessTargetInput
 		if err := decodeAccessBody(r, &in, true); err != nil {
 			writeAPIError(w, http.StatusBadRequest, "请求体无效: "+err.Error())
 			return
 		}
-		target, err := s.access.PutTarget(r.Context(), in.target(), accessTraceFromRequest(r).Actor)
+		actor := accessTraceFromRequest(r).Actor
+		ciKey := strings.TrimSpace(in.CIKey)
+		if ciKey != "" {
+			// Validate the CI before writing the target (K2).
+			if s.cmdb == nil {
+				writeAPIError(w, http.StatusServiceUnavailable, "CMDB 服务未启用")
+				return
+			}
+			ci, err := s.cmdb.GetCI(r.Context(), ciKey)
+			if err != nil {
+				writeCMDBError(w, err)
+				return
+			}
+			if ci.Status == cmdb.StatusRetired {
+				writeCMDBError(w, fmt.Errorf("%w: %s", cmdb.ErrRetired, ciKey))
+				return
+			}
+		}
+		target, err := s.access.PutTarget(r.Context(), in.target(), actor)
 		if err != nil {
 			writeAccessError(w, err)
 			return
+		}
+		if ciKey != "" {
+			if _, err := s.cmdb.AddLink(r.Context(), actor, cmdb.LinkInput{
+				CIKey: ciKey, RefKind: cmdb.RefAccessTarget, RefKey: target.Key, Role: "access",
+			}); err != nil {
+				// The target exists; the bind failed. Name the target so an
+				// operator can add the link by hand (single_ref prevents doubles).
+				writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf(
+					"target %s 已写入，但绑定到 %s 失败: %v；请人工执行 silphium cmdb link add %s access_target %s",
+					target.Key, ciKey, err, ciKey, target.Key))
+				return
+			}
 		}
 		writeAPIJSON(w, http.StatusOK, target)
 	default:
 		w.Header().Set("Allow", "GET, POST")
 		writeAPIError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
+}
+
+// filterAccessTargets applies the optional ci / project / env / kind / q
+// filters of GET /api/access/targets. ci resolves through the CMDB ledger's
+// access_target links; when CMDB is not enabled ci is ignored. Unknown CIs
+// simply match nothing.
+func (s *Server) filterAccessTargets(r *http.Request, items []access.Target) ([]access.Target, error) {
+	q := r.URL.Query()
+	ci := strings.TrimSpace(q.Get("ci"))
+	project := strings.TrimSpace(q.Get("project"))
+	env := strings.TrimSpace(q.Get("env"))
+	kind := strings.TrimSpace(q.Get("kind"))
+	needle := strings.ToLower(strings.TrimSpace(q.Get("q")))
+	var allowed map[string]bool
+	if ci != "" && s.cmdb != nil {
+		keys, err := s.cmdb.LinkedTargetKeys(r.Context(), ci)
+		if err != nil {
+			return nil, err
+		}
+		allowed = make(map[string]bool, len(keys))
+		for _, k := range keys {
+			allowed[k] = true
+		}
+	}
+	out := make([]access.Target, 0, len(items))
+	for _, t := range items {
+		if allowed != nil && !allowed[t.Key] {
+			continue
+		}
+		if project != "" && t.Project != project {
+			continue
+		}
+		if env != "" && t.Env != env {
+			continue
+		}
+		if kind != "" && t.Kind != kind {
+			continue
+		}
+		if needle != "" {
+			hay := strings.ToLower(t.Key + "\n" + t.Name + "\n" + t.Address)
+			if !strings.Contains(hay, needle) {
+				continue
+			}
+		}
+		out = append(out, t)
+	}
+	return out, nil
 }
 
 func (s *Server) handleAccessGateways(w http.ResponseWriter, r *http.Request) {
