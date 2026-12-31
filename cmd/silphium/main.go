@@ -74,6 +74,8 @@ func run(args []string) error {
 		return runOps(args[1:])
 	case "access":
 		return runAccess(args[1:])
+	case "cmdb":
+		return runCMDB(args[1:])
 	case "tool", "tools":
 		return runTool(args[1:])
 	case "mcp":
@@ -110,8 +112,9 @@ func usage() {
   silphium skill    管理 Agent 技能并为 Bot 绑定技能（list/show/install/remove/bind/unbind）
   silphium ops      运维编排（capability/profile/playbook/run/gate/evidence/event）
   silphium access   访问代理（SSH target/account/grant/exec/session/recording）
+  silphium cmdb     配置项台账（ci/rel/link/search/neighbors/context/events/seed；MCP 用 silphium mcp cmdb）
   silphium tool     内置工具（list/ocr/help）
-  silphium mcp      内置 MCP 服务（kb：知识库；ops：运维编排摘要信封；access：访问代理）
+  silphium mcp      内置 MCP 服务（kb：知识库；ops：运维编排摘要信封；access：访问代理；cmdb：配置项台账只读查询）
   silphium kb       知识库维护（maintain：盘点统计/陈旧/冲突/近义聚类，默认 dry-run）
   silphium gateway  管理 API 网关（start/stop/status/restart/reload/providers/tokens，start/restart 可带 --host/--port）
   silphium setup    新机器一键初始化（配置 + surreal + DB + schema + 网关 + agent 配置）

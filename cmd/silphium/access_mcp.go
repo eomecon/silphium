@@ -24,11 +24,17 @@ const (
 	accessMCPServerVersion = "0.1.0"
 )
 
-const accessMCPInstructions = "Silphium Access Broker. AI sessions never hold target credentials; every SSH command, database SQL query, or Kubernetes API operation goes through access_exec and is recorded with an auditable session. List targets first, declare the narrowest effect (read/write/destructive), and pass SSH commands as an argv array (no shell), database queries as a single SQL statement in query, or Kubernetes operations as a k8s object (verb/resource/namespace/name). Host-key trust and approval are human-only: when a result says host_key_untrusted or approval is required, give the user the session_key and the next CLI command; do not try to bypass the broker."
+const accessMCPInstructions = "Silphium Access Broker. Prefer cmdb_search / cmdb_context to locate a CI and its bound target keys instead of treating access_list_targets as the default entry point. AI sessions never hold target credentials; every SSH command, database SQL query, or Kubernetes API operation goes through access_exec and is recorded with an auditable session. List targets first, declare the narrowest effect (read/write/destructive), and pass SSH commands as an argv array (no shell), database queries as a single SQL statement in query, or Kubernetes operations as a k8s object (verb/resource/namespace/name). Host-key trust and approval are human-only: when a result says host_key_untrusted or approval is required, give the user the session_key and the next CLI command; do not try to bypass the broker."
 
 func accessMCPTools() []map[string]any {
 	return []map[string]any{
-		opsMCPTool("access_list_targets", "列出已登记的访问目标（不包含任何密钥）。", map[string]any{}, nil),
+		opsMCPTool("access_list_targets", "列出已登记的访问目标（不包含任何密钥）。可按 ci（CMDB 绑定）、project、env、kind 精确过滤，q 对 key/name/address 做子串匹配；优先先 cmdb_search / cmdb_context 定位 CI 与已绑定的 target key，不要把全量列表当作默认入口。", map[string]any{
+			"ci":      map[string]any{"type": "string", "description": "只列出绑定到该 CMDB CI 的 target"},
+			"project": map[string]any{"type": "string", "description": "project 精确匹配"},
+			"env":     map[string]any{"type": "string", "description": "env 精确匹配"},
+			"kind":    map[string]any{"type": "string", "description": "ssh|db|k8s"},
+			"q":       map[string]any{"type": "string", "description": "对 key / name / address 的小写子串匹配"},
+		}, nil),
 		opsMCPTool("access_exec", "通过 Access Broker 在目标 SSH 主机上执行非交互命令、在 DB 目标上执行单条 SQL，或在 Kubernetes 目标上执行受策略控制的 API 操作。SSH 命令以 argv 数组提交，不经本地 shell；DB SQL 以 query 字符串提交；Kubernetes 以 k8s 对象提交（verb 支持 get/list/create/update/patch/delete/logs/exec/port-forward）。每次调用生成可审计 session 并返回脱敏后的 stdout/stderr 或结构化 db/k8s 结果、exit_code、session_key 与录像元数据。", map[string]any{
 			"target":  map[string]any{"type": "string", "description": "target key"},
 			"account": map[string]any{"type": "string", "description": "可选 account key；省略时使用目标默认账号"},
@@ -111,10 +117,24 @@ func callAccessMCPTool(ctx context.Context, client *accessGatewayClient, name st
 	}
 	switch name {
 	case "access_list_targets":
-		if err := opsMCPAllowedArgs(args); err != nil {
+		if err := opsMCPAllowedArgs(args, "ci", "project", "env", "kind", "q"); err != nil {
 			return nil, err
 		}
-		data, err := client.do(ctx, http.MethodGet, "/api/access/targets", nil, nil)
+		q := url.Values{}
+		for _, k := range []string{"ci", "project", "env", "kind", "q"} {
+			raw, ok := args[k]
+			if !ok || raw == nil {
+				continue
+			}
+			v, ok := raw.(string)
+			if !ok {
+				return nil, fmt.Errorf("%s 必须是字符串", k)
+			}
+			if strings.TrimSpace(v) != "" {
+				q.Set(k, v)
+			}
+		}
+		data, err := client.do(ctx, http.MethodGet, "/api/access/targets", q, nil)
 		return data, formatAccessMCPError(err)
 	case "access_exec":
 		if err := opsMCPAllowedArgs(args, "target", "account", "argv", "query", "k8s", "effect", "timeout_sec"); err != nil {

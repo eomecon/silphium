@@ -179,7 +179,7 @@ func runAccess(args []string) error {
 func accessUsage() {
 	_, _ = fmt.Fprint(os.Stderr, `silphium access 用法:
 
-  target   list | add --key <key> [--kind ssh|db|k8s] [--address <host>] [--port <port>] [--engine postgres|mysql --database <name>] [--kube-context <ctx>] [--tls] [--gateway-key <gateway>]
+  target   list [--ci <cmdb ci key>] [--project <p>] [--env <e>] [--kind ssh|db|k8s] [--q <text>] [--json] | add --key <key> [--kind ssh|db|k8s] [--address <host>] [--port <port>] [--engine postgres|mysql --database <name>] [--kube-context <ctx>] [--tls] [--gateway-key <gateway>] [--ci <cmdb ci key>]
   gateway  list | add --key <key> --address <host> [--port 22] --username <user> --auth-type ssh_key|password --secret-ref <ref>
   account  list [--target <target>] | add --key <key> --target <target> --auth password|ssh_key|db_password|db_token|kubeconfig [--username <user>] --secret-ref <ref>
   grant    list [--target <target>] | add --key <key> --target <target> --effect read|write|destructive [--argv-allow '["cmd","arg"]'] [--allow-shell] [--allow-pty] [--allow-sftp] [--query-allow <regex>] [--query-deny <regex>] [--kube-namespaces ns1,ns2|*] [--kube-resources pods,deployments] [--kube-verbs get,list] [--kube-deny <regex>] [--require-approval]
@@ -318,6 +318,11 @@ func runAccessTarget(args []string) error {
 	switch args[0] {
 	case "list":
 		fs := newFlagSet("access target list")
+		ci := fs.String("ci", "", "只返回绑定到该 CMDB CI 的 target")
+		project := fs.String("project", "", "按 project 过滤")
+		envName := fs.String("env", "", "按 env 过滤")
+		kind := fs.String("kind", "", "按 kind 过滤 (ssh|db|k8s)")
+		q := fs.String("q", "", "按 key / name / address 子串搜索")
 		jsonOut := fs.Bool("json", false, "输出 JSON")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -326,7 +331,13 @@ func runAccessTarget(args []string) error {
 		if err != nil {
 			return err
 		}
-		data, err := client.do(context.Background(), http.MethodGet, "/api/access/targets", nil, nil)
+		query := url.Values{}
+		for k, v := range map[string]string{"ci": *ci, "project": *project, "env": *envName, "kind": *kind, "q": *q} {
+			if v = strings.TrimSpace(v); v != "" {
+				query.Set(k, v)
+			}
+		}
+		data, err := client.do(context.Background(), http.MethodGet, "/api/access/targets", query, nil)
 		if err != nil {
 			return err
 		}
@@ -360,6 +371,7 @@ func runAccessTarget(args []string) error {
 		tls := fs.Bool("tls", false, "require TLS to DB")
 		gatewayKey := fs.String("gateway-key", "", "jump gateway key")
 		enabled := fs.Bool("enabled", true, "enabled")
+		ciKey := fs.String("ci", "", "同时绑定到 CMDB CI（ci_key）")
 		jsonOut := fs.Bool("json", false, "输出 JSON")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -375,6 +387,9 @@ func runAccessTarget(args []string) error {
 			"key": *key, "kind": *kind, "name": *name, "project": *project, "env": *envName,
 			"address": *address, "port": *port, "engine": *engine, "database": *database,
 			"kube_context": *kubeContext, "tls": *tls, "gateway_key": *gatewayKey, "enabled": *enabled,
+		}
+		if strings.TrimSpace(*ciKey) != "" {
+			body["ci_key"] = strings.TrimSpace(*ciKey)
 		}
 		data, err := client.do(context.Background(), http.MethodPost, "/api/access/targets", nil, body)
 		if err != nil {

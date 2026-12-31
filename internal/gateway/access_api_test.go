@@ -12,6 +12,7 @@ import (
 )
 
 type stubAccessService struct {
+	targets     []access.Target
 	lastTrace   access.TraceContext
 	lastReq     access.ExecRequest
 	lastTarget  access.Target
@@ -25,6 +26,9 @@ type stubAccessService struct {
 }
 
 func (s *stubAccessService) Targets(context.Context) ([]access.Target, error) {
+	if s.targets != nil {
+		return s.targets, nil
+	}
 	return []access.Target{{Key: "web", Kind: access.TargetKindSSH, Address: "10.0.0.1", Port: 22, Enabled: true}}, nil
 }
 func (s *stubAccessService) PutTarget(_ context.Context, target access.Target, actor string) (access.Target, error) {

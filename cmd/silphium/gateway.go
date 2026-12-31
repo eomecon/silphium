@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/eomecon/silphium/internal/access"
+	"github.com/eomecon/silphium/internal/cmdb"
 	"github.com/eomecon/silphium/internal/debuglog"
 	"github.com/eomecon/silphium/internal/driver"
 	"github.com/eomecon/silphium/internal/driver/qodercn"
@@ -191,9 +193,11 @@ func runGatewayServer(args []string) error {
 				}
 			}()
 		}
-		if svc := attachAccess(ctx, srv, db); svc != nil {
-			defer svc.Shutdown()
+		accessSvc := attachAccess(ctx, srv, db)
+		if accessSvc != nil {
+			defer accessSvc.Shutdown()
 		}
+		attachCMDB(srv, db, accessSvc)
 		defer func() {
 			cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
@@ -314,6 +318,62 @@ func attachAccess(ctx context.Context, srv *gateway.Server, db *store.Store) *ac
 		fmt.Printf("gateway: access recovered %d interrupted session(s)\n", recovered)
 	}
 	srv.SetAccess(svc)
+	return svc
+}
+
+// cmdbTargetSource projects access targets onto the credential-free cmdb
+// view (no gateway key, accounts or secret refs, R11).
+type cmdbTargetSource struct {
+	svc *access.Service
+}
+
+func (a cmdbTargetSource) ListTargets(ctx context.Context) ([]cmdb.TargetInfo, error) {
+	targets, err := a.svc.Targets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]cmdb.TargetInfo, 0, len(targets))
+	for _, t := range targets {
+		out = append(out, cmdb.TargetInfo{
+			Key: t.Key, Kind: t.Kind, Name: t.Name, Project: t.Project, Env: t.Env,
+			Address: t.Address, Port: t.Port, Engine: t.Engine, Database: t.Database,
+			KubeContext: t.KubeContext, Enabled: t.Enabled,
+		})
+	}
+	return out, nil
+}
+
+// cmdbDocLookup resolves "doc:<id>" links to kb titles. A missing or
+// soft-deleted doc simply stays absent from the map; Context marks it Missing.
+type cmdbDocLookup struct {
+	db *store.Store
+}
+
+func (l cmdbDocLookup) DocTitles(ctx context.Context, ids []string) (map[string]cmdb.DocInfo, error) {
+	out := make(map[string]cmdb.DocInfo, len(ids))
+	for _, id := range ids {
+		doc, err := l.db.GetKBDoc(ctx, id)
+		if err != nil {
+			if errors.Is(err, store.ErrKBDocNotFound) {
+				continue
+			}
+			return out, err
+		}
+		out[id] = cmdb.DocInfo{Title: doc.Title, Scope: doc.Scope}
+	}
+	return out, nil
+}
+
+// attachCMDB wires the configuration-item ledger. It never fails startup: the
+// schema is applied by the regular migration pass and cmdb_* tables are
+// additive.
+func attachCMDB(srv *gateway.Server, db *store.Store, accessSvc *access.Service) *cmdb.Service {
+	opts := cmdb.Options{Docs: cmdbDocLookup{db: db}}
+	if accessSvc != nil {
+		opts.Targets = cmdbTargetSource{svc: accessSvc}
+	}
+	svc := cmdb.NewService(cmdb.NewStore(db), opts)
+	srv.SetCMDB(svc)
 	return svc
 }
 
