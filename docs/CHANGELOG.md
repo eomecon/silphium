@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.0 - 2027-01-01
+
+这一版新增 CMDB（配置项台账），把服务、主机、数据库、Kubernetes 集群与 access 目标、文档挂到同一张资源地图上：CLI 写入、Gateway API 与只读 MCP 查询，为后续只读发现（M2）与根因排查（M3）打底。
+
+- **资源台账**：新增 `cmdb_ci` / `cmdb_rel` / `cmdb_link` / `cmdb_event` 四张表（schema `0031_cmdb`，只增不改）；登记服务、主机、数据库、集群等 CI，支持 `runs_on` / `connects_to` / `depends_on` / `member_of` / `exposes` 关系、access target 与文档绑定、乐观锁（`rev`）的更新与退役/恢复，每次变更写追加式事件（actor + rev + detail）。
+- **CLI 与 Gateway**：新增 `silphium cmdb`（`ci / rel / link / search / neighbors / context / events / seed`，支持 `--json`）与 16 条 `/api/cmdb/*` 路由；`cmdb seed [--apply]` 从现有 access target 幂等生成 `host` / `database` / `kube_cluster` CI 与绑定，不覆盖已存在的 CI。
+- **邻居与上下文**：`cmdb neighbors` 按跳数（1–2）与 `rel` 过滤返回拓扑，节点上限 200、边上限 500，截断时 `truncated: true` 且不产生悬空边；`cmdb context` 一次返回邻居、绑定的 target 摘要、文档标题（查不到标 `missing`）与最近事件，不含任何凭据。
+- **访问集成**：`/api/access/targets` 新增 `ci / project / env / kind / q` 过滤与 POST `ci_key`（先校验 CI 存在且 active，再写 target 并绑 link）；`silphium access target list` 同步过滤参数、`access target add --ci` 一体化写入；`access_list_targets` MCP 同步新参数与说明。
+- **只读 MCP**：新增 `silphium mcp cmdb`，暴露 `cmdb_search` / `cmdb_get` / `cmdb_neighbors` / `cmdb_context` 四个只读工具，不提供任何写工具。
+- **文档与验收**：设计稿见 `docs/spec/cmdb/`；A1–A9 验收走查与证据见 `docs/cmdb/acceptance-0.8.0.md`。Web 管理页 `/ui/cmdb` 与导出（P1）不阻塞本版，随 0.8.x 补。
+
 ## 0.7.0 - 2026-12-30
 
 这一版把知识库与记忆从“存得下、搜得到”推进到“想得起来、说得清、能自维护”：语义召回、文档注入、切块检索、归因闭环、矛盾检测与定期维护。
