@@ -792,6 +792,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/cmdb/links", s.handleCMDBAddLink)
 	mux.HandleFunc("DELETE /api/cmdb/links", s.handleCMDBRemoveLink)
 	mux.HandleFunc("POST /api/cmdb/seed", s.handleCMDBSeed)
+	mux.HandleFunc("GET /api/cmdb/export", s.handleCMDBExport)
 
 	// Access broker API.
 	mux.HandleFunc("GET /api/access/targets", s.handleAccessTargets)

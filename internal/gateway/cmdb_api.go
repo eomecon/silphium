@@ -31,6 +31,7 @@ type CMDBService interface {
 	Context(ctx context.Context, key string) (cmdb.ContextPack, error)
 	Events(ctx context.Context, key string, limit int) ([]cmdb.Event, error)
 	Seed(ctx context.Context, actor string, apply bool) (cmdb.SeedResult, error)
+	Export(ctx context.Context) (cmdb.Export, error)
 }
 
 // SetCMDB attaches the configuration-item ledger service.
@@ -387,6 +388,29 @@ func (s *Server) handleCMDBEvents(w http.ResponseWriter, r *http.Request) {
 		items = []cmdb.Event{}
 	}
 	writeAPIJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// GET /api/cmdb/export — full dump for backup / migration (F13).
+func (s *Server) handleCMDBExport(w http.ResponseWriter, r *http.Request) {
+	if s.cmdb == nil {
+		cmdbServiceUnavailable(w)
+		return
+	}
+	exp, err := s.cmdb.Export(r.Context())
+	if err != nil {
+		writeCMDBError(w, err)
+		return
+	}
+	if exp.CIs == nil {
+		exp.CIs = []cmdb.CI{}
+	}
+	if exp.Rels == nil {
+		exp.Rels = []cmdb.Rel{}
+	}
+	if exp.Links == nil {
+		exp.Links = []cmdb.Link{}
+	}
+	writeAPIJSON(w, http.StatusOK, exp)
 }
 
 func cmdbListQuery(r *http.Request, keys ...string) map[string]string {

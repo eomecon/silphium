@@ -299,3 +299,12 @@ type SeedResult struct {
 	CreatedCIs   int            `json:"created_ci"`
 	CreatedLinks int            `json:"created_link"`
 }
+
+// Export is the full dump of the ledger for backup and migration assessment
+// (F13): every CI (retired ones included), every rel and every link, each
+// list ordered deterministically. Events are not part of the export.
+type Export struct {
+	CIs   []CI   `json:"cis"`
+	Rels  []Rel  `json:"rels"`
+	Links []Link `json:"links"`
+}

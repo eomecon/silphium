@@ -963,6 +963,69 @@ func TestSeedIntegration(t *testing.T) {
 	}
 }
 
+// TestServiceIntegrationExport covers F13: the dump holds every CI (retired
+// included), rel and link in a stable order, with no limit applied.
+func TestServiceIntegrationExport(t *testing.T) {
+	env := openCMDBIntegration(t)
+	ctx := env.ctx
+	env.targets.set(TargetInfo{Key: "web-01", Kind: "ssh", Address: "10.0.0.1", Port: 22, Enabled: true})
+	for _, c := range []CI{
+		{Key: "service:payment-api", Type: TypeService},
+		{Key: "service:ledger", Type: TypeService},
+		{Key: "host:web-01", Type: TypeHost},
+		{Key: "service:old", Type: TypeService, Labels: map[string]string{"tier": "legacy"}, Attrs: map[string]any{"port": float64(8080)}},
+	} {
+		if _, err := env.svc.CreateCI(ctx, "alice", c); err != nil {
+			t.Fatalf("CreateCI(%s): %v", c.Key, err)
+		}
+	}
+	old, err := env.svc.GetCI(ctx, "service:old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.svc.SetStatus(ctx, "alice", "service:old", old.Rev, StatusRetired); err != nil {
+		t.Fatalf("retire: %v", err)
+	}
+	if _, err := env.svc.AddRel(ctx, "alice", RelInput{From: "service:payment-api", Rel: RelDependsOn, To: "service:ledger"}); err != nil {
+		t.Fatalf("AddRel: %v", err)
+	}
+	if _, err := env.svc.AddLink(ctx, "alice", LinkInput{CIKey: "service:payment-api", RefKind: RefAccessTarget, RefKey: "web-01", Role: "access"}); err != nil {
+		t.Fatalf("AddLink: %v", err)
+	}
+
+	exp, err := env.svc.Export(ctx)
+	if err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	keys := make([]string, 0, len(exp.CIs))
+	for _, ci := range exp.CIs {
+		keys = append(keys, ci.Key)
+	}
+	want := []string{"host:web-01", "service:ledger", "service:old", "service:payment-api"}
+	if !slices.Equal(keys, want) {
+		t.Errorf("export CI keys = %v, want %v", keys, want)
+	}
+	foundOld := false
+	for _, ci := range exp.CIs {
+		if ci.Key != "service:old" {
+			continue
+		}
+		foundOld = true
+		if ci.Status != StatusRetired || ci.Rev != 2 || ci.Labels["tier"] != "legacy" || ci.Attrs["port"] != float64(8080) {
+			t.Errorf("exported retired CI = %+v", ci)
+		}
+	}
+	if !foundOld {
+		t.Error("export omitted retired CI")
+	}
+	if len(exp.Rels) != 1 || exp.Rels[0].FromKey != "service:payment-api" || exp.Rels[0].Rel != RelDependsOn || exp.Rels[0].ToKey != "service:ledger" {
+		t.Errorf("export rels = %+v", exp.Rels)
+	}
+	if len(exp.Links) != 1 || exp.Links[0].CIKey != "service:payment-api" || exp.Links[0].RefKind != RefAccessTarget || exp.Links[0].RefKey != "web-01" || exp.Links[0].Role != "access" {
+		t.Errorf("export links = %+v", exp.Links)
+	}
+}
+
 func bareService(env *cmdbTestEnv) *Service {
 	return NewService(env.store, Options{Now: env.clock.now})
 }
