@@ -49,6 +49,7 @@ export function AppShell() {
   const isTools = pathname === "/ui/tools" || pathname === "/tools";
   const isKnowledge = pathname === "/ui/knowledge" || pathname === "/knowledge";
   const isAccess = pathname === "/ui/access" || pathname === "/access";
+  const isCMDB = pathname === "/ui/cmdb" || pathname === "/cmdb";
 
   const statsQuery = useQuery({
     queryKey: ["stats"],
@@ -258,6 +259,19 @@ export function AppShell() {
                   <path d="M9.8 6.2a3 3 0 0 0-4.2 0L3.4 8.4a3 3 0 0 0 4.2 4.2l1-1" />
                 </svg>
                 <span className="side-nav-label">访问</span>
+              </Link>
+              <Link
+                to="/cmdb"
+                className="side-nav-item"
+                aria-current={isCMDB ? "page" : undefined}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <rect x="2" y="2.5" width="4.5" height="3.5" rx="1" />
+                  <rect x="9.5" y="2.5" width="4.5" height="3.5" rx="1" />
+                  <rect x="5.75" y="10" width="4.5" height="3.5" rx="1" />
+                  <path d="M6.5 4.25h3M4.25 6v1.5h7.5V6M8 7.5V10" />
+                </svg>
+                <span className="side-nav-label">CMDB</span>
               </Link>
             </nav>
           )}

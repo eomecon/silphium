@@ -3324,3 +3324,354 @@ code.tools-meta-value{font:11.5px/1.5 var(--mono)}
   .access-alert{flex-direction:column}
   .access-kv{grid-template-columns:1fr}
 }
+
+/* ---- CMDB page (/ui/cmdb) ---- */
+.cmdb-toolbar{
+  display:flex;
+  align-items:flex-end;
+  gap:10px 12px;
+  flex-wrap:wrap;
+  margin-top:16px;
+  padding:12px 14px;
+  border:1px solid var(--border);
+  border-radius:14px;
+  background:var(--panel);
+  box-shadow:0 8px 24px color-mix(in srgb, var(--shadow) 25%, transparent);
+}
+.cmdb-search{
+  flex:1 1 260px;
+  min-width:220px;
+  min-height:34px;
+  padding:6px 14px;
+  border-radius:999px;
+  font-size:12.5px;
+}
+.cmdb-field{
+  display:flex;
+  flex-direction:column;
+  gap:3px;
+  color:var(--faint);
+  font-size:10.5px;
+  letter-spacing:.04em;
+  text-transform:uppercase;
+}
+.cmdb-field .input{min-height:32px;padding:5px 9px;font-size:12px}
+.cmdb-field-input{width:110px}
+.cmdb-toolbar-meta{
+  margin-left:auto;
+  align-self:center;
+  color:var(--faint);
+  font-size:11.5px;
+  font-variant-numeric:tabular-nums;
+  white-space:nowrap;
+}
+.cmdb-error{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  margin-top:12px;
+  padding:10px 12px;
+  border:1px solid var(--bad-border);
+  border-radius:10px;
+  background:var(--bad-soft);
+  color:var(--bad);
+  font-size:12.5px;
+  line-height:1.5;
+}
+.cmdb-layout{
+  display:grid;
+  grid-template-columns:minmax(280px,360px) minmax(0,1fr);
+  gap:16px;
+  align-items:start;
+  margin-top:14px;
+}
+.cmdb-list-panel{
+  position:sticky;
+  top:18px;
+  display:flex;
+  flex-direction:column;
+  min-height:0;
+  max-height:calc(100vh - 120px);
+  padding:10px;
+  border:1px solid var(--border);
+  border-radius:14px;
+  background:var(--panel);
+  box-shadow:0 8px 24px color-mix(in srgb, var(--shadow) 25%, transparent);
+}
+.cmdb-list-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  padding:2px 4px 10px;
+  color:var(--faint);
+  font-size:11px;
+  letter-spacing:.04em;
+  text-transform:uppercase;
+}
+.cmdb-list{
+  display:flex;
+  flex-direction:column;
+  gap:7px;
+  min-height:0;
+  overflow-y:auto;
+  padding-right:2px;
+}
+.cmdb-item{
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+  width:100%;
+  padding:10px 11px;
+  border:1px solid transparent;
+  border-radius:10px;
+  background:var(--panel-2);
+  color:var(--fg);
+  text-align:left;
+  cursor:pointer;
+  transition:border-color .12s ease, background .12s ease;
+}
+.cmdb-item:hover{border-color:var(--border-strong);background:var(--panel-3)}
+.cmdb-item.active{border-color:var(--accent-border);background:var(--accent-soft)}
+.cmdb-item:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.cmdb-item-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  min-width:0;
+}
+.cmdb-item-key{
+  min-width:0;
+  overflow:hidden;
+  color:var(--fg);
+  font:600 12.5px/1.4 var(--mono);
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.cmdb-item-sub{color:var(--muted);font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+.cmdb-item-meta{
+  display:flex;
+  flex-wrap:wrap;
+  gap:4px 8px;
+  color:var(--faint);
+  font-size:11px;
+  line-height:1.45;
+}
+.cmdb-label{
+  display:inline-flex;
+  align-items:center;
+  padding:1px 6px;
+  border:1px solid var(--border);
+  border-radius:999px;
+  background:var(--panel-3);
+  color:var(--muted);
+  font:11px/1.5 var(--mono);
+}
+.cmdb-placeholder{
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  gap:8px;
+  padding:26px 12px;
+  color:var(--muted);
+  font-size:12.5px;
+  text-align:center;
+}
+.cmdb-detail-card{
+  min-width:0;
+  padding:18px;
+  border:1px solid var(--border);
+  border-radius:14px;
+  background:var(--panel);
+  box-shadow:0 8px 24px color-mix(in srgb, var(--shadow) 25%, transparent);
+}
+.cmdb-detail-head{
+  display:flex;
+  align-items:flex-start;
+  justify-content:space-between;
+  gap:14px;
+  flex-wrap:wrap;
+}
+.cmdb-detail-title-wrap{min-width:0}
+.cmdb-detail-title{
+  margin:0;
+  font-size:17px;
+  font-weight:650;
+  letter-spacing:-.01em;
+  overflow-wrap:anywhere;
+}
+.cmdb-detail-sub{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-wrap:wrap;
+  margin-top:5px;
+  color:var(--faint);
+  font-size:11.5px;
+  line-height:1.5;
+}
+.cmdb-detail-sub code{color:var(--muted);font-size:11px;overflow-wrap:anywhere}
+.cmdb-detail-badges{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.cmdb-badge{
+  display:inline-flex;
+  align-items:center;
+  padding:2px 6px;
+  border:1px solid var(--border);
+  border-radius:4px;
+  color:var(--muted);
+  font-size:11px;
+  line-height:1.45;
+  white-space:nowrap;
+}
+.cmdb-badge.ok{color:var(--good);border-color:var(--good-border)}
+.cmdb-badge.warn{color:var(--warn);border-color:var(--warn-border)}
+.cmdb-section{
+  margin-top:16px;
+  padding-top:16px;
+  border-top:1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+.cmdb-section-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+  margin-bottom:9px;
+}
+.cmdb-section-head h3{
+  margin:0;
+  color:var(--fg);
+  font-size:12.5px;
+  font-weight:650;
+  letter-spacing:.01em;
+}
+.cmdb-section-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cmdb-section-desc{
+  color:var(--faint);
+  font-size:11.5px;
+  font-variant-numeric:tabular-nums;
+}
+.cmdb-toggle{
+  display:inline-flex;
+  border:1px solid var(--border);
+  border-radius:8px;
+  overflow:hidden;
+  background:var(--panel-2);
+}
+.cmdb-toggle-btn{
+  appearance:none;
+  padding:4px 10px;
+  border:0;
+  background:transparent;
+  color:var(--muted);
+  font-size:11.5px;
+  cursor:pointer;
+}
+.cmdb-toggle-btn + .cmdb-toggle-btn{border-left:1px solid var(--border)}
+.cmdb-toggle-btn.active{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.cmdb-mini-select{width:auto;min-height:28px;padding:3px 8px;font-size:11.5px}
+.cmdb-empty-line{margin:0;color:var(--muted);font-size:12.5px}
+.cmdb-kv{
+  display:grid;
+  grid-template-columns:minmax(110px,150px) minmax(0,1fr);
+  margin:0;
+  border:1px solid var(--border);
+  border-radius:8px;
+  background:var(--panel-2);
+  overflow:hidden;
+}
+.cmdb-kv dt,.cmdb-kv dd{
+  margin:0;
+  padding:8px 11px;
+  border-bottom:1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  font-size:12.5px;
+  line-height:1.5;
+}
+.cmdb-kv dt{color:var(--faint);background:var(--row-hover)}
+.cmdb-kv dd{color:var(--fg);overflow-wrap:anywhere}
+.cmdb-kv dt:nth-last-of-type(1),.cmdb-kv dd:nth-last-of-type(1){border-bottom:0}
+.cmdb-label-list,.cmdb-attr-list{display:flex;flex-wrap:wrap;gap:5px}
+.cmdb-attr{font:11.5px/1.5 var(--mono)}
+.cmdb-table-region{max-height:360px}
+.cmdb-table th,.cmdb-table td{text-align:left}
+.cmdb-bind-list{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  margin:0;
+  padding:0;
+  list-style:none;
+}
+.cmdb-bind{
+  padding:9px 11px;
+  border:1px solid var(--border);
+  border-radius:10px;
+  background:var(--panel-2);
+}
+.cmdb-bind.missing{border-style:dashed;border-color:var(--warn-border)}
+.cmdb-bind-head{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-wrap:wrap;
+  color:var(--fg);
+  font-size:12.5px;
+  font-weight:600;
+}
+.cmdb-bind-head code{font-size:12px;font-weight:600}
+.cmdb-bind-meta{
+  margin-top:3px;
+  color:var(--faint);
+  font-size:11.5px;
+  line-height:1.5;
+  overflow-wrap:anywhere;
+}
+.cmdb-events{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  margin:0;
+  padding:0;
+  list-style:none;
+}
+.cmdb-event{
+  padding:9px 11px;
+  border:1px solid var(--border);
+  border-radius:10px;
+  background:var(--panel-2);
+}
+.cmdb-event-head{
+  display:flex;
+  align-items:baseline;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+}
+.cmdb-event-kind{color:var(--fg);font-size:12.5px;font-weight:600}
+.cmdb-event-kind .muted{font-weight:400;font-size:11px}
+.cmdb-event-meta{color:var(--faint);font-size:11px;font-variant-numeric:tabular-nums}
+.cmdb-event-detail{
+  display:block;
+  margin-top:6px;
+  padding:7px 9px;
+  border:1px solid var(--border);
+  border-radius:8px;
+  background:var(--input);
+  color:var(--muted);
+  font:11px/1.55 var(--mono);
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+}
+@media (max-width:960px){
+  .cmdb-layout{grid-template-columns:minmax(0,1fr)}
+  .cmdb-list-panel{position:static;max-height:380px}
+}
+@media (max-width:760px){
+  .cmdb-toolbar{align-items:stretch}
+  .cmdb-search{width:100%;flex-basis:100%}
+  .cmdb-toolbar-meta{margin-left:0;align-self:flex-start}
+  .cmdb-detail-card{padding:14px}
+  .cmdb-kv{grid-template-columns:1fr}
+}
