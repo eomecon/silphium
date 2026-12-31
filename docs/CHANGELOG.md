@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.1 - 2027-01-01
+
+这一版补全 CMDB 的两项 P1 能力：Web 只读管理页与全量导出。
+
+- **Web 只读页**：新增 `/ui/cmdb`（侧边栏「CMDB」入口）——CI 列表与关键字 / 类型 / 状态 / env / project / owner 过滤，详情展示属性、邻居（1–2 跳与按关系过滤、截断标记）、绑定的 access 目标与文档（缺失标 `missing`）以及最近 20 条变更事件；只调用 GET 接口，写操作仍走 CLI。
+- **全量导出**：新增 `GET /api/cmdb/export` 与 `silphium cmdb export [--format json]`，一次导出全部 CI（含 retired）、Rel、Link（按 key 稳定排序、不设上限，不含事件），用于备份与迁移评估。
+- **验收**：A1–A9 与 F12 / F13 的走查证据见 `docs/cmdb/acceptance-0.8.0.md`。
+
 ## 0.8.0 - 2027-01-01
 
 这一版新增 CMDB（配置项台账），把服务、主机、数据库、Kubernetes 集群与 access 目标、文档挂到同一张资源地图上：CLI 写入、Gateway API 与只读 MCP 查询，为后续只读发现（M2）与根因排查（M3）打底。
