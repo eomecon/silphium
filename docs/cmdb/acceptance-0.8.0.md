@@ -46,4 +46,12 @@ SILPHIUM_TEST_ENDPOINT=ws://127.0.0.1:20180 go test \
 
 - A1 的 HTTP 走查用 2 个 target（ssh + db），3 种 kind（含 k8s 与未知 kind 跳过）由 `TestSeedIntegration` / `TestProposeSeedMapping` 覆盖，两者共用同一个 `proposeSeed` 与 `Seed` 实现。
 - A9 的 MCP 走查经 `handleCMDBMCPLine`（与 stdio 入口同一处理器）转发到 `httptest` 网关：工具层只做参数校验与 HTTP 转发，不直接触库。
-- 已知未做（P1，不阻塞发布）：Web `/ui/cmdb` 只读页（F12）、`cmdb export`（F13）。
+- 0.8.0 发布时未做（P1，不阻塞发布）：Web `/ui/cmdb` 只读页（F12）、`cmdb export`（F13）；两者已在 0.8.1 补齐，见下节。
+
+## 0.8.1 补全（P1：F12 / F13）
+
+| 项 | 走查 | 证据 | 结果 |
+|---|---|---|---|
+| F13 导出 | `silphium cmdb export [--format json]` → `GET /api/cmdb/export` 导出全部 CI（含 retired）、Rel、Link，按 key 稳定排序、不设上限；`--format` 非 json 报错 | `TestServiceIntegrationExport`（真库：4 个 CI 含 retired 及其 labels / attrs、1 条 Rel、1 条 Link，顺序稳定）、`TestCMDBGatewayAcceptance`（真库 HTTP：退役后导出包含 retired CI，删净 Rel 后 `rels=[]`，Link 3 条）、`TestCMDBExportHandler`（空导出仍输出三个数组、错误码映射）、`TestCMDBCLIExport`（`--format json` 与非法格式） | PASS |
+| F12 Web `/ui/cmdb` | 只读页：列表 + 搜索（q / 类型 / 状态 / env / project / owner）+ 详情（属性、邻居 1–2 跳与按关系过滤、绑定的 access 目标与文档含 `missing` 标记、变更事件）；侧边栏新增「CMDB」入口。仅调用 GET 接口，不提供任何写操作 | `web/src/pages/CMDBPage.tsx`、`web/src/api/cmdb.ts`、`web/src/router.tsx`、`web/src/components/AppShell.tsx`、`web/src/styles.css`；`make web-build`（tsc --noEmit + vite build）通过；用测试 namespace 起临时 Gateway 以无头浏览器走查：列表显示 4 个 active CI、`状态=全部` 显示 5 个含 retired、搜索 `ledger` 过滤到 1 个、详情显示 `web-01` 目标与 `doc:abc`（missing / runbook）、邻居 1 跳 4 节点 3 边、2 跳 4 节点 4 边、事件列表正常 | PASS |
+
