@@ -57,6 +57,8 @@ func runCMDB(args []string) error {
 		return runCMDBEvents(args[1:])
 	case "seed":
 		return runCMDBSeed(args[1:])
+	case "export":
+		return runCMDBExport(args[1:])
 	default:
 		return fmt.Errorf("未知 cmdb 子命令: %s", args[0])
 	}
@@ -82,6 +84,7 @@ func cmdbUsage() {
   context   <key> [--json]
   events    <key> [--limit 20] [--json]
   seed      [--apply] [--json]
+  export    [--format json]
 
 type:    service | host | database | kube_cluster | kube_namespace | workload | domain
 rel:     runs_on | connects_to | depends_on | member_of | exposes
@@ -92,6 +95,7 @@ status:  active（默认）| retired | all
   - --attr 的值按 JSON 标量解析（如 8080 / true），否则按字符串处理；嵌套对象与数组不被接受。
   - 写操作带 --rev 乐观锁（取自 ci show 的 rev），rev 不匹配会返回冲突而不覆盖。
   - seed 默认 dry-run，只打印计划；加 --apply 才写入，可重复执行且不会覆盖已有 CI。
+  - export 输出全部 CI（含 retired）、关系与绑定的 JSON，用于备份与迁移评估（不含事件）。
 `)
 }
 
@@ -975,4 +979,20 @@ func runCMDBSeed(args []string) error {
 		fmt.Printf("skipped: %s\n", reason)
 	}
 	return nil
+}
+
+func runCMDBExport(args []string) error {
+	fs := newFlagSet("cmdb export")
+	format := fs.String("format", "json", "导出格式（目前仅支持 json）")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.ToLower(strings.TrimSpace(*format)) != "json" {
+		return fmt.Errorf("--format 仅支持 json（收到 %q）", *format)
+	}
+	data, err := cmdbDo(context.Background(), http.MethodGet, "/api/cmdb/export", nil, nil)
+	if err != nil {
+		return err
+	}
+	return cmdbPrintJSON(data)
 }

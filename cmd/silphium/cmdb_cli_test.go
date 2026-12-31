@@ -411,3 +411,32 @@ func TestAccessTargetCLIListFiltersAndAddCI(t *testing.T) {
 		t.Errorf("add body ci_key = %v (body %v)", body["ci_key"], body)
 	}
 }
+
+func TestCMDBCLIExport(t *testing.T) {
+	calls, _ := setupCMDBFakeGateway(t, func(r *http.Request) (int, string) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/cmdb/export" {
+			return 200, `{"cis":[{"key":"service:pay","type":"service","status":"active","rev":1},{"key":"service:old","type":"service","status":"retired","rev":2}],"rels":[{"from_key":"service:pay","rel":"depends_on","to_key":"host:web-01"}],"links":[{"ci_key":"service:pay","ref_kind":"access_target","ref_key":"web-01"}]}`
+		}
+		return 404, `{"error":"unexpected"}`
+	})
+
+	out, err := captureStdout(t, func() error { return runCMDB([]string{"export"}) })
+	if err != nil {
+		t.Fatalf("cmdb export: %v", err)
+	}
+	for _, want := range []string{`"cis"`, `"service:old"`, `"retired"`, `"rels"`, `"depends_on"`, `"links"`, `"access_target"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("export output missing %q:\n%s", want, out)
+		}
+	}
+	if len(*calls) != 1 || (*calls)[0].Method != http.MethodGet || (*calls)[0].Path != "/api/cmdb/export" {
+		t.Fatalf("export request = %+v", *calls)
+	}
+
+	if out, err := captureStdout(t, func() error { return runCMDB([]string{"export", "--format", "json"}) }); err != nil || !strings.Contains(out, `"cis"`) {
+		t.Errorf("export --format json: out=%q err=%v", out, err)
+	}
+	if err := runCMDB([]string{"export", "--format", "yaml"}); err == nil || !strings.Contains(err.Error(), "json") {
+		t.Errorf("export --format yaml: err=%v, want unsupported format error", err)
+	}
+}

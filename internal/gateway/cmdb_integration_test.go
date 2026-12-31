@@ -334,4 +334,37 @@ func TestCMDBGatewayAcceptance(t *testing.T) {
 	if !removed[cmdb.EventLinkRemoved] || !removed[cmdb.EventRelRemoved] {
 		t.Errorf("removal events missing: %v", removed)
 	}
+
+	// --- F13: export dumps every CI (retired included), rel and link ---
+	w = doChatRequest(h, http.MethodPost, "/api/cmdb/cis/host:web-01/retire", `{"rev":1}`, as("carol"))
+	if w.Code != http.StatusOK {
+		t.Fatalf("retire host:web-01 status=%d body=%s", w.Code, w.Body.String())
+	}
+	w = doChatRequest(h, http.MethodGet, "/api/cmdb/export", "", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("export status=%d body=%s", w.Code, w.Body.String())
+	}
+	exp := decodeBody(t, w.Body.Bytes())
+	exported := map[string]string{}
+	for _, row := range exp["cis"].([]any) {
+		m := row.(map[string]any)
+		exported[m["key"].(string)] = m["status"].(string)
+	}
+	if len(exported) != 3 {
+		t.Errorf("export CI set = %v, want 3 CIs", exported)
+	}
+	for _, key := range []string{"host:web-01", "db:pg-main", "service:payment-api"} {
+		if _, ok := exported[key]; !ok {
+			t.Errorf("export missing CI %q (got %v)", key, exported)
+		}
+	}
+	if exported["host:web-01"] != "retired" {
+		t.Errorf("export host:web-01 status = %q, want retired", exported["host:web-01"])
+	}
+	if len(exp["rels"].([]any)) != 0 {
+		t.Errorf("export rels = %v, want empty after cleanup", exp["rels"])
+	}
+	if len(exp["links"].([]any)) != 3 {
+		t.Errorf("export links = %v, want 3 (2 seeded + cache-01)", exp["links"])
+	}
 }

@@ -717,6 +717,12 @@ func (s *Service) Events(ctx context.Context, key string, limit int) ([]Event, e
 	return events, nil
 }
 
+// Export dumps every CI (retired included), rel and link (F13). Read-only and
+// independent of TargetSource / DocLookup.
+func (s *Service) Export(ctx context.Context) (Export, error) {
+	return s.st.ExportAll(ctx)
+}
+
 // jsonEqual compares two values by their canonical JSON encoding; it is used
 // for the no-op detection of labels / attrs patches so int 1 and float64 1
 // compare equal the way JSON does.

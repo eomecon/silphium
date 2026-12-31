@@ -524,6 +524,42 @@ func (s *Store) AppendEvent(ctx context.Context, ev Event) error {
 	return err
 }
 
+// ExportAll returns every CI (retired included), rel and link in a stable
+// order for backup / migration (F13). Unlike Search / ListRels / ListLinks it
+// applies no limit and no status filter.
+func (s *Store) ExportAll(ctx context.Context) (Export, error) {
+	ciRows, err := store.QueryMany[ciRow](ctx, s.db,
+		`SELECT * FROM cmdb_ci ORDER BY key ASC;`, map[string]any{})
+	if err != nil {
+		return Export{}, err
+	}
+	relRows, err := store.QueryMany[relRow](ctx, s.db,
+		`SELECT * FROM cmdb_rel ORDER BY from_key ASC, rel ASC, to_key ASC;`, map[string]any{})
+	if err != nil {
+		return Export{}, err
+	}
+	linkRows, err := store.QueryMany[linkRow](ctx, s.db,
+		`SELECT * FROM cmdb_link ORDER BY ci_key ASC, ref_kind ASC, ref_key ASC;`, map[string]any{})
+	if err != nil {
+		return Export{}, err
+	}
+	out := Export{
+		CIs:   make([]CI, 0, len(ciRows)),
+		Rels:  make([]Rel, 0, len(relRows)),
+		Links: make([]Link, 0, len(linkRows)),
+	}
+	for _, r := range ciRows {
+		out.CIs = append(out.CIs, r.ci())
+	}
+	for _, r := range relRows {
+		out.Rels = append(out.Rels, r.rel())
+	}
+	for _, r := range linkRows {
+		out.Links = append(out.Links, r.link())
+	}
+	return out, nil
+}
+
 // ListEvents returns the newest events of one CI first.
 func (s *Store) ListEvents(ctx context.Context, ci string, limit int) ([]Event, error) {
 	rows, err := store.QueryMany[eventRow](ctx, s.db,

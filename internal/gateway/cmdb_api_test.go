@@ -37,6 +37,7 @@ type stubCMDBService struct {
 	graph      cmdb.Graph
 	pack       cmdb.ContextPack
 	seed       cmdb.SeedResult
+	export     cmdb.Export
 
 	// per-method hooks for behaviour tests
 	getCIErr   error
@@ -165,6 +166,13 @@ func (s *stubCMDBService) Seed(_ context.Context, actor string, apply bool) (cmd
 	return s.seed, nil
 }
 
+func (s *stubCMDBService) Export(_ context.Context) (cmdb.Export, error) {
+	if s.err != nil {
+		return cmdb.Export{}, s.err
+	}
+	return s.export, nil
+}
+
 func newCMDBTestHandler(stub *stubCMDBService) http.Handler {
 	srv := NewServer(newTestConfig("http://127.0.0.1:1"))
 	if stub != nil {
@@ -190,6 +198,7 @@ func TestCMDBRoutesDisabledWithoutService(t *testing.T) {
 		{http.MethodGet, "/api/cmdb/cis/service:x"},
 		{http.MethodGet, "/api/cmdb/cis/service:x/context"},
 		{http.MethodPost, "/api/cmdb/seed"},
+		{http.MethodGet, "/api/cmdb/export"},
 	} {
 		w := doChatRequest(h, tc.method, tc.path, "", nil)
 		if w.Code != http.StatusServiceUnavailable {
@@ -485,6 +494,40 @@ func TestCMDBSeedHandler(t *testing.T) {
 }
 
 // --- access targets integration at the gateway layer ---
+
+func TestCMDBExportHandler(t *testing.T) {
+	stub := &stubCMDBService{}
+	h := newCMDBTestHandler(stub)
+	// empty export still renders all three arrays.
+	w := doChatRequest(h, http.MethodGet, "/api/cmdb/export", "", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("export status=%d body=%s", w.Code, w.Body.String())
+	}
+	for _, field := range []string{"cis", "rels", "links"} {
+		if _, ok := decodeBody(t, w.Body.Bytes())[field].([]any); !ok {
+			t.Errorf("empty export missing array %q: %s", field, w.Body.String())
+		}
+	}
+
+	stub.export = cmdb.Export{
+		CIs:   []cmdb.CI{{Key: "service:pay", Type: cmdb.TypeService, Status: cmdb.StatusActive, Rev: 1}, {Key: "service:old", Type: cmdb.TypeService, Status: cmdb.StatusRetired, Rev: 3}},
+		Rels:  []cmdb.Rel{{FromKey: "service:pay", Rel: cmdb.RelDependsOn, ToKey: "db:main"}},
+		Links: []cmdb.Link{{CIKey: "service:pay", RefKind: cmdb.RefAccessTarget, RefKey: "web-01"}},
+	}
+	w = doChatRequest(h, http.MethodGet, "/api/cmdb/export", "", nil)
+	body := decodeBody(t, w.Body.Bytes())
+	if body["cis"].([]any)[1].(map[string]any)["status"] != cmdb.StatusRetired {
+		t.Errorf("export should include retired CI: %s", w.Body.String())
+	}
+	if len(body["rels"].([]any)) != 1 || len(body["links"].([]any)) != 1 {
+		t.Errorf("export body = %s", w.Body.String())
+	}
+
+	stub.err = cmdb.ErrValidation
+	if w := doChatRequest(h, http.MethodGet, "/api/cmdb/export", "", nil); w.Code != http.StatusBadRequest {
+		t.Errorf("export error status=%d", w.Code)
+	}
+}
 
 func TestAccessTargetsCIFilter(t *testing.T) {
 	accessStub := &stubAccessService{
