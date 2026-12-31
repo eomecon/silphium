@@ -82,6 +82,10 @@ Gateway compresses tool outputs before forwarding to upstream:
 - Don't physically delete memory rows; forget/restore keep the row and flip status.
 - Don't remove the `memory_search` tool alias; it is a stable host-compatibility alias of
   `kb_search` (see Key Design Decisions).
+- Don't let `internal/cmdb` import `internal/access` / `internal/ops` / `internal/kb`, and don't
+  expose CMDB writes over MCP: cross-domain reads come through gateway-injected `TargetSource` /
+  `DocLookup`, AI sessions get only the four read-only `cmdb_*` tools, and no CMDB API / MCP /
+  event row may carry credentials, accounts or `secret_ref`.
 
 ## 编码完成后必须静默补齐 pre-commit
 
