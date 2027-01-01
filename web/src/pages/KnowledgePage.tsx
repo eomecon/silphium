@@ -12,6 +12,7 @@ import {
 import { fmtDateTime, fmtInt } from "../constants";
 import { useDocumentVisible } from "../components/Toasts";
 import { PageHeader } from "../components/PageHeader";
+import { Tooltip } from "../components/Tooltip";
 
 type KBTab = "items" | "events" | "metrics";
 type DialogState =
@@ -348,29 +349,41 @@ export function KnowledgePage() {
 
       <div className="kpi-grid kb-kpi-grid" aria-label="知识库指标">
         <div className="kpi">
-          <span className="kpi-label">记忆总数</span>
+          <Tooltip content="知识库里的记忆总条数：已入册 + 待确认 + 已过期">
+            <span className="kpi-label has-tip">记忆总数</span>
+          </Tooltip>
           <span className="value">{memory ? fmtInt(memory.total) : "—"}</span>
         </div>
         <div className="kpi">
-          <span className="kpi-label">已入册</span>
+          <Tooltip content="已确认入册的记忆：会随上下文注入">
+            <span className="kpi-label has-tip">已入册</span>
+          </Tooltip>
           <span className="value">{memory ? fmtInt(memory.by_status?.adopted ?? 0) : "—"}</span>
         </div>
         <div className="kpi">
-          <span className="kpi-label">待确认</span>
+          <Tooltip content="Agent 写入的候选记忆：确认入册前不会注入">
+            <span className="kpi-label has-tip">待确认</span>
+          </Tooltip>
           <span className="value">{memory ? fmtInt(memory.by_status?.candidate ?? 0) : "—"}</span>
         </div>
         <div className="kpi">
-          <span className="kpi-label">已过期</span>
+          <Tooltip content="已被取代或标记过期的记忆：不再注入">
+            <span className="kpi-label has-tip">已过期</span>
+          </Tooltip>
           <span className="value">{memory ? fmtInt(memory.by_status?.stale ?? 0) : "—"}</span>
         </div>
         <div className="kpi">
-          <span className="kpi-label">引用 / 注入</span>
+          <Tooltip content="引用：回答里按 [kb:<id>] 引用的次数；注入：随上下文自动注入的次数">
+            <span className="kpi-label has-tip">引用 / 注入</span>
+          </Tooltip>
           <span className="value">
             {memory ? `${fmtInt(memory.cite_count)} / ${fmtInt(memory.inject_count)}` : "—"}
           </span>
         </div>
         <div className="kpi">
-          <span className="kpi-label">有效 / 失效</span>
+          <Tooltip content="使用反馈里标记为有效 / 失效的累计次数">
+            <span className="kpi-label has-tip">有效 / 失效</span>
+          </Tooltip>
           <span className={"value" + (memory && memory.fail_count > memory.ok_count ? " bad" : "")}>
             {memory ? `${fmtInt(memory.ok_count)} / ${fmtInt(memory.fail_count)}` : "—"}
           </span>
@@ -549,14 +562,16 @@ export function KnowledgePage() {
                     </div>
                     <p className="kb-memory-content">{item.content}</p>
                     <div className="kb-memory-foot">
-                      <div className="kb-memory-metrics">
-                        <span title="回答中以 [kb:<id>] 引用的次数">引用 {fmtInt(item.cite_count)}</span>
-                        <span title="随上下文注入次数">注入 {fmtInt(item.inject_count)}</span>
-                        <span title="被 kb_get 获取次数">抓取 {fmtInt(item.fetch_count)}</span>
-                        <span title="反馈有效次数">有效 {fmtInt(item.ok_count)}</span>
-                        <span title="反馈失效次数">失效 {fmtInt(item.fail_count)}</span>
-                        <span title="创建时间">{fmtDateTime(item.created_at)}</span>
-                      </div>
+                      <Tooltip content="引用：回答里按 [kb:<id>] 引用的次数；注入：随上下文注入的次数；抓取：被 kb_get 取用的次数；有效 / 失效：使用反馈次数；末尾是创建时间。">
+                        <div className="kb-memory-metrics has-tip">
+                          <span>引用 {fmtInt(item.cite_count)}</span>
+                          <span>注入 {fmtInt(item.inject_count)}</span>
+                          <span>抓取 {fmtInt(item.fetch_count)}</span>
+                          <span>有效 {fmtInt(item.ok_count)}</span>
+                          <span>失效 {fmtInt(item.fail_count)}</span>
+                          <span>{fmtDateTime(item.created_at)}</span>
+                        </div>
+                      </Tooltip>
                       <div className="kb-memory-actions">
                         {item.status === "candidate" && (
                           <>

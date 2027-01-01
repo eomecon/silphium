@@ -364,7 +364,10 @@ code{padding:1px 4px;border-radius:4px;background:var(--code-bg);color:var(--cod
   padding-bottom:12px;
   border-bottom:1px solid var(--border);
 }
-.page-head-main{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;flex:1 1 420px;min-width:0}
+.page-head-main{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;flex:1 1 420px;min-width:0}
+.page-help{display:inline-grid;place-items:center;width:20px;height:20px;padding:0;border:1px solid var(--border);border-radius:50%;background:transparent;color:var(--faint);font:600 12px/1 var(--mono);cursor:help;flex:none}
+.page-help:hover{color:var(--fg);border-color:var(--border-strong);background:var(--hover)}
+.page-help:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .eyebrow{font-size:11px;font-weight:600;letter-spacing:.13em;text-transform:uppercase;color:var(--faint)}
 .page-head h1{margin:0;font-size:20px;font-weight:650;letter-spacing:-.01em;outline:none;white-space:nowrap}
 .page-desc{margin:0;flex:1 1 260px;min-width:0;color:var(--muted);font-size:12.5px;line-height:1.55}
@@ -3850,3 +3853,12 @@ code.tools-meta-value{font:11.5px/1.5 var(--mono)}
   .cmdb-kv{grid-template-columns:minmax(110px,150px) minmax(0,1fr) minmax(110px,150px) minmax(0,1fr)}
   .events-kv{grid-template-columns:minmax(0,72px) minmax(0,1fr) minmax(0,72px) minmax(0,1fr)}
 }
+
+/* Tooltip (web/src/components/Tooltip.tsx): one hint bubble style for the whole UI.
+   Supplements visible labels — never the only place key information lives. */
+.tip-anchor{display:inline-flex;align-items:center;min-width:0;max-width:100%}
+.tip-anchor:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.tip-bubble{position:fixed;z-index:120;max-width:340px;padding:8px 12px;border:1px solid var(--border-strong);border-radius:8px;background:var(--toast-bg);color:var(--fg);font-size:12px;line-height:1.55;font-weight:400;letter-spacing:0;text-align:left;overflow-wrap:anywhere;box-shadow:0 10px 30px var(--shadow);pointer-events:none}
+.tip-bubble .page-desc{color:inherit;font-size:12px;font-weight:400}
+.has-tip{cursor:help;text-decoration:underline dotted var(--border-strong);text-underline-offset:2px}
+.sidebar-nav .tip-anchor,.sidebar-foot .tip-anchor{display:flex;width:100%;min-width:0}

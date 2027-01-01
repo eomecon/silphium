@@ -13,6 +13,7 @@ import {
 } from "../api/projects";
 import { fmtDateTime } from "../constants";
 import { PageHeader } from "../components/PageHeader";
+import { Tooltip } from "../components/Tooltip";
 
 const SOURCE_LABELS: Record<string, string> = {
   project: "项目记录",
@@ -163,16 +164,17 @@ export function ProjectsPage() {
         right={
           <>
             <div className="projects-head-tools">
-              <span
-                className={"cmdb-badge " + (registered ? "ok" : "warn")}
-                title={
+              <Tooltip
+                content={
                   registered
-                    ? `silphium-repo MCP：已注册；技能：已注册`
-                    : `MCP：${builtin.mcp_registered ? "已注册" : "未注册"}；技能：${builtin.skill_registered ? "已注册" : "未注册"}（重启 gateway 自动注册）`
+                    ? "silphium-repo 内置接入：MCP 与技能都已注册"
+                    : `silphium-repo 内置接入：MCP ${builtin.mcp_registered ? "已注册" : "未注册"}；技能 ${builtin.skill_registered ? "已注册" : "未注册"}（重启 gateway 会自动注册）`
                 }
               >
-                内置接入：{registered ? "已注册" : "未注册"}
-              </span>
+                <span className={"cmdb-badge " + (registered ? "ok" : "warn")}>
+                  内置接入：{registered ? "已注册" : "未注册"}
+                </span>
+              </Tooltip>
               <button
                 className="btn small"
                 type="button"
@@ -292,18 +294,19 @@ function ProjectRow({
       type="button"
       className={"cmdb-item projects-item" + (active ? " active" : "")}
       aria-pressed={active}
-      title={project.path}
       onClick={onSelect}
     >
       <div className="cmdb-item-head">
         <span className="cmdb-item-key">{project.name}</span>
         {callCount > 0 && (
-          <span className="cmdb-badge ok" title="近 7 天 repo-map 调用次数">
-            近 7 天 {callCount} 次
-          </span>
+          <Tooltip content="近 7 天经 Silphium 调用 repo-map 的次数（repo_map / repo_search_symbol）" focusable={false}>
+            <span className="cmdb-badge ok">近 7 天 {callCount} 次</span>
+          </Tooltip>
         )}
       </div>
-      <div className="projects-path">{abbrPath(project.path)}</div>
+      <Tooltip content={project.path} focusable={false}>
+        <span className="projects-path">{abbrPath(project.path)}</span>
+      </Tooltip>
       <div className="projects-tags">
         <SourceTags sources={project.sources} />
         {!project.exists && <span className="cmdb-badge warn">目录不存在</span>}
@@ -439,12 +442,26 @@ function ProjectDetail({
           </div>
           <div className="cmdb-detail-badges projects-tags">
             <SourceTags sources={project.sources} />
-            {project.exists ? (
-              <span className="cmdb-badge ok">目录存在</span>
-            ) : (
-              <span className="cmdb-badge warn">目录不存在</span>
-            )}
-            <span className="cmdb-badge ok">{project.is_git ? "Git 仓库" : "非 Git 目录"}</span>
+            <Tooltip
+              content={
+                project.exists
+                  ? "本机目录存在，repo-map 可以读取"
+                  : "本机找不到这个目录，repo-map 暂时无法读取"
+              }
+            >
+              <span className={project.exists ? "cmdb-badge ok" : "cmdb-badge warn"}>
+                {project.exists ? "目录存在" : "目录不存在"}
+              </span>
+            </Tooltip>
+            <Tooltip
+              content={
+                project.is_git
+                  ? "Git 仓库：目录里有 .git"
+                  : "非 Git 目录：仍可建 repo-map，但没有提交历史"
+              }
+            >
+              <span className="cmdb-badge ok">{project.is_git ? "Git 仓库" : "非 Git 目录"}</span>
+            </Tooltip>
           </div>
         </div>
       </header>

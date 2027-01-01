@@ -15,6 +15,7 @@ import {
 import { useDocumentVisible } from "../components/Toasts";
 import { fmtDateTime } from "../constants";
 import { PageHeader } from "../components/PageHeader";
+import { Tooltip } from "../components/Tooltip";
 
 const CI_TYPES = [
   "service",
@@ -86,6 +87,17 @@ function statusClass(status: string): string {
   return status === "retired" ? "cmdb-badge warn" : "cmdb-badge ok";
 }
 
+const CI_STATUS_TIPS: Record<string, string> = {
+  active: "在役：当前可用的配置项",
+  retired: "已退役：保留历史记录，不再使用",
+};
+
+const CI_SOURCE_TIPS: Record<string, string> = {
+  manual: "来源 manual：手工登记（CLI 或同步脚本写入）",
+  discovered: "来源 discovered：自动发现",
+  imported: "来源 imported：导入（种子或批量导入）",
+};
+
 function QueryError({ error, onRetry }: { error: unknown; onRetry: () => void }) {
   return (
     <div className="cmdb-error" role="alert">
@@ -120,7 +132,9 @@ function ListItem({
     >
       <div className="cmdb-item-head">
         <span className="cmdb-item-key">{ci.key}</span>
-        <span className={statusClass(ci.status)}>{ci.status}</span>
+        <Tooltip content={CI_STATUS_TIPS[ci.status] ?? ci.status} focusable={false}>
+          <span className={statusClass(ci.status)}>{ci.status}</span>
+        </Tooltip>
       </div>
       <div className="cmdb-item-sub">
         {ci.name || typeLabel(ci.type)} <span className="muted">· {ci.type}</span>
@@ -190,7 +204,11 @@ function NeighborsSection({
               </option>
             ))}
           </select>
-          {graph?.truncated && <span className="cmdb-badge warn">truncated</span>}
+          {graph?.truncated && (
+            <Tooltip content="关系图节点超过展示上限，只显示前一部分">
+              <span className="cmdb-badge warn">truncated</span>
+            </Tooltip>
+          )}
           <span className="cmdb-section-desc">
             {loading
               ? "加载中…"
@@ -319,9 +337,15 @@ function DetailBody({
           </div>
         </div>
         <div className="cmdb-detail-badges">
-          <span className={statusClass(ci.status)}>{ci.status}</span>
-          <span className="cmdb-badge">rev {ci.rev}</span>
-          <span className="cmdb-badge">{ci.source}</span>
+          <Tooltip content={CI_STATUS_TIPS[ci.status] ?? ci.status}>
+            <span className={statusClass(ci.status)}>{ci.status}</span>
+          </Tooltip>
+          <Tooltip content={`修订号：每次写操作 +1，当前是第 ${ci.rev} 版`}>
+            <span className="cmdb-badge">rev {ci.rev}</span>
+          </Tooltip>
+          <Tooltip content={CI_SOURCE_TIPS[ci.source] ?? `来源：${ci.source}`}>
+            <span className="cmdb-badge">{ci.source}</span>
+          </Tooltip>
         </div>
       </header>
 

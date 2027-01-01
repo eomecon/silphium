@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.13.4 - 2027-01-01
+
+按「高效前端靠渐进披露」继续优化：页头用途说明收进 tooltip，六页与侧栏的状态、口径、截断值补上统一 tooltip（补丁，随下一版发布）。
+
+- 新增 `web/src/components/Tooltip.tsx`：无依赖、portal 到 body 的 `position:fixed` 气泡（不被滚动容器裁剪，贴边翻转并在视口内夹紧）；悬停 260ms / 聚焦立即显示，失焦 / Esc / 滚动 / 缩放关闭；`role="tooltip"` + 触发器 `aria-describedby`；非交互触发器自动可 Tab 聚焦（`focusable={false}` 用于按钮内部徽标，避免嵌套 Tab 停靠点）。`.tip-bubble` / `.tip-anchor` / `.has-tip` 样式。
+- `PageHeader`：页面用途不再常驻一行，改为标题旁 `.page-help` 问号按钮（悬停 / 聚焦时以 `.tip-bubble` 显示原用途说明）；页头只剩「标题 + ? + 右侧状态 / 计数 / 标签页」。
+- 侧栏 `AppShell`：15 个导航项补「名称：一句话用途」tooltip（收起态图标同样有说明），侧栏折叠 / 主题按钮的原生 `title` 换成同款 tooltip。
+- 六页 tooltip：工具（Skill / MCP 徽标含义、传输方式、启用状态、被截断的来源 / 路径 / endpoint）；知识库（6 个 KPI 口径；记忆卡 5 个指标合成一个 tooltip）；访问（8 种会话状态、3 种操作效果、协议 / 模式、输出已截断、目标全名）；CMDB（active/retired、修订号、来源 manual/discovered/imported、truncated）；项目（内置接入、近 7 天调用次数、路径全名、目录 / Git 徽标）；事件（来源状态含义、未读口径、事件类型是否通知、OA 待处理 / 已办、通知规则）。
+- 防再犯：`docs/design/frontend-layout.md` 新增「高效前端的布局要点」与 tooltip 规则（该用 / 不该用 / 键盘可达 / 不与原生 title 叠加）；`scripts/check_page_layout.py` 增查 `PageHeader` 必须走 `<Tooltip>`、`Tooltip.tsx` 保留 `role="tooltip"` 与 `aria-describedby`、`.tip-anchor` / `.tip-bubble` 样式存在。
+- 规格与验收：`events.page.md` 的页头 / 来源状态区 / 详情卡 / Tooltip 样式行更新；`events.feature.md` 新增「补充说明走 tooltip」场景；`docs/events/acceptance.md` 记录实测。
+
 ## 0.13.3 - 2027-01-01
 
 修订 /ui 页面外壳与布局（补丁，随下一版发布）。工具、知识库、访问、CMDB、项目、事件六页同时存在同一个问题：顶部三行页头（eyebrow + 标题 + 用途说明，约 93px）右侧空着；`.page` 居中限宽 1240px（工具页 1180），1728 宽的窗口里左右各空出约 216px，内容里的网格和详情卡也跟着变窄。

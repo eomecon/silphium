@@ -78,6 +78,22 @@
 - 截图（会话 `.playwright-cli/`）：`final-{tools,knowledge,access,cmdb,projects,events}.png`、`final-events-detail.png`、`final-access-detail.png`、`final-cmdb-detail.png`。
 - 门禁：`python3 scripts/check_page_layout.py` → `OK: 页面外壳符合布局约定`；`check_frontend_bdd.py` → `OK: 前端 BDD 断言可判定`；`npm --prefix web run build` 通过。
 
+## 0.13.4 tooltip 修订（2027-01-01 14:2x UTC+8）
+
+延续布局修订，把低频补充信息从常驻文字改为统一 tooltip，页头进一步变轻：
+
+- 页头（10 个使用 `PageHeader` 的页面）：`.page-head` 只剩「标题 + `.page-help` 问号按钮 + 右侧槽」，高 43px（工具页 53px，含右侧标签页）；用途说明进 `.tip-bubble`（悬停 260ms / 聚焦立即出现，Esc 关闭）。实测 10 页：`page-help.focus()` 后 `.tip-bubble` 出现、文本为用途说明（如事件「钉钉私聊、群聊（含 @我）…」），派发 Escape 后关闭。
+- 交互实测（Playwright，`tip-bubble` 文本）：
+  - 事件：来源徽标「已连接」→「已连接：dws 监听进程运行中，新事件实时入账」；详情「通知」值 → 通知规则说明；列表类型徽标、OA 待处理 / 已办、未读计数同款 tooltip。
+  - 访问：列表状态「已取消」→「已取消：执行前被取消」；协议、效果徽标、输出已截断、目标全名同理。
+  - CMDB：`rev 1` →「修订号：每次写操作 +1，当前是第 1 版」；active / retired、来源 manual / discovered / imported、truncated 同理。
+  - 项目：内置接入徽标 →「silphium-repo 内置接入：MCP 与技能都已注册」；列表路径 `~/code/github/eomecon/dsh-skills` → 完整路径 `/Users/hoofor/code/github/eomecon/dsh-skills`（原 button 原生 `title` 已移除，避免双气泡）。
+  - 知识库：KPI「记忆总数」→「知识库里的记忆总条数：已入册 + 待确认 + 已过期」；记忆卡 5 个指标合并为整行一个 tooltip，不再逐个挂 `title`。
+  - 工具：Skill / MCP 徽标、传输方式、启用状态、来源 / 路径 / endpoint 全文。
+  - 侧栏：导航项「工作区」→「工作区：和 Silphium 对话」，气泡在侧栏右侧（rect 60,92）；展开侧栏 200px 时导航项仍 184px 满宽。
+- 截图（会话 `.playwright-cli/`）：`page-2027-01-01T06-19-34-310Z.png`（事件页头 tooltip）、`tip-kb.png` / `tip-kb-tall.png`（KPI 口径与两列记忆）、`tip-tools.png`。
+- 门禁：`python3 scripts/check_page_layout.py` → `OK: 页面外壳符合布局约定`；`check_frontend_bdd.py` → `OK: 前端 BDD 断言可判定`；`npm --prefix web run build` 通过。
+
 ## 未做 / 待实测
 
 - **真实 dws 端到端**：本机装 `dws`（`dingtalk-workspace-cli`）并 `dws auth login` 后，按 A1–A15 逐项跑真实钉钉事件；据实样校正 `internal/events/normalize.go` 里的字段候选与 `listener.go` 的命令参数（`+listen-im` / `event consume` / `+messages-send` / `contact user get-self` / `mail mailbox list`）。

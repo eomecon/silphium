@@ -2,13 +2,13 @@
 
 产品说明与开发设计见 [events.md](events.md)。使用端：仅 PC 网页（现有 Web UI 的左侧栏新增「事件」，路由 `/ui/events`）。
 
-页面外壳沿用共享 `.page`（铺满主区、不再居中限宽，见 `docs/design/frontend-layout.md`）与 `PageHeader` 单行页头：标题「事件」+ 一句来源说明在左，未读计数在右。宽屏（> 960px）：主区左右双栏——左列工具条 + 事件列表，右列详情卡；两列都可滚动，左列面板 `position: sticky` 贴顶（照 `.access-layout` / `.access-list-panel` 的既有做法）。≤ 960px：主区改为上下单列（工具条、事件列表在上，详情卡在下），来源状态区自然折成单列。
+页面外壳沿用共享 `.page`（铺满主区、不再居中限宽，见 `docs/design/frontend-layout.md`）与 `PageHeader` 单行页头：标题「事件」+ 问号按钮（悬停或聚焦弹出页面用途 tooltip）在左，未读计数在右。宽屏（> 960px）：主区左右双栏——左列工具条 + 事件列表，右列详情卡；两列都可滚动，左列面板 `position: sticky` 贴顶（照 `.access-layout` / `.access-list-panel` 的既有做法）。≤ 960px：主区改为上下单列（工具条、事件列表在上，详情卡在下），来源状态区自然折成单列。
 
 ## 结构层
 
 ```mermaid
 flowchart TB
-  P["事件页 /ui/events"] --> H["页头 PageHeader：标题「事件」 + 一句来源说明 + 未读计数（右）"]
+  P["事件页 /ui/events"] --> H["页头 PageHeader：标题「事件」 + 问号（用途 tooltip） + 未读计数（右）"]
   P --> S["来源状态区：im / oa / mail 三张来源卡"]
   P --> N["提示条：dws 未安装 / 未登录时出现"]
   P --> M["主区（>960px 左右双栏；≤960px 上下单列）"]
@@ -47,12 +47,12 @@ flowchart TB
 
 | 区域 | 有什么 | 关键约束 |
 |------|--------|----------|
-| 页头 | `PageHeader` 单行：左侧标题「事件」+ 一句来源说明（钉钉私聊、群聊、OA 审批、新邮件实时入账）同一基线；右侧槽放未读计数「未读 N」 | 不写 eyebrow；未读 N 用 `font-variant-numeric: tabular-nums`；N 为 0 时不显示计数；窄屏（≤ 820px）右侧槽换行到标题下方、左对齐 |
-| 来源状态区 | 三张来源卡：来源名（钉钉 IM / OA 审批 / 新邮件）、状态徽标、原因文字、最近事件时间、「暂停 / 恢复」按钮 | 状态不只靠颜色：徽标有文字；已连接 = good、等待登录 = warn、已断开 = bad、已暂停 = 中性；原因文字在徽标旁边或下一行；「暂停 / 恢复」是 `<button>`，`disabled` 时说明原因 |
+| 页头 | `PageHeader` 单行：左侧标题「事件」+ 问号按钮（悬停或聚焦弹出 tooltip，内容是页面用途：钉钉私聊、群聊、OA 审批、新邮件实时入账）；右侧槽放未读计数「未读 N」（tooltip 说明未读口径） | 不写 eyebrow；用途说明不常驻，收在 tooltip；未读 N 用 `font-variant-numeric: tabular-nums`；N 为 0 时不显示计数；窄屏（≤ 820px）右侧槽换行到标题下方、左对齐 |
+| 来源状态区 | 三张来源卡：来源名（钉钉 IM / OA 审批 / 新邮件）、状态徽标（悬停 / 聚焦 tooltip 说明该状态含义）、原因文字、最近事件时间、「暂停 / 恢复」按钮 | 状态不只靠颜色：徽标有文字；已连接 = good、等待登录 = warn、已断开 = bad、已暂停 = 中性；原因文字在徽标旁边或下一行；「暂停 / 恢复」是 `<button>`，`disabled` 时说明原因 |
 | 提示条 | dws 未安装 / 未登录时的可操作提示（去哪装、去哪登录）+ 链接按钮「前往平台集成下载」/「前往平台集成登录」 | 仅在存在 `waiting_login` 或「未找到 dws」的 `disconnected` 时出现；用 `.notice.notice-action` 样式（左右排布，窄屏换行）；链接跳到 `/ui/settings/integrations` |
 | 工具条 | 状态胶囊组（全部 / 未读 / 已读 / 已忽略）、来源下拉、类型下拉、搜索框 | 状态胶囊用 `aria-pressed`；下拉有中文 label；搜索框 `type="search"`、占位文案「搜索标题、正文、发送人…」 |
 | 事件列表 | 每行：未读点 + 类型徽标 + 标题 + 发送人 / 会话 + 相对或绝对时间；底部「加载更多」按钮 / 「没有更多了」；加载中骨架或文字 | 用 `<ol>` + `<li>`，每行是 `<button>`（可键盘操作），选中行 `aria-current="true"`；未读不只靠颜色：未读点 + 标题加粗 + 视觉隐藏的「未读」文字；标题用 `InlineMarkdown` 行内渲染：去掉开头的 `#### ` 等标题标记，`<font color>` 按该颜色显示，`<br>` 换行，其余未知标签当文本；不显示原始 `####` / `<font` 字样；空态文案见下 |
-| 详情卡 | 标题、来源 / 类型、发送人（名 + 稳定 ID 可省略）、会话、事件时间、正文（Markdown 渲染）、通知状态（未发送 / 已发送 + 时间 / 失败 + 原因）、审批状态（待处理 / 已办，仅 oa_approval）、操作按钮「标为已读 / 标为未读」「忽略 / 取消忽略」 | 未选中时显示空态提示「从左侧选一条事件查看详情」；标题同列表用 `InlineMarkdown`；正文用 `.md-content` 渲染 Markdown（标题、分隔线、无序 / 有序列表、加粗、斜体、行内代码、链接、`<font color>` 着色、`<br>` 换行；其它 HTML 标签当文本显示），空正文显示「（无正文）」；正文容器 `overflow-wrap: anywhere`、`max-height` 内可滚、可选中复制；元信息用 key-value 行，宽屏（≥ 1500px）排成两对一行（4 列）；忽略/已读按钮按当前状态切换文案与动作；`aria-live="polite"` 报「已标为已读」等结果 |
+| 详情卡 | 标题、来源 / 类型（徽标 tooltip 解释该类型与是否通知）、发送人（名 + 稳定 ID 可省略）、会话、事件时间、正文（Markdown 渲染）、通知状态（未发送 / 已发送 + 时间 / 失败 + 原因；值带 tooltip 说明通知规则）、审批状态（待处理 / 已办，仅 oa_approval；徽标 tooltip 解释）、操作按钮「标为已读 / 标为未读」「忽略 / 取消忽略」 | 未选中时显示空态提示「从左侧选一条事件查看详情」；标题同列表用 `InlineMarkdown`；正文用 `.md-content` 渲染 Markdown（标题、分隔线、无序 / 有序列表、加粗、斜体、行内代码、链接、`<font color>` 着色、`<br>` 换行；其它 HTML 标签当文本显示），空正文显示「（无正文）」；正文容器 `overflow-wrap: anywhere`、`max-height` 内可滚、可选中复制；元信息用 key-value 行，宽屏（≥ 1500px）排成两对一行（4 列）；忽略/已读按钮按当前状态切换文案与动作；`aria-live="polite"` 报「已标为已读」等结果 |
 | 吐司 | 请求失败的提示（沿用 `Toasts.tsx`） | `role="alert"`；内容带服务端 `error` 文本 |
 
 ### 空态与失败态文案
@@ -74,7 +74,8 @@ flowchart TB
 | 用途 | 值 |
 |------|----|
 | 页面外边距 | 沿用共享 `.page`：`width:100%; max-width:none; margin:0; padding:16px 24px 32px;`（铺满主区，不再限宽居中）；窄屏 ≤ 820px 改为 `padding:16px;`，≤ 480px 改为 `padding:12px;` |
-| 页头 | `PageHeader`：`.page-head` 单行 `display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 24px; padding-bottom:12px;`、底边 `1px solid var(--border)`；`.page-head-main` 内标题 20px / 600 与说明 `var(--muted)` 12px 同基线；右侧 `.page-status` 为 `display:flex; gap:8px; justify-content:flex-end;`；窄屏 ≤ 820px 换行左对齐 |
+| 页头 | `PageHeader`：`.page-head` 单行 `display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 24px; padding-bottom:12px;`、底边 `1px solid var(--border)`；`.page-head-main` 内标题 20px / 600 与问号按钮 `.page-help` 同一行，说明文字在 tooltip 气泡 `.tip-bubble` 内（12px）；右侧 `.page-status` 为 `display:flex; gap:8px; justify-content:flex-end;`；窄屏 ≤ 820px 换行左对齐 |
+| Tooltip | `Tooltip.tsx`：`role="tooltip"`、`aria-describedby` 关联触发器，悬停延迟约 260ms、聚焦立即显示，Esc / 滚动 / 失焦关闭，`position:fixed` 气泡在视口内夹紧并翻转；`.tip-bubble` 统一为 `var(--toast-bg)` 底、`1px solid var(--border-strong)` 边框、圆角 8px、padding 8px 12px、12px 字、`pointer-events:none`；纯文本触发器加 `.has-tip`（虚线下划线） |
 | 来源状态区 | `display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px; margin-top:16px` |
 | 来源卡 | 背景 `var(--panel)`、边框 `1px solid var(--border)`、圆角 12px、padding `12px 16px` |
 | 状态徽标 | 已连接：字 `var(--good)` + 边 `var(--good-border)`；等待登录 / 已暂停：字 `var(--warn)` + 边 `var(--warn-border)`；已断开：字 `var(--bad)` + 边 `var(--bad-border)`；底色 `var(--panel-2)`，圆角 12px，12px（无 `--good-soft` 变量，不用）|

@@ -16,6 +16,7 @@ import { InlineMarkdown, Markdown } from "../components/Markdown";
 import { useToast } from "../components/Toasts";
 import { fmtDateTime } from "../constants";
 import { PageHeader } from "../components/PageHeader";
+import { Tooltip } from "../components/Tooltip";
 
 const SOURCE_LABELS: Record<string, string> = { im: "钉钉 IM", oa: "OA 审批", mail: "新邮件" };
 
@@ -26,6 +27,17 @@ const KIND_LABELS: Record<string, string> = {
   oa_approval: "待我审批",
   mail: "新邮件",
 };
+
+const KIND_TIPS: Record<string, string> = {
+  im_private: "私聊消息：发给我的单聊，命中规则会通过 dws 通知本人",
+  im_group_at: "群聊 @我：群里点到我的消息，命中规则会通知本人",
+  im_group: "群聊消息：群里没 @我，只入账，不通知",
+  oa_approval: "待我审批：OA 里等我处理的审批任务",
+  mail: "新邮件：邮箱里收到的新邮件",
+};
+
+const NOTIFY_TIP =
+  "通知规则：私聊、群聊 @我、待审批 OA 与新邮件按规则经 dws 发到本人钉钉；群聊没 @我 只入账不通知；已忽略的不通知；发送失败不重发。";
 
 const KIND_OPTIONS: { value: string; label: string }[] = [
   { value: "", label: "全部类型" },
@@ -55,6 +67,13 @@ const STATE_TONE: Record<string, string> = {
   waiting_login: "warn",
   disconnected: "bad",
   paused: "warn",
+};
+
+const STATE_TIPS: Record<string, string> = {
+  connected: "已连接：dws 监听进程运行中，新事件实时入账",
+  waiting_login: "等待登录：dws 还没登录，到平台集成页登录后会自动重连",
+  disconnected: "已断开：监听进程退出，gateway 会按退避间隔重试",
+  paused: "已暂停：暂停期间的新事件不入账，已有事件保留；点「恢复」继续",
 };
 
 function errorText(error: unknown): string {
@@ -196,7 +215,11 @@ export function EventsPage() {
             钉钉私聊、群聊（含 @我）、待我审批的 OA 与新邮件实时入账；命中通知规则的经 dws 发到你的钉钉。此页只积累，不回复任何人。
         </>}
         right={
-          unread > 0 ? <span className="events-unread-count">未读 {unread}</span> : undefined
+          unread > 0 ? (
+            <Tooltip content="未读事件数：还没标为已读或已忽略的事件">
+              <span className="events-unread-count">未读 {unread}</span>
+            </Tooltip>
+          ) : undefined
         }
       />
 
@@ -242,7 +265,9 @@ export function EventsPage() {
             <div key={s.source} className="events-source-card">
               <div className="events-source-head">
                 <span className="events-source-name">{SOURCE_LABELS[s.source] ?? s.source}</span>
-                <span className={`badge ${STATE_TONE[s.state] ?? ""}`}>{STATE_LABELS[s.state] ?? s.state}</span>
+                <Tooltip content={STATE_TIPS[s.paused ? "paused" : s.state] ?? s.state}>
+                  <span className={`badge ${STATE_TONE[s.state] ?? ""}`}>{STATE_LABELS[s.state] ?? s.state}</span>
+                </Tooltip>
               </div>
               {s.detail && <div className="events-source-detail">{s.detail}</div>}
               <div className="events-source-foot">
@@ -367,7 +392,9 @@ export function EventsPage() {
                           <span className="events-item-time">{fmtDateTime(ev.occurred_at)}</span>
                         </span>
                         <span className="events-item-meta">
-                          <span className="events-kind-badge">{KIND_LABELS[ev.kind] ?? ev.kind}</span>
+                          <Tooltip content={KIND_TIPS[ev.kind] ?? ev.kind} focusable={false}>
+                            <span className="events-kind-badge">{KIND_LABELS[ev.kind] ?? ev.kind}</span>
+                          </Tooltip>
                           <span className="events-item-who">
                             {ev.sender_name || "—"}
                             {ev.conversation_name && ev.conversation_name !== ev.sender_name
@@ -404,9 +431,19 @@ export function EventsPage() {
                     <h2>
                       <InlineMarkdown content={detail.title || "（无标题）"} />
                     </h2>
-                    <span className="events-kind-badge">{KIND_LABELS[detail.kind] ?? detail.kind}</span>
-                    {detail.oa_state === "pending" && <span className="badge warn">待处理</span>}
-                    {detail.oa_state === "done" && <span className="badge">已办</span>}
+                    <Tooltip content={KIND_TIPS[detail.kind] ?? detail.kind}>
+                      <span className="events-kind-badge">{KIND_LABELS[detail.kind] ?? detail.kind}</span>
+                    </Tooltip>
+                    {detail.oa_state === "pending" && (
+                      <Tooltip content="待处理：OA 审批还在等我办理">
+                        <span className="badge warn">待处理</span>
+                      </Tooltip>
+                    )}
+                    {detail.oa_state === "done" && (
+                      <Tooltip content="已办：OA 审批任务已完成、终止或转交">
+                        <span className="badge">已办</span>
+                      </Tooltip>
+                    )}
                   </div>
                   <div className="access-detail-sub">
                     <span>{SOURCE_LABELS[detail.source] ?? detail.source}</span>
@@ -462,7 +499,11 @@ export function EventsPage() {
                 <dt>事件时间</dt>
                 <dd>{fmtDateTime(detail.occurred_at)}</dd>
                 <dt>通知</dt>
-                <dd>{notifyLabel(detail)}</dd>
+                <dd>
+                  <Tooltip content={NOTIFY_TIP}>
+                    <span>{notifyLabel(detail)}</span>
+                  </Tooltip>
+                </dd>
                 {detail.oa_state && (
                   <>
                     <dt>审批状态</dt>

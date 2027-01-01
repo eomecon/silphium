@@ -16,6 +16,8 @@ Checks
      it with `margin: ... auto`.
   3. The base `.page` rule stays fluid (`width:100%; max-width:none`) and the
      base `.page-head` rule stays a wrapping row (not a column).
+  4. The page purpose stays in a tooltip: `PageHeader` renders `<Tooltip>`,
+     `Tooltip.tsx` keeps role/aria wiring, and `styles.css` keeps `.tip-*`.
 
 Usage: python3 scripts/check_page_layout.py   (exit 0 pass / 1 problems)
 """
@@ -29,6 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PAGES_DIR = ROOT / "web" / "src" / "pages"
 CSS_FILE = ROOT / "web" / "src" / "styles.css"
 HEADER_FILE = ROOT / "web" / "src" / "components" / "PageHeader.tsx"
+TOOLTIP_FILE = ROOT / "web" / "src" / "components" / "Tooltip.tsx"
 
 PAGE_WIDE_MIN_PX = 1600
 
@@ -106,9 +109,16 @@ def check_pages() -> list[str]:
         problems.append("缺少 web/src/components/PageHeader.tsx")
     else:
         hdr = HEADER_FILE.read_text(encoding="utf-8")
-        for token in ("page-head-main", "page-desc", "page-status"):
+        for token in ("page-head-main", "page-desc", "page-status", "<Tooltip"):
             if token not in hdr:
-                problems.append(f"PageHeader.tsx 缺少 {token}（页面三层结构被改动）")
+                problems.append(f"PageHeader.tsx 缺少 {token}（页面三层结构被改动；说明文字应走 Tooltip）")
+    if not TOOLTIP_FILE.exists():
+        problems.append("缺少 web/src/components/Tooltip.tsx")
+    else:
+        tip = TOOLTIP_FILE.read_text(encoding="utf-8")
+        for token in ('role="tooltip"', "aria-describedby"):
+            if token not in tip:
+                problems.append(f"Tooltip.tsx 缺少 {token}（tooltip 需可由键盘聚焦触发并关联触发器）")
     return problems
 
 
@@ -161,6 +171,9 @@ def check_css() -> list[str]:
             problems.append(".page-head 基础规则不能是 column（页头单行，窄屏才换行）")
         if "flex-wrap:wrap" not in compact:
             problems.append(".page-head 基础规则需要 flex-wrap:wrap（窄屏右侧槽换到标题下方）")
+    for token in (".tip-anchor{", ".tip-bubble{"):
+        if token not in re.sub(r"\s+", "", css):
+            problems.append(f"web/src/styles.css 缺少 {token[:-1]} 样式（统一 tooltip 气泡）")
     return problems
 
 

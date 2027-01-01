@@ -19,6 +19,7 @@ import {
 import { useDocumentVisible } from "../components/Toasts";
 import { fmtBytes, fmtDateTime } from "../constants";
 import { PageHeader } from "../components/PageHeader";
+import { Tooltip } from "../components/Tooltip";
 
 type Tone = "" | "good" | "warn" | "bad" | "active";
 
@@ -60,6 +61,23 @@ const EFFECT_META: Record<string, LabelMeta> = {
   read: { label: "只读", tone: "good" },
   write: { label: "写入", tone: "warn" },
   destructive: { label: "破坏性", tone: "bad" },
+};
+
+const STATUS_TIPS: Record<string, string> = {
+  pending: "待处理：会话已创建，还没有开始执行",
+  waiting_approval: "待审批：有人批准后才会执行",
+  active: "活跃：会话正在执行",
+  closed: "已结束：会话正常结束",
+  failed: "失败：执行没有成功，原因见事件时间线",
+  denied: "已拒绝：审批被拒绝，没有执行",
+  cancelled: "已取消：执行前被取消",
+  interrupted: "已中断：执行中途被打断",
+};
+
+const EFFECT_TIPS: Record<string, string> = {
+  read: "只读：不改变数据",
+  write: "写入：会修改数据",
+  destructive: "破坏性：可能删除数据或不可逆",
 };
 
 const PROTOCOL_LABELS: Record<string, string> = {
@@ -340,14 +358,21 @@ function SessionItem({
       onClick={() => onSelect(session.key)}
     >
       <div className="access-item-head">
-        <span className="access-item-target" title={`${info.label} · ${session.target_key}`}>
-          {info.label}
-        </span>
-        <span className={badgeClass(status.tone)}>{status.label}</span>
+        <Tooltip content={`${info.label} · ${session.target_key}`} focusable={false}>
+          <span className="access-item-target">{info.label}</span>
+        </Tooltip>
+        <Tooltip content={STATUS_TIPS[session.status] ?? status.label} focusable={false}>
+          <span className={badgeClass(status.tone)}>{status.label}</span>
+        </Tooltip>
       </div>
       <div className="access-item-cmd">{sessionOperation(session)}</div>
       <div className="access-item-meta">
-        <span>{labelFrom(PROTOCOL_LABELS, session.protocol)}</span>
+        <Tooltip
+          content={`协议 / 模式：${labelFrom(PROTOCOL_LABELS, session.protocol)} / ${labelFrom(MODE_LABELS, session.mode)}`}
+          focusable={false}
+        >
+          <span>{labelFrom(PROTOCOL_LABELS, session.protocol)}</span>
+        </Tooltip>
         <span>·</span>
         <span>{session.actor || "—"}</span>
         <span>·</span>
@@ -786,9 +811,17 @@ export function AccessPage() {
                 <div className="access-detail-title-wrap">
                   <div className="access-detail-title">
                     <h2>{target.label}</h2>
-                    <span className={badgeClass(status.tone)}>{status.label}</span>
-                    <span className={badgeClass(effect.tone)}>{effect.label}</span>
-                    {selected.truncated && <span className="badge warn">输出已截断</span>}
+                    <Tooltip content={STATUS_TIPS[selected.status] ?? status.label}>
+                      <span className={badgeClass(status.tone)}>{status.label}</span>
+                    </Tooltip>
+                    <Tooltip content={EFFECT_TIPS[selected.effect] ?? effect.label}>
+                      <span className={badgeClass(effect.tone)}>{effect.label}</span>
+                    </Tooltip>
+                    {selected.truncated && (
+                      <Tooltip content="输出超过展示上限：这里只显示前一部分，完整记录见会话录像与事件时间线">
+                        <span className="badge warn">输出已截断</span>
+                      </Tooltip>
+                    )}
                   </div>
                   <div className="access-detail-sub">
                     <code>{selected.key}</code>

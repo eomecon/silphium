@@ -16,6 +16,7 @@ import {
 } from "../api/sdlc";
 import { fmtDateTime } from "../constants";
 import { PageHeader } from "../components/PageHeader";
+import { Tooltip } from "../components/Tooltip";
 
 type ToolTab = "skill" | "mcp";
 
@@ -185,7 +186,9 @@ function SkillCard({
           <h2>{skill.name || skill.key}</h2>
           <span className="tools-card-key">{skill.key}</span>
         </div>
-        <span className="badge active">Skill</span>
+        <Tooltip content="Skill 技能包：安装后在机器人配置里绑定，对话中按需加载">
+          <span className="badge active">Skill</span>
+        </Tooltip>
       </div>
       <p className={`tools-card-desc${skill.description ? "" : " muted"}`}>
         {skill.description || "暂无简介"}
@@ -193,15 +196,17 @@ function SkillCard({
       <div className="tools-meta">
         <div className="tools-meta-row">
           <span className="tools-meta-label">来源</span>
-          <span className="tools-meta-value" title={skill.source_path || skill.source}>
-            {skill.source || skill.source_path || "本地"}
-          </span>
+          <Tooltip content={skill.source_path || skill.source || "本地"}>
+            <span className="tools-meta-value">
+              {skill.source || skill.source_path || "本地"}
+            </span>
+          </Tooltip>
         </div>
         <div className="tools-meta-row">
           <span className="tools-meta-label">路径</span>
-          <code className="tools-meta-value" title={skill.path}>
-            {skill.path || "—"}
-          </code>
+          <Tooltip content={skill.path || "—"}>
+            <code className="tools-meta-value">{skill.path || "—"}</code>
+          </Tooltip>
         </div>
         <div className="tools-meta-row">
           <span className="tools-meta-label">绑定 Bot</span>
@@ -256,18 +261,33 @@ function MCPCard({
           <span className="tools-card-key">{server.key}</span>
         </div>
         <div className="tools-card-badges">
-          <span className="badge tools-transport-badge">{transportLabel(server.transport)}</span>
-          <span className={`badge ${server.enabled ? "active" : ""}`}>
-            {server.enabled ? "已启用" : "已停用"}
-          </span>
+          <Tooltip
+            content={
+              TRANSPORT_OPTIONS.find((option) => option.value === server.transport)?.desc ??
+              "MCP 传输方式"
+            }
+          >
+            <span className="badge tools-transport-badge">{transportLabel(server.transport)}</span>
+          </Tooltip>
+          <Tooltip
+            content={
+              server.enabled
+                ? "已启用：Agent 可调用这个 MCP 服务"
+                : "已停用：保留配置，但 Agent 不会调用"
+            }
+          >
+            <span className={`badge ${server.enabled ? "active" : ""}`}>
+              {server.enabled ? "已启用" : "已停用"}
+            </span>
+          </Tooltip>
         </div>
       </div>
       <p className={`tools-card-desc${server.description ? "" : " muted"}`}>
         {server.description || "暂无简介"}
       </p>
-      <code className="tools-endpoint" title={endpoint(server)}>
-        {endpoint(server) || "—"}
-      </code>
+      <Tooltip content={endpoint(server) || "—"}>
+        <code className="tools-endpoint">{endpoint(server) || "—"}</code>
+      </Tooltip>
       <div className="tools-meta tools-meta-inline">
         <span>环境变量 {envCount}</span>
         <span>请求头 {headerCount}</span>

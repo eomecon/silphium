@@ -130,8 +130,15 @@ flowchart TD
     Given 浏览器窗口宽 1728px（侧栏收起）
     When 打开 /ui/events
     Then 页面内容区铺满主栏，左右没有居中的大块留白
-    And 页头只占一行：标题与来源说明在左，未读计数在右
+    And 页头只占一行：标题与用途问号在左，未读计数在右
     And 页面无横向滚动
+
+  Scenario: 补充说明走 tooltip
+    Given 打开 /ui/events
+    When 鼠标悬停或键盘聚焦页头标题旁的问号按钮
+    Then 弹出 tooltip 显示页面用途说明，页头本身不常驻这段文字
+    And 按 Esc 后 tooltip 消失
+    And 聚焦或悬停「尚未通知」与来源状态徽标时，tooltip 说明它的含义
 
 ### 来源状态与暂停
 
