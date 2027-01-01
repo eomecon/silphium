@@ -1,6 +1,6 @@
 # 平台集成（integrations）
 
-- [integrations.md](integrations.md) — 产品说明 + 开发设计（0.13.0；2027-01-01 修订：退出登录 R11）
+- [integrations.md](integrations.md) — 产品说明 + 开发设计（0.13.0；0.15.0 修订：退出登录 R11、登录态失效提示 R12）
 - [integrations.feature.md](integrations.feature.md) — 行为场景
 - [integrations.page.md](integrations.page.md) — 页面三层（集成页 `/ui/settings/integrations` + 首页引导 `/ui/`）
 

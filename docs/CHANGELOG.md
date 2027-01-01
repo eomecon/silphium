@@ -2,13 +2,16 @@
 
 ## 0.15.0 - 2027-01-01
 
-平台集成新增「退出登录」：在设置 → 平台集成页点「退出登录」并确认后，清除本机钉钉登录态，事件收件箱停止监听、本机不再接收钉钉消息，已有事件与研判一条不动；重新点「登录钉钉」成功后监听恢复。（特性，尚未打 tag 发布。）
+平台集成新增「退出登录」：在设置 → 平台集成页点「退出登录」并确认后，清除本机钉钉登录态，事件收件箱停止监听、本机不再接收钉钉消息，已有事件与研判一条不动；重新点「登录钉钉」成功后监听恢复。同时补上登录态失效提示（登录过期无法刷新时页面改为「需要重新登录」并可重新发起登录）、dws / npm 探测覆盖 nvm 目录、npm 失败原因提取，并修正 doctor 对 0036 新表 / 新索引的误报。
 
 - 后端 `internal/integrations`：`Service.Logout`（先取消等待中的登录任务；未安装 / 未登录幂等返回；否则 30 秒超时运行固定 `dws auth logout`；成功清探测缓存、登录任务归零、调 `OnLoggedOut`；失败 `ErrLogoutFailed`）；新增 `Options.OnLoggedOut`。
 - 事件收件箱 `internal/events`：`HaltForLogout` 停全部监听并等待退出，未暂停来源置 `waiting_login` +「已退出登录：在平台集成页点「登录钉钉」恢复接收」，`halted` 后不重试、`Reconnect` 也不重起；`ResumeAfterLogin` 清 `halted` 后重连；暂停来源保持 `paused`。
 - gateway：`POST /api/integrations/{id}/logout` → 200 `{"item": Integration}`；未知 id 404；退出失败 502 `{"error":"退出登录失败：<原因>"}`；`OnAuthorized → ResumeAfterLogin`、`OnLoggedOut → HaltForLogout`。
+- 登录态失效提示（R12）：`events.Service.AuthStale()` 识别「dws 探到已登录但监听已因认证失败停在等待登录」；集成视图带 `reauth_required=true` 时徽标改「需要重新登录」、账号标「（登录已失效）」、主按钮改「重新登录」，首页引导卡同步显示；此时 `POST /api/integrations/{id}/login` 不再因 `logged_in=true` 短路。主动退出登录造成的等待登录不算失效。
+- 探测与安装：dws / npm 路径探测覆盖 nvm 目录（`$NVM_BIN`、`$NVM_DIR`、`$XDG_CONFIG_HOME/nvm`、`~/.nvm`、`~/.config/nvm` 下 `versions/node/*/bin`，新版本优先），npm 优先用 nvm 的，dws / npm 子进程 PATH 前置 dws 所在目录；npm 失败原因取输出里的 `Error:` 行。
+- doctor：schema 必查表 / 索引补上 0036 新增的 `event_item_conv`、`event_message`、`event_maintenance` 及其索引（`triage_case_event_idx` 等），不再误报 schema 不完整。
 - Web：已登录区「退出登录」次按钮 + 二次确认框（「取消」/「确认退出」、Esc / 遮罩关闭、确认中「退出中…」、失败框内提示）；成功后状态变未登录、吐司「已退出钉钉登录」。
-- 规格：integrations 三层同步（R11 + 开发设计「退出登录修订」+ 7 条场景 + 页面确认框）、验收记录、`_index.md` 任务清单。
+- 规格：integrations 三层同步（R11 + 开发设计「退出登录修订」+ 7 条场景 + 页面确认框；R12 登录态失效提示）、验收记录、`_index.md` 任务清单。
 
 ## 0.14.0 - 2027-01-01
 

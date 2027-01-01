@@ -1,6 +1,6 @@
 # 平台集成（integrations）：在网页上装好并登录钉钉（dws）
 
-记录日期 2027-01-01。行为场景见同目录 [integrations.feature.md](integrations.feature.md)，页面三层见 [integrations.page.md](integrations.page.md)，计划索引见 [_index.md](_index.md)。对应版本：**0.13.0**；2027-01-01 修订：新增退出登录（R11、接口 `POST /api/integrations/{id}/logout`，随下一版发布）；同日再修订：登录态失效提示（R12、`reauth_required`）、nvm 目录探测与 npm 失败原因提取。
+记录日期 2027-01-01。行为场景见同目录 [integrations.feature.md](integrations.feature.md)，页面三层见 [integrations.page.md](integrations.page.md)，计划索引见 [_index.md](_index.md)。对应版本：**0.13.0**（2027-01-01 修订，随 0.15.0 发布）：新增退出登录（R11、接口 `POST /api/integrations/{id}/logout`）；同日再修订：登录态失效提示（R12、`reauth_required`）、nvm 目录探测与 npm 失败原因提取。
 
 ## 产品说明
 
