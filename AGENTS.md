@@ -36,11 +36,12 @@ make check     # pre-commit: fmt-check + vet + test + lint
 
 ## Release cadence
 
-Daily changes still land as versioned commits with a `docs/CHANGELOG.md` heading, but do not
-tag or publish every version: accumulate a few versions, then release together (or when the
-user asks explicitly). Tagging (`v<ver>`), building multi-platform artifacts, uploading to
-GitHub / Gitee / GitCode, and switching the live gateway (`make update-local`) happen only
-at that point.
+Major (feature) versions — a new `0.x.0` / `x.0.0` heading in `docs/CHANGELOG.md` — are
+released directly once done: tag (`v<ver>`), build multi-platform artifacts, upload to
+GitHub / Gitee / GitCode, and switch the live gateway (`make update-local`). Revision
+(patch) versions — `x.y.z` with `z > 0` — accumulate: daily changes land as versioned
+commits with a `docs/CHANGELOG.md` heading, and several patches are released together (or
+when the user asks explicitly).
 
 ## Key Design Decisions
 
