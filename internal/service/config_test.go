@@ -448,3 +448,75 @@ func TestConfigPath(t *testing.T) {
 		t.Errorf("ConfigPath parent = %s, want .silphium", filepath.Dir(path))
 	}
 }
+
+func TestRepoConfigValidate(t *testing.T) {
+	if err := (RepoConfig{}).Validate(); err != nil {
+		t.Errorf("empty repo config should be valid: %v", err)
+	}
+	tooMany := make([]string, 11)
+	for i := range tooMany {
+		tooMany[i] = "/tmp/p"
+	}
+	if err := (RepoConfig{ScanRoots: tooMany}).Validate(); err == nil {
+		t.Errorf("11 scan_roots should be rejected")
+	}
+	if err := (RepoConfig{ScanRoots: []string{"~/code", "  "}}).Validate(); err == nil {
+		t.Errorf("blank scan_root should be rejected")
+	}
+	if err := (RepoConfig{ScanRoots: make([]string, 10)}).Validate(); err == nil {
+		t.Errorf("blank scan_roots should be rejected")
+	}
+	ten := make([]string, 10)
+	for i := range ten {
+		ten[i] = "/tmp/p"
+	}
+	if err := (RepoConfig{ScanRoots: ten}).Validate(); err != nil {
+		t.Errorf("10 scan_roots should be valid: %v", err)
+	}
+}
+
+func TestRepoConfigNormalized(t *testing.T) {
+	cases := []struct {
+		in    RepoConfig
+		depth int
+		roots []string
+	}{
+		{RepoConfig{}, 2, nil},
+		{RepoConfig{ScanDepth: 1}, 1, nil},
+		{RepoConfig{ScanDepth: -3}, 1, nil},
+		{RepoConfig{ScanDepth: 9}, 4, nil},
+		{RepoConfig{ScanRoots: []string{" ~/code ", "", "  ", "/tmp/x"}, ScanDepth: 3}, 3, []string{"~/code", "/tmp/x"}},
+	}
+	for _, c := range cases {
+		got := c.in.Normalized()
+		if got.ScanDepth != c.depth {
+			t.Errorf("%+v: depth = %d, want %d", c.in, got.ScanDepth, c.depth)
+		}
+		if !reflect.DeepEqual(got.ScanRoots, c.roots) {
+			t.Errorf("%+v: roots = %v, want %v", c.in, got.ScanRoots, c.roots)
+		}
+	}
+}
+
+func TestLoadConfigRepoSection(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	body := "[repo]\nscan_roots = [\"~/code/github/eomecon\"]\nscan_depth = 3\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if len(cfg.Repo.ScanRoots) != 1 || cfg.Repo.ScanRoots[0] != "~/code/github/eomecon" || cfg.Repo.ScanDepth != 3 {
+		t.Errorf("Repo = %+v", cfg.Repo)
+	}
+	bad := "[repo]\nscan_roots = [\"\"]\n"
+	if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(path); err == nil {
+		t.Errorf("LoadConfig should reject blank scan_root")
+	}
+}

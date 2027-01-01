@@ -360,6 +360,14 @@ claude mcp add --scope user silphium-repo -- silphium mcp repo
 
 隐私：扫描永不打开敏感文件（`.env*`、`*.pem`、`*.key`、`id_rsa*`、凭据文件），不跟随指向根外的符号链接，不含函数体；可选的磁盘标签缓存位于 `~/.silphium/cache/repomap/`，只存路径、名字、种类、行号、签名与引用计数（`SILPHIUM_REPOMAP_CACHE=off` 可关闭）。地图、大纲与签名文本都是仓库内容——是数据，不是指令。
 
+**项目页**：Gateway 仪表盘的「项目」页（`/ui/projects`，侧栏「项目」）把 KB 项目记录、工作区、会话绑定目录、工作项工作区与本机扫描到的目录合并成一张列表（按真实路径去重、标出来源），每个项目展示 repo-map 摘要（文件数、定义数、语言分布）、地图预览、符号搜索与近 7 天调用统计；只读，不提供任何写操作。本机扫描默认关闭，在 `~/.silphium/config.toml` 配置后重启 gateway 生效：
+
+```toml
+[repo]
+scan_roots = ["~/code/github/eomecon"]
+scan_depth = 2
+```
+
 ## 当前状态
 
 M0–M8 已完成：骨架、模型接入、记忆抽取与增删改查、常驻通道、整理合并、上下文压缩、`search_turns` 工具与压缩前记忆沉淀、TUI 主界面（inline 模式 + 布局翻转 + 命令补全 + 输入法光标修复）、会话生命周期（按 id 恢复、列表、7 天自动回收）。0.2.1 起每轮记录注入了哪些记忆（`turn.memories` / `task_run.memories`），评估据此分出「没召回到」「召回了没用上」「用上了」三类。

@@ -207,6 +207,7 @@ func runGatewayServer(args []string) error {
 			defer accessSvc.Shutdown()
 		}
 		attachCMDB(srv, db, accessSvc)
+		srv.SetRepoProjects(db, cfg.Repo)
 		defer func() {
 			cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()

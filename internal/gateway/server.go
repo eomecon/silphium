@@ -91,6 +91,9 @@ type Server struct {
 	// Configuration-item ledger (CMDB).
 	cmdb CMDBService
 
+	// 「项目」 page handler (read-only project list + repo-map previews).
+	repoProjects *repoProjectsHandler
+
 	// Authenticated proxy to the host-local database for remote clients.
 	dbProxy *dbProxy
 }
@@ -793,6 +796,19 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("DELETE /api/cmdb/links", s.handleCMDBRemoveLink)
 	mux.HandleFunc("POST /api/cmdb/seed", s.handleCMDBSeed)
 	mux.HandleFunc("GET /api/cmdb/export", s.handleCMDBExport)
+
+	// Projects (「项目」 page) API: read-only GET. The method-less patterns
+	// answer every other verb with 405 instead of falling through to "/".
+	mux.HandleFunc("GET /api/repo/projects", s.handleRepoProjects)
+	mux.HandleFunc("GET /api/repo/projects/summary", s.handleRepoProjectsSummary)
+	mux.HandleFunc("GET /api/repo/projects/map", s.handleRepoProjectsMap)
+	mux.HandleFunc("GET /api/repo/projects/search", s.handleRepoProjectsSearch)
+	for _, p := range []string{
+		"/api/repo/projects", "/api/repo/projects/summary",
+		"/api/repo/projects/map", "/api/repo/projects/search",
+	} {
+		mux.HandleFunc(p, handleRepoProjectsMethodNotAllowed)
+	}
 
 	// Access broker API.
 	mux.HandleFunc("GET /api/access/targets", s.handleAccessTargets)

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.10.0 - 2027-01-01
+
+这一版新增 Web「项目」页（只读）：把已经在 Silphium 里的项目目录放到一张列表里，并展示每个项目的 repo-map 覆盖、地图与符号预览和近 7 天调用情况。
+
+- **`internal/repomap`**：新增 `Summarize`——只统计不渲染（文件数、定义数、语言分布、跳过数、耗时、截断标记），复用同一套根解析、忽略规则、敏感文件规则与标签缓存。
+- **`internal/projects`**：新纯函数包——五类来源（KB 项目记录、工作区、会话绑定、工作项工作区、本机扫描）按规范化路径（展开 `~`、解析符号链接）合并去重，名称优先级「项目记录 > 工作区 > 目录名」；本机扫描找 git 目录（深度默认 2、上限 4；上限 500 个、2 秒预算；跳过隐藏目录 / `node_modules` / `vendor` / 符号链接）；repo-map 工具调用按会话绑定目录归属到项目，归不到的项目记「未归属」。
+- **`internal/store`**：四个只读查询 `ListWorkspaces` / `SessionBindings` / `WorkItemWorkspaces` / `DebugCallToolRows`（`debug_call` 只取近 7 天含 `silphium-repo` 的行）；无 schema 变更。
+- **Gateway API**（只读 GET）：`/api/repo/projects`（列表 + 未归属调用 + 内置接入状态）、`/api/repo/projects/summary`、`/api/repo/projects/map`（`tokens` / `focus`）、`/api/repo/projects/search`（`q` / `kind` / `limit` / `refs`）。详情接口只接受当前列表里的路径：不在列表 404、目录不存在 409、索引超时 504、非 GET 405。
+- **配置**：新增 `[repo]` 节——`scan_roots`（最多 10 个、每项非空，默认空 = 不扫描本机）、`scan_depth`（默认 2，范围 1–4）；改后重启 gateway 生效。
+- **Web「项目」页**：`/ui/projects`（侧栏「项目」、标题「项目 · Silphium Gateway」）——本地过滤、来源标签、目录不存在标记、内置接入 chip 与「复制外部接入命令」、repo-map 摘要、地图预览（tokens / focus）、符号搜索、近 7 天调用统计与未归属调用计数。
+- **文档与验收**：调研 / PRD / 技术设计见 `docs/spec/projects/`，走查证据见 `docs/projects/acceptance.md`；README 中英文同步。
+
 ## 0.9.0 - 2027-01-01
 
 这一版新增 repo-map（仓库地图）：给 coding agent 一个只读、本地计算、按预算裁剪的仓库骨架入口——三个 MCP 工具 + 同名 CLI + 自家 agent 自动接入。

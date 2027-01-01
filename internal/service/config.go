@@ -29,6 +29,52 @@ type Config struct {
 	// Embedding configuration (semantic recall). Zero value = BM25 only.
 	Embedding EmbeddingConfig `toml:"embedding"`
 	KB        KBConfig        `toml:"kb"`
+
+	// Repo configures the 「项目」 page's local project discovery.
+	Repo RepoConfig `toml:"repo"`
+}
+
+// RepoConfig configures local project discovery for the 「项目」 page.
+// ScanRoots are directories scanned for git worktrees (up to 10, each
+// non-empty, "~" expands to the home directory). ScanDepth is how many levels
+// below a root to look: 0 means the default 2, values are clamped to 1..4.
+type RepoConfig struct {
+	ScanRoots []string `toml:"scan_roots"`
+	ScanDepth int      `toml:"scan_depth"`
+}
+
+// Validate rejects malformed repo settings at config load time.
+func (r RepoConfig) Validate() error {
+	if len(r.ScanRoots) > 10 {
+		return fmt.Errorf("repo.scan_roots 最多 10 个（当前 %d）", len(r.ScanRoots))
+	}
+	for i, root := range r.ScanRoots {
+		if strings.TrimSpace(root) == "" {
+			return fmt.Errorf("repo.scan_roots[%d] 不能为空", i)
+		}
+	}
+	return nil
+}
+
+// Normalized returns a copy with roots trimmed and non-empty, and the depth
+// defaulted (0 → 2) and clamped to 1..4.
+func (r RepoConfig) Normalized() RepoConfig {
+	out := RepoConfig{ScanDepth: r.ScanDepth}
+	for _, root := range r.ScanRoots {
+		if s := strings.TrimSpace(root); s != "" {
+			out.ScanRoots = append(out.ScanRoots, s)
+		}
+	}
+	if out.ScanDepth == 0 {
+		out.ScanDepth = 2
+	}
+	if out.ScanDepth < 1 {
+		out.ScanDepth = 1
+	}
+	if out.ScanDepth > 4 {
+		out.ScanDepth = 4
+	}
+	return out
 }
 
 // EmbeddingConfig configures the semantic recall route. An empty model, or
@@ -487,6 +533,7 @@ func DefaultConfig() *Config {
 			LogFile:      filepath.Join(home, ".silphium", "gateway", "gateway.log"),
 		},
 		Embedding: EmbeddingConfig{Provider: "openai"},
+		Repo:      RepoConfig{ScanDepth: 2},
 		KB: KBConfig{Maintain: KBMaintainConfig{
 			Enabled:          false,
 			Apply:            false,
@@ -526,6 +573,9 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("invalid config: %w", err)
 	}
 	if err := cfg.KB.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid config: %w", err)
+	}
+	if err := cfg.Repo.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid config: %w", err)
 	}
 

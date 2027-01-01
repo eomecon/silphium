@@ -94,6 +94,9 @@ Gateway compresses tool outputs before forwarding to upstream:
   expose CMDB writes over MCP: cross-domain reads come through gateway-injected `TargetSource` /
   `DocLookup`, AI sessions get only the four read-only `cmdb_*` tools, and no CMDB API / MCP /
   event row may carry credentials, accounts or `secret_ref`.
+- Don't add write endpoints to the 「项目」 page (`/api/repo/projects*`): it is read-only, the
+  detail endpoints only accept paths from the current project list, and `internal/projects`
+  stays pure (no `store` / `gateway` imports).
 
 ## 编码完成后必须静默补齐 pre-commit
 

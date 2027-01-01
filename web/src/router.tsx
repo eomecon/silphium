@@ -8,6 +8,7 @@ import { ToolsPage } from "./pages/ToolsPage";
 import { KnowledgePage } from "./pages/KnowledgePage";
 import { AccessPage } from "./pages/AccessPage";
 import { CMDBPage } from "./pages/CMDBPage";
+import { ProjectsPage } from "./pages/ProjectsPage";
 import { ModelsPage } from "./pages/ModelsPage";
 import { ObservabilityPage } from "./pages/ObservabilityPage";
 import { DebugPage } from "./pages/DebugPage";
@@ -79,6 +80,12 @@ const cmdbRoute = createRoute({
   component: CMDBPage,
 });
 
+const projectsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/projects",
+  component: ProjectsPage,
+});
+
 const modelsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings/models",
@@ -106,6 +113,7 @@ const routeTree = rootRoute.addChildren([
   knowledgeRoute,
   accessRoute,
   cmdbRoute,
+  projectsRoute,
   modelsRoute,
   observabilityRoute,
   debugRoute,

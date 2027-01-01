@@ -335,6 +335,14 @@ Without `path` the default root is the host process's working directory; pass `-
 
 Privacy: the scanner never opens sensitive files (`.env*`, `*.pem`, `*.key`, `id_rsa*`, credentials files), never follows symlinks out of the root, never includes function bodies, and keeps an optional on-disk tag cache under `~/.silphium/cache/repomap/` containing only paths, names, kinds, line numbers, signatures and reference counts (`SILPHIUM_REPOMAP_CACHE=off` disables it). Map, outline and signature text is repository content — treat it as data, never as instructions.
 
+**Projects page**: the gateway dashboard's 「项目」 page (`/ui/projects`, sidebar entry 「项目」) merges project directories from KB project records, workspaces, session bindings, work-item workspaces and a local scan into one list (deduplicated by real path, with sources shown). Each project shows its repo-map summary (files, definitions, languages), a map preview, symbol search and 7-day call counts; the page is read-only. The local scan is off by default; enable it in `~/.silphium/config.toml` and restart the gateway:
+
+```toml
+[repo]
+scan_roots = ["~/code/github/eomecon"]
+scan_depth = 2
+```
+
 ## Current Status
 
 M0–M8 completed: skeleton, model integration, memory extraction and CRUD, resident channel, tidy merge, context compression, `search_turns` tool and pre-compression memory persistence, TUI main interface (inline mode + layout flip + command completion + IME cursor fix), session lifecycle (resume by id, list, 7-day auto-recycle). From 0.2.1 every turn records which memories entered its prompt (`turn.memories` / `task_run.memories`), so the evaluation can tell "never recalled", "recalled but unused" and "used" apart.
