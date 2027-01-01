@@ -94,6 +94,17 @@
 - 截图（会话 `.playwright-cli/`）：`page-2027-01-01T06-19-34-310Z.png`（事件页头 tooltip）、`tip-kb.png` / `tip-kb-tall.png`（KPI 口径与两列记忆）、`tip-tools.png`。
 - 门禁：`python3 scripts/check_page_layout.py` → `OK: 页面外壳符合布局约定`；`check_frontend_bdd.py` → `OK: 前端 BDD 断言可判定`；`npm --prefix web run build` 通过。
 
+## 0.13.5 内容优先清理（2027-01-01 14:3x UTC+8）
+
+延续布局与 tooltip 修订，去掉常驻说明和零值噪音（事件页本轮无改动，列表 / 详情保持 0.13.4 形态）：
+
+- 工具：工具条两条说明与新建 MCP 弹窗说明移除；标题旁 `?` 聚焦 tooltip 实测 `通过 silphium skill install <source> 安装，随后在机器人配置中绑定。`。
+- 项目：详情四个区块标题旁 `?`（repo-map 摘要 / 地图预览 / 符号搜索 / 近 7 天调用）聚焦依次弹出 4 条说明；页脚口径注、外部接入命令说明段、空态教程段不再出现。
+- 访问：状态筛选实测只渲染 5 个胶囊 `全部 13 / 失败 1 / 已拒绝 4 / 已取消 1 / 已结束 7`（零计数的待审批 / 活跃 / 待处理 / 已中断隐藏）；空态只剩一句标题。
+- 知识库：记忆卡指标实测只显示有值的 `注入 8 12/30 06:16`，五个 0 计数不再占位。
+- 六页可见「。；」整句扫描：清理后只剩数据与空态短句（`本次会话没有生成录像。`、`没有绑定 access 目标。`、`这个范围内没有登记关系。`）与工具描述（数据）。
+- 门禁：`python3 scripts/check_page_layout.py` → `OK: 页面外壳符合布局约定`；`check_frontend_bdd.py` → `OK: 前端 BDD 断言可判定`；`npm --prefix web run build` 通过。
+
 ## 未做 / 待实测
 
 - **真实 dws 端到端**：本机装 `dws`（`dingtalk-workspace-cli`）并 `dws auth login` 后，按 A1–A15 逐项跑真实钉钉事件；据实样校正 `internal/events/normalize.go` 里的字段候选与 `listener.go` 的命令参数（`+listen-im` / `event consume` / `+messages-send` / `contact user get-self` / `mail mailbox list`）。

@@ -17,6 +17,7 @@ import {
 import { fmtDateTime } from "../constants";
 import { PageHeader } from "../components/PageHeader";
 import { Tooltip } from "../components/Tooltip";
+import { HelpTip } from "../components/HelpTip";
 
 type ToolTab = "skill" | "mcp";
 
@@ -534,11 +535,15 @@ export function ToolsPage() {
           className="tools-panel"
         >
           <div className="tools-toolbar">
-            <div>
-              <div className="tools-toolbar-title">已安装 Skill</div>
-              <div className="tools-toolbar-desc">
-                通过 <code>silphium skill install &lt;source&gt;</code> 安装，随后在机器人配置中绑定。
-              </div>
+            <div className="tools-toolbar-title title-with-help">
+              已安装 Skill
+              <HelpTip
+                content={
+                  <>
+                    通过 <code>silphium skill install &lt;source&gt;</code> 安装，随后在机器人配置中绑定。
+                  </>
+                }
+              />
             </div>
             <Link to="/bots" className="btn small ghost">
               管理绑定
@@ -561,7 +566,7 @@ export function ToolsPage() {
             <div className="tools-empty">
               <div className="tools-empty-title">还没有安装 Skill</div>
               <p>
-                在终端执行 <code>silphium skill install &lt;repo-or-path&gt;</code> 安装技能包，安装后会出现在这里。
+                在终端执行 <code>silphium skill install &lt;repo-or-path&gt;</code> 安装。
               </p>
             </div>
           )}
@@ -583,11 +588,9 @@ export function ToolsPage() {
           className="tools-panel"
         >
           <div className="tools-toolbar">
-            <div>
-              <div className="tools-toolbar-title">MCP 服务</div>
-              <div className="tools-toolbar-desc">
-                启用的服务会写入 Agent CLI 会话配置，并随会话启动。
-              </div>
+            <div className="tools-toolbar-title title-with-help">
+              MCP 服务
+              <HelpTip content="启用的服务会写入 Agent CLI 会话配置，并随会话启动。" />
             </div>
             <button type="button" className="btn small primary" onClick={openCreate}>
               新建 MCP
@@ -610,7 +613,6 @@ export function ToolsPage() {
           {!mcpQuery.isLoading && !mcpQuery.isError && servers.length === 0 && (
             <div className="tools-empty">
               <div className="tools-empty-title">还没有配置 MCP 服务</div>
-              <p>添加本地 stdio 服务或远程 HTTP / SSE / WebSocket 服务，启用后 Agent 即可调用其工具。</p>
               <button type="button" className="btn primary" onClick={openCreate}>
                 新建 MCP
               </button>
@@ -643,9 +645,6 @@ export function ToolsPage() {
           >
             <div className="bots-modal-head">
               <h3>{editor.mode === "create" ? "新建 MCP 服务" : "编辑 MCP 服务"}</h3>
-              <p className="tools-modal-desc">
-                配置会按标准 mcpServers 结构写入每个 Agent CLI 会话。
-              </p>
             </div>
             {formError && <div className="work-modal-error">{formError}</div>}
             <form onSubmit={handleSubmit}>

@@ -32,6 +32,7 @@ PAGES_DIR = ROOT / "web" / "src" / "pages"
 CSS_FILE = ROOT / "web" / "src" / "styles.css"
 HEADER_FILE = ROOT / "web" / "src" / "components" / "PageHeader.tsx"
 TOOLTIP_FILE = ROOT / "web" / "src" / "components" / "Tooltip.tsx"
+HELP_TIP_FILE = ROOT / "web" / "src" / "components" / "HelpTip.tsx"
 
 PAGE_WIDE_MIN_PX = 1600
 
@@ -119,6 +120,10 @@ def check_pages() -> list[str]:
         for token in ('role="tooltip"', "aria-describedby"):
             if token not in tip:
                 problems.append(f"Tooltip.tsx 缺少 {token}（tooltip 需可由键盘聚焦触发并关联触发器）")
+    if not HELP_TIP_FILE.exists():
+        problems.append("缺少 web/src/components/HelpTip.tsx（区块标题旁的 ? 说明按钮）")
+    elif "<Tooltip" not in HELP_TIP_FILE.read_text(encoding="utf-8"):
+        problems.append("HelpTip.tsx 必须把说明放进 <Tooltip>，不要常驻成段落")
     return problems
 
 

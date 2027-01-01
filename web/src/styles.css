@@ -368,6 +368,7 @@ code{padding:1px 4px;border-radius:4px;background:var(--code-bg);color:var(--cod
 .page-help{display:inline-grid;place-items:center;width:20px;height:20px;padding:0;border:1px solid var(--border);border-radius:50%;background:transparent;color:var(--faint);font:600 12px/1 var(--mono);cursor:help;flex:none}
 .page-help:hover{color:var(--fg);border-color:var(--border-strong);background:var(--hover)}
 .page-help:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.title-with-help{display:inline-flex;align-items:center;gap:8px;min-width:0}
 .eyebrow{font-size:11px;font-weight:600;letter-spacing:.13em;text-transform:uppercase;color:var(--faint)}
 .page-head h1{margin:0;font-size:20px;font-weight:650;letter-spacing:-.01em;outline:none;white-space:nowrap}
 .page-desc{margin:0;flex:1 1 260px;min-width:0;color:var(--muted);font-size:12.5px;line-height:1.55}
@@ -2265,14 +2266,6 @@ details.collapsible>.collapsible-body{padding:0 0 20px}
   background:var(--panel);
 }
 .tools-toolbar-title{font-size:13.5px;font-weight:650;color:var(--fg)}
-.tools-toolbar-desc{margin-top:3px;color:var(--muted);font-size:12px;line-height:1.55}
-.tools-toolbar-desc code{
-  padding:1px 5px;
-  border-radius:5px;
-  background:var(--code-bg);
-  color:var(--code-fg);
-  font:11px/1.4 var(--mono);
-}
 .tools-grid{
   display:grid;
   grid-template-columns:repeat(auto-fill,minmax(330px,1fr));
@@ -2489,7 +2482,6 @@ code.tools-meta-value{font:11.5px/1.5 var(--mono)}
   overflow-y:auto;
 }
 .tools-editor-modal .bots-modal-head h3{margin:0;font-size:16px}
-.tools-modal-desc{margin:4px 0 0;color:var(--muted);font-size:12px;line-height:1.5}
 .tools-editor-modal .modal-field input:disabled{opacity:.62;cursor:not-allowed}
 .tools-editor-modal .bots-form-row + .modal-field,
 .tools-editor-modal .modal-field + .modal-field{margin-top:0}

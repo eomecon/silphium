@@ -14,6 +14,7 @@ import {
 import { fmtDateTime } from "../constants";
 import { PageHeader } from "../components/PageHeader";
 import { Tooltip } from "../components/Tooltip";
+import { HelpTip } from "../components/HelpTip";
 
 const SOURCE_LABELS: Record<string, string> = {
   project: "项目记录",
@@ -40,8 +41,6 @@ const SEARCH_KINDS = [
   { value: "var", label: "var" },
   { value: "module", label: "module" },
 ];
-
-const EXTERNAL_AGENT_NOTE = "统计口径：近 7 天经 Silphium gateway 的调用；外部 agent 的调用不计入。";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -223,14 +222,8 @@ export function ProjectsPage() {
                 <div className="cmdb-placeholder">加载中…</div>
               ) : projects.length === 0 ? (
                 <div className="cmdb-placeholder">
-                  还没有发现任何项目。可以在以下三处添加，然后点「刷新」：
-                  <br />
-                  1. 在知识库登记项目；
-                  <br />
-                  2. 在会话里绑定项目目录；
-                  <br />
-                  3. 在 <code>~/.silphium/config.toml</code> 的 <code>[repo] scan_roots</code>{" "}
-                  配置扫描根（例如 <code>~/code</code>）。
+                  还没有项目。在知识库登记项目、在会话里绑定目录，或在{" "}
+                  <code>~/.silphium/config.toml</code> 的 <code>[repo] scan_roots</code> 配置扫描根后点「刷新」。
                 </div>
               ) : filtered.length === 0 ? (
                 <div className="cmdb-placeholder">没有匹配的项目。</div>
@@ -251,7 +244,6 @@ export function ProjectsPage() {
             {selected === null ? (
               <div className="empty-state">
                 <h3>从左侧选择一个项目</h3>
-                <p>选中后可以查看 repo-map 摘要、地图预览、符号搜索与近 7 天调用统计。</p>
               </div>
             ) : (
               <ProjectDetail
@@ -265,16 +257,16 @@ export function ProjectsPage() {
         </div>
       )}
 
-      <footer className="projects-foot">
-        {unattributed && unattributed.count > 0 && (
-          <div>
-            未归属调用 {unattributed.count} 次
-            {unattributed.last_at ? `（最近 ${fmtDateTime(unattributed.last_at)}）` : ""}
-            ：这些调用来自未绑定项目目录的会话，或所属目录已不在列表中。
-          </div>
-        )}
-        <div>{EXTERNAL_AGENT_NOTE}</div>
-      </footer>
+      {unattributed && unattributed.count > 0 && (
+        <footer className="projects-foot">
+          <Tooltip content="这些调用来自未绑定项目目录的会话，或所属目录已不在列表中">
+            <div className="has-tip">
+              未归属调用 {unattributed.count} 次
+              {unattributed.last_at ? `（最近 ${fmtDateTime(unattributed.last_at)}）` : ""}
+            </div>
+          </Tooltip>
+        </footer>
+      )}
     </section>
   );
 }
@@ -488,10 +480,7 @@ function ProjectDetail({
             {project.is_git ? "Git 仓库" : "非 Git 目录"}
           </dd>
           <dt>内置接入</dt>
-          <dd>
-            silphium-repo：{registered ? "已注册" : "未注册"}
-            {!registered && "（重启 gateway 会自动注册 MCP 与技能）"}
-          </dd>
+          <dd>silphium-repo：{registered ? "已注册" : "未注册"}</dd>
         </dl>
         <div className="projects-cmd">
           <code>{externalCommand(project.path)}</code>
@@ -499,10 +488,6 @@ function ProjectDetail({
             {copied ? "已复制" : "复制外部接入命令"}
           </button>
         </div>
-        <p className="projects-note">
-          在外部 Claude Code 等 agent 里使用上面的命令接入本项目的 repo-map；本页的页面预览与搜索展示的是同一套
-          repo-map 输出（只读，不含函数体与敏感文件）。
-        </p>
       </section>
 
       {!project.exists ? (
@@ -510,15 +495,17 @@ function ProjectDetail({
           <div className="cmdb-section-head">
             <h3>repo-map 摘要</h3>
           </div>
-          <p className="cmdb-empty-line">目录不存在，无法读取 repo-map 摘要。目录恢复后点「刷新」。</p>
+          <p className="cmdb-empty-line">目录不存在，无法读取 repo-map 摘要。</p>
         </section>
       ) : (
         <>
           <SummarySection query={summaryQuery} />
           <section className="cmdb-section" aria-label="地图预览">
             <div className="cmdb-section-head">
-              <h3>地图预览</h3>
-              <span className="cmdb-section-desc">等价于 repo_map；默认 1024 tokens</span>
+              <div className="title-with-help">
+                <h3>地图预览</h3>
+                <HelpTip content="等价于 repo_map 工具：按 tokens 预算生成仓库地图，focus 用于聚焦重点路径" />
+              </div>
             </div>
             <div className="projects-form-row">
               <label className="cmdb-field">
@@ -586,8 +573,10 @@ function ProjectDetail({
 
           <section className="cmdb-section" aria-label="符号搜索">
             <div className="cmdb-section-head">
-              <h3>符号搜索</h3>
-              <span className="cmdb-section-desc">等价于 repo_search_symbol；最多 128 个字符</span>
+              <div className="title-with-help">
+                <h3>符号搜索</h3>
+                <HelpTip content="等价于 repo_search_symbol 工具，最多 128 个字符" />
+              </div>
             </div>
             <div className="projects-form-row">
               <label className="cmdb-field projects-search-field">
@@ -686,16 +675,16 @@ function ProjectDetail({
 
       <section className="cmdb-section" aria-label="近 7 天调用">
         <div className="cmdb-section-head">
-          <h3>近 7 天调用</h3>
+          <div className="title-with-help">
+            <h3>近 7 天调用</h3>
+            <HelpTip content="统计口径：近 7 天经 Silphium gateway 的 repo_map / repo_outline / repo_search_symbol 调用；外部 agent 的调用不计入" />
+          </div>
           <span className="cmdb-section-desc">
             {callCount > 0 ? `最近一次 ${project.calls.last_at ? fmtDateTime(project.calls.last_at) : "—"}` : "无调用"}
           </span>
         </div>
         {callCount === 0 ? (
-          <p className="cmdb-empty-line">
-            近 7 天没有经 Silphium 的 repo-map 调用记录。在绑定了该项目目录的会话里调用 repo_map /
-            repo_outline / repo_search_symbol 后会出现在这里（外部 agent 的调用不计入）。
-          </p>
+          <p className="cmdb-empty-line">近 7 天没有调用记录。</p>
         ) : (
           <>
             <dl className="cmdb-kv">
@@ -734,10 +723,11 @@ function SummarySection({ query }: { query: UseQueryResult<RepoSummary> }) {
   return (
     <section className="cmdb-section" aria-label="repo-map 摘要">
       <div className="cmdb-section-head">
-        <h3>repo-map 摘要</h3>
-        <span className="cmdb-section-desc">
-          {query.isFetching ? "统计中…" : "只统计定义，不含函数体"}
-        </span>
+        <div className="title-with-help">
+          <h3>repo-map 摘要</h3>
+          <HelpTip content="只统计定义（函数、类型、方法等），不含函数体与敏感文件" />
+        </div>
+        {query.isFetching && <span className="cmdb-section-desc">统计中…</span>}
       </div>
       {query.isError && !sum ? (
         <div className="cmdb-error" role="alert">
@@ -775,7 +765,7 @@ function SummarySection({ query }: { query: UseQueryResult<RepoSummary> }) {
             </p>
           )}
           {(sum.languages ?? []).length === 0 ? (
-            <p className="cmdb-empty-line">没有可统计的源码文件（支持 Go / TypeScript / TSX / JavaScript / Python）。</p>
+            <p className="cmdb-empty-line">没有可统计的源码文件。</p>
           ) : (
             <table className="data-table cmdb-table projects-langs">
               <thead>

@@ -564,11 +564,11 @@ export function KnowledgePage() {
                     <div className="kb-memory-foot">
                       <Tooltip content="引用：回答里按 [kb:<id>] 引用的次数；注入：随上下文注入的次数；抓取：被 kb_get 取用的次数；有效 / 失效：使用反馈次数；末尾是创建时间。">
                         <div className="kb-memory-metrics has-tip">
-                          <span>引用 {fmtInt(item.cite_count)}</span>
-                          <span>注入 {fmtInt(item.inject_count)}</span>
-                          <span>抓取 {fmtInt(item.fetch_count)}</span>
-                          <span>有效 {fmtInt(item.ok_count)}</span>
-                          <span>失效 {fmtInt(item.fail_count)}</span>
+                          {item.cite_count > 0 && <span>引用 {fmtInt(item.cite_count)}</span>}
+                          {item.inject_count > 0 && <span>注入 {fmtInt(item.inject_count)}</span>}
+                          {item.fetch_count > 0 && <span>抓取 {fmtInt(item.fetch_count)}</span>}
+                          {item.ok_count > 0 && <span>有效 {fmtInt(item.ok_count)}</span>}
+                          {item.fail_count > 0 && <span>失效 {fmtInt(item.fail_count)}</span>}
                           <span>{fmtDateTime(item.created_at)}</span>
                         </div>
                       </Tooltip>

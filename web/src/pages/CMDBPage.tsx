@@ -722,7 +722,6 @@ export function CMDBPage() {
           {activeKey === null ? (
             <div className="empty-state">
               <h3>选择左侧的 CI 查看详情</h3>
-              <p>详情包含属性、邻居、绑定的 access 目标与文档，以及最近事件。</p>
             </div>
           ) : detailQuery.isError && !currentCI ? (
             <QueryError error={detailQuery.error} onRetry={() => void detailQuery.refetch()} />

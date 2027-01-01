@@ -730,6 +730,8 @@ export function AccessPage() {
         {STATUS_OPTIONS.map((option) => {
           const count = option.value ? statusCounts[option.value] ?? 0 : searchFiltered.length;
           const active = statusFilter === option.value;
+          // 零计数的状态平时不占位置；当前选中的筛选项即使清零也保留，避免按钮突然消失。
+          if (option.value && count === 0 && !active) return null;
           return (
             <button
               key={option.value || "all"}
@@ -773,11 +775,6 @@ export function AccessPage() {
           ) : filtered.length === 0 ? (
             <div className="empty-state">
               <h3>{sessions.length === 0 ? "暂无访问会话" : "没有匹配的会话"}</h3>
-              <p>
-                {sessions.length === 0
-                  ? "当 Agent 或你通过 Access Broker 执行 SSH、数据库或 Kubernetes 操作后，会话会出现在这里。"
-                  : "调整搜索词或状态筛选后再试。"}
-              </p>
               {sessions.length > 0 && (
                 <button className="btn small" type="button" onClick={clearFilters}>
                   清除筛选
@@ -803,7 +800,6 @@ export function AccessPage() {
           {!selected || !target || !status || !effect ? (
             <div className="empty-state">
               <h3>选择一个会话</h3>
-              <p>从左侧列表选择会话以查看执行详情、事件时间线和加密录像。</p>
             </div>
           ) : (
             <>
