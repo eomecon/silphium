@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.0 - 2027-01-01
+
+这一版新增 repo-map（仓库地图）：给 coding agent 一个只读、本地计算、按预算裁剪的仓库骨架入口——三个 MCP 工具 + 同名 CLI + 自家 agent 自动接入。
+
+- **`internal/repomap`**：纯 Go 包（新增唯一第三方依赖 `github.com/odvcencio/gotreesitter v1.0.0-rc.4`，纯 Go 无 CGO，只引 typescript / tsx / javascript / python 四个语法分包；Go 用 `go/ast`）。扫描受支持源码（Go / TS / TSX / JS / JSX / Python），按内置忽略目录 + 根 `.gitignore` 子集过滤，永不打开敏感文件、不跟随符号链接、不含函数体。
+- **引用图排序**：符号定义/引用 → 文件引用图（自环 + 引用边，`k>20` 的噪声名忽略）→ personalized PageRank（`focus` 分词匹配路径段 / 文件名 / 定义名作为种子）→ 按相关度排序 → 在 `tokens` 预算内二分裁剪渲染成带签名与 `⋮` 省略标记的缩进骨架；确定性输出。
+- **三个只读 MCP 工具**：新增 `silphium mcp repo [--root DIR]`（stdio，本地计算，不需要 gateway / 数据库），暴露 `repo_map`（`path` / `focus` / `tokens` / `format`）、`repo_outline`（单文件大纲：起止行、种类、签名，嵌套缩进）、`repo_search_symbol`（按名字查定义，四级匹配排序，可 `include_refs` 附引用）；无写工具。
+- **CLI**：新增 `silphium repo map|outline|symbols`（`--root`、`--focus`、`--tokens`、`--format/--json`、`--kind`、`--refs`、`--limit`、`--path`），与 MCP 共用同一套校验与错误文案。
+- **缓存**：进程内标签缓存 + 可选磁盘缓存 `~/.silphium/cache/repomap/v1/`（0700/0600，只存路径/名字/种类/行号/签名/引用计数，`SILPHIUM_REPOMAP_CACHE=off` 关闭）。
+- **内置接入**：gateway 启动时自动注册 `silphium-repo` MCP 服务行与 `silphium-repo` 技能；自家 web chat 与 SDLC 各阶段自动带上该技能（`internal/gateway/chat_agent.go`、`internal/orchestrator/engine.go`）。外部 agent（Claude Code / Codex / opencode 等）按 README 的 `### Repo map (MCP)` 一节手动配置。
+- **文档与验收**：设计稿见 `docs/spec/repo-map/`（调研 / PRD / 技术设计），A1–A9 走查证据见 `docs/repo-map/acceptance.md`。本版只记版本，未打 tag、未构建发布产物。
+
 ## 0.8.1 - 2027-01-01
 
 这一版补全 CMDB 的两项 P1 能力：Web 只读管理页与全量导出。

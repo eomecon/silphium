@@ -36,6 +36,7 @@ type fakeChatStore struct {
 	mcpServers     []sdlc.MCPServer
 	mcpErr         error
 	skill          sdlc.Skill
+	skills         map[string]sdlc.Skill
 	skillErr       error
 	summary        store.Summary
 	summaryErr     error
@@ -191,6 +192,12 @@ func (f *fakeChatStore) MCPServers(ctx context.Context) ([]sdlc.MCPServer, error
 func (f *fakeChatStore) SDLCSkill(ctx context.Context, key string) (sdlc.Skill, error) {
 	if f.skillErr != nil {
 		return sdlc.Skill{}, f.skillErr
+	}
+	if f.skills != nil {
+		if sk, ok := f.skills[key]; ok {
+			return sk, nil
+		}
+		return sdlc.Skill{}, store.ErrSDLCNotFound
 	}
 	if f.skill.Key == "" || f.skill.Key != key {
 		return sdlc.Skill{}, store.ErrSDLCNotFound

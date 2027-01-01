@@ -1,0 +1,17 @@
+export class Counter {
+  constructor() {
+    this.count = 0;
+  }
+  inc(step = 1) {
+    this.count += step;
+    return this.count;
+  }
+}
+
+export function makeCounter() {
+  return new Counter();
+}
+
+const arrow = (x) => {
+  return x + 1;
+};

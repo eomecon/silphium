@@ -11,6 +11,7 @@ require (
 	github.com/charmbracelet/x/term v0.2.2
 	github.com/eomecon/heron v0.0.1
 	github.com/gorilla/websocket v1.5.3
+	github.com/odvcencio/gotreesitter v1.0.0-rc.4
 	github.com/surrealdb/surrealdb.go/v2 v2.0.1
 	golang.org/x/crypto v0.62.0
 	golang.org/x/sys v0.51.0
@@ -36,6 +37,7 @@ require (
 	github.com/fxamacker/cbor/v2 v2.9.2 // indirect
 	github.com/gofrs/uuid v4.4.0+incompatible // indirect
 	github.com/klauspost/cpuid/v2 v2.2.9 // indirect
+	github.com/kr/text v0.2.0 // indirect
 	github.com/lucasb-eyer/go-colorful v1.4.1 // indirect
 	github.com/mattn/go-runewidth v0.0.31 // indirect
 	github.com/muesli/cancelreader v0.2.2 // indirect

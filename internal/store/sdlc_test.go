@@ -404,3 +404,62 @@ func TestSDLCStoreRoundTrip(t *testing.T) {
 		t.Fatalf("recover events = %+v, %v", recoverEvents, err)
 	}
 }
+
+func TestEnsureBuiltinRepoRegistrations(t *testing.T) {
+	endpoint := os.Getenv("SILPHIUM_TEST_ENDPOINT")
+	if endpoint == "" {
+		t.Skip("SILPHIUM_TEST_ENDPOINT 未设置，跳过集成测试")
+	}
+	ctx := context.Background()
+	s, err := Open(ctx, Config{
+		Endpoint:  endpoint,
+		Username:  envOrTest("SILPHIUM_TEST_USER", "root"),
+		Password:  envOrTest("SILPHIUM_TEST_PASS", "root"),
+		Namespace: "silphium_test",
+		Database:  "main",
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = s.Close(ctx) }()
+	if _, err := s.ApplySchema(ctx); err != nil {
+		t.Fatalf("ApplySchema: %v", err)
+	}
+	if err := s.EnsureBuiltinRepoMCPServer(ctx, "/abs/silphium"); err != nil {
+		t.Fatalf("EnsureBuiltinRepoMCPServer: %v", err)
+	}
+	// Second call is a no-op and preserves the existing row.
+	if err := s.EnsureBuiltinRepoMCPServer(ctx, "/other/path"); err != nil {
+		t.Fatalf("EnsureBuiltinRepoMCPServer second: %v", err)
+	}
+	servers, err := s.MCPServers(ctx)
+	if err != nil {
+		t.Fatalf("MCPServers: %v", err)
+	}
+	found := false
+	for _, sv := range servers {
+		if sv.Key == "silphium-repo" {
+			found = true
+			if sv.Name != "Silphium Repo Map" || sv.Transport != "stdio" || sv.Command != "/abs/silphium" ||
+				len(sv.Args) != 2 || sv.Args[0] != "mcp" || sv.Args[1] != "repo" || !sv.Enabled {
+				t.Errorf("silphium-repo row = %+v", sv)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("silphium-repo MCP server row missing")
+	}
+	if err := s.EnsureBuiltinRepoSkill(ctx, "/skills/silphium-repo"); err != nil {
+		t.Fatalf("EnsureBuiltinRepoSkill: %v", err)
+	}
+	if err := s.EnsureBuiltinRepoSkill(ctx, "/skills/other"); err != nil {
+		t.Fatalf("EnsureBuiltinRepoSkill second: %v", err)
+	}
+	sk, err := s.SDLCSkill(ctx, "silphium-repo")
+	if err != nil {
+		t.Fatalf("SDLCSkill: %v", err)
+	}
+	if sk.Name != "Silphium Repo Map" || sk.Path != "/skills/silphium-repo" {
+		t.Errorf("silphium-repo skill row = %+v", sk)
+	}
+}

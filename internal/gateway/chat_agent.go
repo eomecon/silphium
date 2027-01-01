@@ -150,8 +150,8 @@ type chatToolStore interface {
 	SDLCSkill(ctx context.Context, key string) (sdlc.Skill, error)
 }
 
-// chatAgentTools returns the enabled MCP servers plus the silphium-kb skill
-// when it is installed. Web chat uses the same tools as SDLC bots so KB
+// chatAgentTools returns the enabled MCP servers plus the built-in
+// silphium-kb and silphium-repo skills when they are installed. Web chat uses the same tools as SDLC bots so KB
 // governance does not depend on which front end started the turn.
 func (s *Server) chatAgentTools(ctx context.Context) ([]driver.Skill, []driver.MCP, error) {
 	src, ok := s.store.(chatToolStore)
@@ -159,14 +159,16 @@ func (s *Server) chatAgentTools(ctx context.Context) ([]driver.Skill, []driver.M
 		return nil, nil, nil
 	}
 	var skills []driver.Skill
-	sk, err := src.SDLCSkill(ctx, driver.SilphiumKBSkillKey)
-	switch {
-	case err == nil:
-		if dir := strings.TrimSpace(sk.Path); dir != "" {
-			skills = append(skills, driver.Skill{Key: sk.Key, Dir: dir})
+	for _, key := range []string{driver.SilphiumKBSkillKey, driver.SilphiumRepoSkillKey} {
+		sk, err := src.SDLCSkill(ctx, key)
+		switch {
+		case err == nil:
+			if dir := strings.TrimSpace(sk.Path); dir != "" {
+				skills = append(skills, driver.Skill{Key: sk.Key, Dir: dir})
+			}
+		case !errors.Is(err, store.ErrSDLCNotFound):
+			return nil, nil, err
 		}
-	case !errors.Is(err, store.ErrSDLCNotFound):
-		return nil, nil, err
 	}
 	rows, err := src.MCPServers(ctx)
 	if err != nil {

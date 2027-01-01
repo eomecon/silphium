@@ -22,6 +22,7 @@ import (
 	"github.com/eomecon/silphium/internal/memory"
 	"github.com/eomecon/silphium/internal/ops"
 	"github.com/eomecon/silphium/internal/orchestrator"
+	"github.com/eomecon/silphium/internal/repomap"
 	"github.com/eomecon/silphium/internal/service"
 	"github.com/eomecon/silphium/internal/store"
 )
@@ -174,6 +175,14 @@ func runGatewayServer(args []string) error {
 			fmt.Printf("gateway: silphium-kb skill files skipped (%v)\n", err)
 		} else if err := db.EnsureBuiltinKBSkill(ctx, skillDir); err != nil {
 			fmt.Printf("gateway: silphium-kb skill registration skipped (%v)\n", err)
+		}
+		if err := db.EnsureBuiltinRepoMCPServer(ctx, kbMCPCommand()); err != nil {
+			fmt.Printf("gateway: silphium-repo MCP server registration skipped (%v)\n", err)
+		}
+		if skillDir, err := repomap.BuiltinSkillDir(filepath.Join(service.HomeDir(), ".silphium", "skills")); err != nil {
+			fmt.Printf("gateway: silphium-repo skill files skipped (%v)\n", err)
+		} else if err := db.EnsureBuiltinRepoSkill(ctx, skillDir); err != nil {
+			fmt.Printf("gateway: silphium-repo skill registration skipped (%v)\n", err)
 		}
 		if engine := attachSDLC(ctx, srv, db); engine != nil {
 			defer func() {

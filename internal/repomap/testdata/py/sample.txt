@@ -1,0 +1,20 @@
+import os
+
+
+class Animal(Base):
+    """SENTINEL_BODY_STRING"""
+
+    def __init__(self, name):
+        self.name = name
+
+    def speak(self, loud: bool = False) -> str:
+        return helper(self.name)
+
+
+@decorator
+def top_level(a: int, b: str = "x") -> str:
+    body = "SENTINEL_BODY_STRING"
+    return helper(str(a) + b + body)
+
+
+VALUE = 3

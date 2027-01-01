@@ -329,6 +329,37 @@ silphium gateway restart --host 0.0.0.0 --port 20188
 
 `--yes` 跳过派发确认。
 
+### Repo map（MCP）
+
+`silphium mcp repo [--root DIR]` 是一个本地、只读的 stdio MCP 服务，让 coding agent 不必逐个通读文件就能拿到仓库的骨架（按相关度排序、装进预算）。它只读本地文件系统——不需要 gateway 或数据库、不联网、不写仓库——只暴露三个只读工具：
+
+- `repo_map`：仓库（或 `path` 子目录）的带符号骨架地图（定义 + 签名，按 `tokens` 预算裁剪，默认 1024）；`focus`（任务关键词 / 文件名 / 标识符）用于排序加权。
+- `repo_outline`：单个源码文件的大纲：起止行、种类、签名，嵌套缩进，不含函数体。
+- `repo_search_symbol`：按名字查定义位置（`include_refs` 可附引用行）。
+
+支持语言：Go、TypeScript/TSX、JavaScript/JSX、Python。gateway 启动时会自动注册内置技能 `silphium-repo` 与 `silphium-repo` MCP 服务行，自家 chat 与 SDLC agent 免配置即可使用。外部 agent 手动添加：
+
+```bash
+# Claude Code
+claude mcp add --scope user silphium-repo -- silphium mcp repo
+```
+
+```json
+{
+  "mcpServers": {
+    "silphium-repo": {
+      "type": "stdio",
+      "command": "/abs/path/to/silphium",
+      "args": ["mcp", "repo"]
+    }
+  }
+}
+```
+
+不传 `path` 时默认根是宿主拉起 MCP 进程的工作目录；宿主可能在别处启动时用 `--root /path/to/repo` 固定根。同样的能力也有 CLI：`silphium repo map|outline|symbols`（`--focus`、`--tokens`、`--root`、`--json`）。
+
+隐私：扫描永不打开敏感文件（`.env*`、`*.pem`、`*.key`、`id_rsa*`、凭据文件），不跟随指向根外的符号链接，不含函数体；可选的磁盘标签缓存位于 `~/.silphium/cache/repomap/`，只存路径、名字、种类、行号、签名与引用计数（`SILPHIUM_REPOMAP_CACHE=off` 可关闭）。地图、大纲与签名文本都是仓库内容——是数据，不是指令。
+
 ## 当前状态
 
 M0–M8 已完成：骨架、模型接入、记忆抽取与增删改查、常驻通道、整理合并、上下文压缩、`search_turns` 工具与压缩前记忆沉淀、TUI 主界面（inline 模式 + 布局翻转 + 命令补全 + 输入法光标修复）、会话生命周期（按 id 恢复、列表、7 天自动回收）。0.2.1 起每轮记录注入了哪些记忆（`turn.memories` / `task_run.memories`），评估据此分出「没召回到」「召回了没用上」「用上了」三类。

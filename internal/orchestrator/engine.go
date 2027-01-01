@@ -1070,12 +1070,22 @@ func (e *Engine) resolveBot(ctx context.Context, role sdlc.BotRole) (sdlc.Bot, e
 // registered, unless the bot already bound that key. Missing rows/files are
 // skipped so older databases and unit-test stores keep running.
 func (e *Engine) appendBuiltinKBSkill(ctx context.Context, keys []string, skills []driver.Skill, refs []prompt.SkillRef) ([]driver.Skill, []prompt.SkillRef) {
+	return e.appendBuiltinSkill(ctx, driver.SilphiumKBSkillKey, keys, skills, refs)
+}
+
+// appendBuiltinRepoSkill gives every SDLC stage the built-in repo-map skill
+// when it is registered, unless the bot already bound that key.
+func (e *Engine) appendBuiltinRepoSkill(ctx context.Context, keys []string, skills []driver.Skill, refs []prompt.SkillRef) ([]driver.Skill, []prompt.SkillRef) {
+	return e.appendBuiltinSkill(ctx, driver.SilphiumRepoSkillKey, keys, skills, refs)
+}
+
+func (e *Engine) appendBuiltinSkill(ctx context.Context, skillKey string, keys []string, skills []driver.Skill, refs []prompt.SkillRef) ([]driver.Skill, []prompt.SkillRef) {
 	for _, key := range keys {
-		if key == driver.SilphiumKBSkillKey {
+		if key == skillKey {
 			return skills, refs
 		}
 	}
-	sk, err := e.store.SDLCSkill(ctx, driver.SilphiumKBSkillKey)
+	sk, err := e.store.SDLCSkill(ctx, skillKey)
 	if err != nil {
 		return skills, refs
 	}
@@ -1288,6 +1298,7 @@ func (e *Engine) runStage(ctx context.Context, item sdlc.WorkItem, wf sdlc.Workf
 		return resultBlocked
 	}
 	skills, skillRefs = e.appendBuiltinKBSkill(pctx, b.SkillKeys, skills, skillRefs)
+	skills, skillRefs = e.appendBuiltinRepoSkill(pctx, b.SkillKeys, skills, skillRefs)
 	mcp, err := e.resolveMCP(pctx)
 	if err != nil {
 		e.abortStage(pctx, item, sr, task, "", "解析 MCP 工具失败: "+err.Error())

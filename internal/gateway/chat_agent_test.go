@@ -355,3 +355,45 @@ func TestChatAgentUnboundSessionFallsBackToHomeCwd(t *testing.T) {
 		t.Fatalf("cwd = %q, want home %q", run.cwd, home)
 	}
 }
+
+func TestChatAgentPassesBuiltinRepoSkillAndMCPServer(t *testing.T) {
+	st := newFakeChatStore()
+	dir := t.TempDir()
+	kbDir := filepath.Join(dir, "skills", "silphium-kb")
+	repoDir := filepath.Join(dir, "skills", "silphium-repo")
+	st.byID["s1"] = store.Session{ID: "s1", Path: dir}
+	st.skills = map[string]sdlc.Skill{
+		driver.SilphiumKBSkillKey:   {Key: driver.SilphiumKBSkillKey, Path: kbDir},
+		driver.SilphiumRepoSkillKey: {Key: driver.SilphiumRepoSkillKey, Path: repoDir},
+	}
+	st.mcpServers = []sdlc.MCPServer{
+		{Key: driver.SilphiumKBServerKey, Enabled: true, Transport: "stdio", Command: "silphium", Args: []string{"mcp", "kb"}},
+		{Key: driver.SilphiumRepoServerKey, Enabled: true, Transport: "stdio", Command: "silphium", Args: []string{"mcp", "repo"}},
+	}
+	agent := &fakeAgentDriver{events: []driver.Event{
+		{Type: driver.EventResult, Status: driver.RunCompleted, Text: "ok"},
+		{Type: driver.EventRunFinished, Status: driver.RunCompleted},
+	}}
+	s := newChatTestServer(st, nil, nil)
+	s.SetChatAgent(agent)
+
+	w := doChatRequest(s.routes(), http.MethodPost, "/api/chat/sessions/s1/turns", `{"content":"hi","stream":false}`, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	gotSkills := map[string]string{}
+	for _, sk := range agent.req.Skills {
+		gotSkills[sk.Key] = sk.Dir
+	}
+	if gotSkills[driver.SilphiumKBSkillKey] != kbDir || gotSkills[driver.SilphiumRepoSkillKey] != repoDir {
+		t.Fatalf("skills = %+v", agent.req.Skills)
+	}
+	gotMCP := map[string]driver.MCP{}
+	for _, m := range agent.req.MCP {
+		gotMCP[m.Key] = m
+	}
+	repo, ok := gotMCP[driver.SilphiumRepoServerKey]
+	if !ok || repo.Command != "silphium" || len(repo.Args) != 2 || repo.Args[0] != "mcp" || repo.Args[1] != "repo" {
+		t.Fatalf("repo MCP server not passed to agent: %+v", agent.req.MCP)
+	}
+}

@@ -19,10 +19,11 @@ import (
 
 // runMCP serves built-in MCP servers over stdio: `kb` for the knowledge base,
 // `ops` for the ops orchestration summary envelope, `access` for the access
-// broker and `cmdb` for the read-only configuration-item ledger.
+// broker, `cmdb` for the read-only configuration-item ledger and `repo` for
+// the read-only repository map.
 func runMCP(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: silphium mcp <kb|ops|access|cmdb> [--endpoint ...]")
+		return fmt.Errorf("usage: silphium mcp <kb|ops|access|cmdb|repo> [--endpoint ...]")
 	}
 	switch args[0] {
 	case "kb":
@@ -33,8 +34,10 @@ func runMCP(args []string) error {
 		return runAccessMCP(args[1:])
 	case "cmdb":
 		return runCMDBMCP(args[1:])
+	case "repo":
+		return runRepoMCP(args[1:])
 	default:
-		return fmt.Errorf("usage: silphium mcp <kb|ops|access|cmdb> [--endpoint ...]")
+		return fmt.Errorf("usage: silphium mcp <kb|ops|access|cmdb|repo> [--endpoint ...]")
 	}
 }
 

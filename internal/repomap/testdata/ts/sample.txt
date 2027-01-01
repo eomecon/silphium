@@ -1,0 +1,22 @@
+import { helper } from "./helper";
+
+export interface Greeter {
+  greet(name: string): string;
+}
+
+export type ID = string;
+
+export class Person implements Greeter {
+  private secret = "SENTINEL_BODY_STRING";
+  constructor(private name: string) {
+    super();
+  }
+  greet(other: string): string {
+    return helper(this.name) + other;
+  }
+}
+
+export function topLevel(a: number, b: string = "x"): string {
+  const body = "SENTINEL_BODY_STRING";
+  return new Person(b).greet(b) + body + a;
+}

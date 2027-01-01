@@ -62,6 +62,10 @@ const (
 	SilphiumKBServerKey = "silphium-kb"
 	// SilphiumKBSkillKey is the skill key that teaches an agent KB conventions.
 	SilphiumKBSkillKey = "silphium-kb"
+	// SilphiumRepoServerKey is the mcp_server key of the built-in repo-map MCP server.
+	SilphiumRepoServerKey = "silphium-repo"
+	// SilphiumRepoSkillKey is the skill key that teaches an agent repo-map tools.
+	SilphiumRepoSkillKey = "silphium-repo"
 )
 
 // Actor identifies who is behind an MCP tool call.
