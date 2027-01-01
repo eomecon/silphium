@@ -10,7 +10,7 @@
 - **CLI**：新增 `silphium repo map|outline|symbols`（`--root`、`--focus`、`--tokens`、`--format/--json`、`--kind`、`--refs`、`--limit`、`--path`），与 MCP 共用同一套校验与错误文案。
 - **缓存**：进程内标签缓存 + 可选磁盘缓存 `~/.silphium/cache/repomap/v1/`（0700/0600，只存路径/名字/种类/行号/签名/引用计数，`SILPHIUM_REPOMAP_CACHE=off` 关闭）。
 - **内置接入**：gateway 启动时自动注册 `silphium-repo` MCP 服务行与 `silphium-repo` 技能；自家 web chat 与 SDLC 各阶段自动带上该技能（`internal/gateway/chat_agent.go`、`internal/orchestrator/engine.go`）。外部 agent（Claude Code / Codex / opencode 等）按 README 的 `### Repo map (MCP)` 一节手动配置。
-- **文档与验收**：设计稿见 `docs/spec/repo-map/`（调研 / PRD / 技术设计），A1–A9 走查证据见 `docs/repo-map/acceptance.md`。本版只记版本，未打 tag、未构建发布产物。
+- **文档与验收**：设计稿见 `docs/spec/repo-map/`（调研 / PRD / 技术设计），A1–A9 走查证据见 `docs/repo-map/acceptance.md`（含外部 Claude Code 与线上 gateway 实测）。
 
 ## 0.8.1 - 2027-01-01
 

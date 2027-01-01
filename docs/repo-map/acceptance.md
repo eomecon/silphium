@@ -3,7 +3,7 @@
 - 日期：2027-01-01
 - 环境：macOS / arm64，Go 1.27.5
 - 依据：[产品设计稿](../spec/repo-map/01-product-design.md)（G1–G6、R1–R14、F1–F10、验收 A1–A9）、[技术设计稿](../spec/repo-map/02-technical-design.md)（T1–T8）
-- 范围：M1 只读工具面——`internal/repomap` 包、`silphium mcp repo`、`silphium repo` CLI、内置注册（`silphium-repo` MCP 行与技能）。本版只记版本（`docs/CHANGELOG.md` 0.9.0），未打 tag、未构建发布产物。
+- 范围：M1 只读工具面——`internal/repomap` 包、`silphium mcp repo`、`silphium repo` CLI、内置注册（`silphium-repo` MCP 行与技能）。发布：tag `v0.9.0`（2027-01-01），GitHub / Gitee / GitCode 三站发布。
 
 ## 走查方式
 
