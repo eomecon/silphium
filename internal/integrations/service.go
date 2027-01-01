@@ -2,6 +2,7 @@ package integrations
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -347,11 +348,39 @@ func (s *Service) doProbe(ctx context.Context) probeResult {
 	r.authMessage = st.Message
 	if r.loggedIn {
 		r.authMessage = ""
+		s.enrichAccount(ctx, r.dwsPath, &r.account)
 	}
 	if !r.loggedIn && r.authMessage == "" {
 		r.authMessage = "未登录"
 	}
 	return r
+}
+
+// enrichAccount fills account fields `dws auth status` does not carry (notably
+// openDingTalkId) from `dws contact user get-self --format json`.
+func (s *Service) enrichAccount(ctx context.Context, dwsPath string, acc *Account) {
+	if acc.OpenDingTalkID != "" && acc.Name != "" && acc.Corp != "" {
+		return
+	}
+	sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	out, err := s.run(sctx, dwsPath, "contact", "user", "get-self", "--format", "json")
+	cancel()
+	if err != nil {
+		return
+	}
+	var doc any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &doc); err != nil {
+		return
+	}
+	if acc.OpenDingTalkID == "" {
+		acc.OpenDingTalkID = lookupString(doc, "openDingTalkId", "open_dingtalk_id")
+	}
+	if acc.Name == "" {
+		acc.Name = lookupString(doc, "orgUserName", "org_user_name")
+	}
+	if acc.Corp == "" {
+		acc.Corp = lookupString(doc, "orgName", "org_name")
+	}
 }
 
 // List returns every integration with its current probe and job state.

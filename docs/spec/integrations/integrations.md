@@ -12,7 +12,7 @@
   - **应该**：登录等待中显示授权码（dws 输出里有就显示）；已登录后给出「打开事件收件箱」入口。
   - **可以（本期不做）**：退出登录、卸载 dws、升级 dws、其他平台集成（飞书 / 企业微信…）的卡片——页脚只留一句「其他平台集成会在后续版本加入」。
 - **行为规则**：
-  - **R1 状态探测**：每次查看集成（或首页引导）时实时探测：先找 dws 可执行文件（`[events].dws_bin` 配置项 → PATH → npm 全局 bin 目录 → 常见安装目录），找到就运行 `dws --version` 取版本号，再运行 `dws auth status --readonly --format json` 判断是否已登录并解析账号信息；探测结果缓存 2 秒。
+  - **R1 状态探测**：每次查看集成（或首页引导）时实时探测：先找 dws 可执行文件（`[events].dws_bin` 配置项 → PATH → npm 全局 bin 目录 → 常见安装目录），找到就运行 `dws --version` 取版本号，再运行 `dws auth status --readonly --format json` 判断是否已登录并解析账号信息（已登录且缺 open ID / 姓名 / 企业时补一次 `dws contact user get-self --format json`，只读）；探测结果缓存 2 秒。
   - **R2 下载 dws**：仅未下载时在页面显示。后端运行 `npm install -g dingtalk-workspace-cli --no-audit --no-fund`，捕获输出（只保留尾部 8 KiB）与退出码；同一时刻只允许一个下载任务，运行中再次发起返回同一个进行中的任务；成功后立即重新探测状态，并把新的 dws 路径交给事件收件箱、触发监听重连。
   - **R3 下载失败**：找不到 npm → 任务失败，文案「未找到 npm：请先安装 Node.js（自带 npm）」；npm 非零退出或超时（10 分钟）→ 失败，文案取输出里最后一个非空行（没有则用退出错误），页面显示「重试下载」。
   - **R4 登录钉钉**：仅已下载且未登录时在页面显示。后端运行 `dws auth login --recommend --no-browser`，从子进程输出里抓取 `https://login.dingtalk.com/...` 授权链接（含 `授权码:` 时一并抓取），页面把它显示成「打开钉钉授权页」链接；同一时刻只允许一个登录任务，运行中再次发起返回同一个进行中的任务。
@@ -32,9 +32,9 @@
 - **复用 `internal/events`**：dws 可执行文件沿用 `[events].dws_bin`；`events.Service` 增加 `SetBin(path)` 与 `Reconnect()`——集成服务在下载成功时换路径并重连，在登录成功后重连（登录前 `dws contact user get-self` / `dws mail mailbox list` 解析不到自身 ID 与邮箱 UID，重连时补解析）。
 - **不直接调钉钉 OpenAPI**：安装、登录都只经本机 `npm` 与 `dws` CLI，和 events 同一原则。
 - **登录走 loopback 授权链接，不走终端扫码**：`dws auth login --recommend --no-browser` 会把带 `redirect_uri=http://127.0.0.1:<port>/callback` 的钉钉授权链接打到 stderr 并起本地回调监听（2027-01-01 用 dws v1.0.74 实测）；网页把它显示成链接，点击即在新窗口授权，完成后 CLI 自己收尾退出。不用 `--device` 设备码流程（要多一步手输授权码；解析到授权码时仍展示，作为兜底）。
-- **探测命令实测形状（dws v1.0.74）**：
+- **探测命令实测形状（dws v1.0.74；已登录形状为真实登录后实测）**：
   - `dws --version` → 首行 `dws version v1.0.74 (c1fff15…, 2026-12-23T11:02:11Z)`（约 0.1s）。
-  - `dws auth status --readonly --format json` → 未登录时 `{"success":true,"authenticated":false,"message":"未登录",…}`；已登录形状未实测（登录后校正），解析按候选键容错（`authenticated` / `success`；账号字段候选 `nick`、`nickName`、`name`、`userName`、`corpName`、`openDingTalkId`、`userId` 等，递归查找）。
+  - `dws auth status --readonly --format json` → 未登录时 `{"success":true,"authenticated":false,"message":"未登录",…}`；已登录实测（dws v1.0.74，2027-01-01）：`{"success":true,"authenticated":true,"token_valid":true,"corp_id":"…","corp_name":"…","user_id":"…","user_name":"…"}`（不含 `openDingTalkId`）。解析按候选键容错（`authenticated` / `token_valid`；账号字段优先实测键 `user_name` / `corp_name` / `user_id`，兼容 camelCase `userName`、`corpName`、`nick`、`userId` 等，递归查找）；已登录且缺 `open_dingtalk_id` / 姓名 / 企业时，再运行 `dws contact user get-self --format json` 补齐（实测取 `result[0].orgEmployeeModel.openDingTalkId`，姓名 / 企业兜底 `orgUserName` / `orgName`）。
   - `dws auth login --recommend --no-browser` → stderr 打印「登录钉钉 / 请在浏览器中完成扫码授权。 / 如果浏览器未自动打开，请手动访问: / https://login.dingtalk.com/oauth2/auth?…redirect_uri=http%3A%2F%2F127.0.0.1%3A<port>%2Fcallback… / 等待授权中…」；`--device` 流程的 stderr 有「授权码: XXXX-XXXX / 授权链接（已填入授权码）：/ https://login.dingtalk.com/oauth2/device/verify.htm?…」。
 - **页面用 React Query 轮询**：集成页有任务在跑（下载中 / 等待授权）时每 2 秒刷新，空闲时每 10 秒刷新；首页每 15 秒刷新；不加 SSE / WebSocket，与事件页一致。
 - **前端在设置侧栏新增「集成」入口 + 一个页面 + 首页一张引导卡**：`AppShell.tsx` 设置菜单新增「集成」链接（`/settings/integrations`，当前路由时 `aria-current="page"`）；新增 `web/src/pages/IntegrationsPage.tsx`、`web/src/api/integrations.ts`；首页 `HomePage.tsx` 加引导。
@@ -44,7 +44,7 @@
 - **既有相邻实现**：`internal/events`（dws 子进程的启动、终止、stderr 读取，见 `listener.go` / `term_unix.go` / `term_windows.go`）、`internal/gateway/events_api.go`（`EventsService` 接口 + `SetEvents` 挂载 + 503 文案）、`internal/service/config.go` 的 `[events]`（`dws_bin`）、`internal/gateway/server.go` 的 `routes()`、`cmd/silphium/gateway.go` 的 `attachEvents`。
 - **新文件**：
   - `internal/integrations/types.go`：`Integration`、`Account`、`InstallJob`、`LoginJob` 与状态常量。
-  - `internal/integrations/service.go`：`Service`、`Options`、`List` / `Get` / `StartInstall` / `StartLogin` / `CancelLogin`、探测与缓存、dws / npm 解析。
+  - `internal/integrations/service.go`：`Service`、`Options`、`List` / `Get` / `StartInstall` / `StartLogin` / `CancelLogin`、探测与缓存、dws / npm 解析、`enrichAccount`（`contact user get-self` 补 open ID）。
   - `internal/integrations/job.go`：下载任务与登录任务（起子进程、读输出、解析授权链接、退出处理、取消 / 超时）。
   - `internal/integrations/dws.go`：`dws --version` 解析、`dws auth status` 解析、授权链接 / 授权码解析、候选键递归查找。
   - `internal/integrations/service_test.go`：解析单测 + 假 npm / 假 dws 脚本的流程测试（临时目录，真实子进程）。

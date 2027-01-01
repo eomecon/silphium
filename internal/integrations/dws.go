@@ -39,9 +39,10 @@ type authStatus struct {
 	Account  Account
 }
 
-// parseAuthStatus parses `dws auth status` JSON. The exact shape for a logged-in
-// account was not verified with a real login when this was written (2027-01-01),
-// so account fields are looked up by candidate keys across the whole document.
+// parseAuthStatus parses `dws auth status` JSON. A real logged-in response from
+// dws v1.0.74 (2027-01-01) carries authenticated / token_valid / corp_id /
+// corp_name / user_id / user_name; account fields are still looked up by
+// candidate keys across the whole document for version tolerance.
 func parseAuthStatus(out string) authStatus {
 	var st authStatus
 	var root any
@@ -64,11 +65,13 @@ func parseAuthStatus(out string) authStatus {
 		return st
 	}
 	st.Message = ""
+	// Real dws v1.0.74 shape: corp_name, user_id, user_name (snake_case);
+	// camelCase keys below cover other versions / the get-self document.
 	st.Account = Account{
-		Name:           lookupString(root, "nick", "nickName", "nickname", "displayName", "name", "userName"),
-		Corp:           lookupString(root, "corpName", "corp_name", "corp", "orgName", "companyName"),
+		Name:           lookupString(root, "user_name", "userName", "nick", "nickName", "nickname", "displayName", "name"),
+		Corp:           lookupString(root, "corp_name", "corpName", "corp", "orgName", "companyName"),
 		OpenDingTalkID: lookupString(root, "openDingTalkId", "open_dingtalk_id", "openDingTalkID", "openId"),
-		UserID:         lookupString(root, "userId", "user_id", "staffId"),
+		UserID:         lookupString(root, "user_id", "userId", "staffId"),
 	}
 	return st
 }

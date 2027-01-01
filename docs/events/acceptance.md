@@ -53,7 +53,12 @@
 - `internal/events/listener.go`：IM 监听 `dws event +listen-im --kind all-direct|all-group|at-me -f ndjson` **去掉 `--flatten`**（dws v1.0.74 对 `+listen-im` 报 unknown flag；`-f ndjson` 仍有效）。校正后未登录状态下 `/api/events/sources`：`im` 三个监听与 `oa` 一个监听均为 `waiting_login`，detail「等待登录：在平台集成页点「登录钉钉」（或运行 dws auth login）」；`mail` 仍为 `disconnected`「无法获取邮箱账号 UID」（要登录后 `dws mail mailbox list` 才能解析，待实测）。
 - `web/src/pages/EventsPage.tsx`：`needDws` 判定改为只认启动 dws 失败（`/启动 dws 失败|executable file not found|no such file/i`），不再把「dws mail mailbox list 失败」这类含 dws 字样的原因误报成未安装；来源提示条加「前往平台集成下载 / 登录」链接。
 
-仍待真实登录后实测：5 个监听（含 mail）`connected` 与 ready marker、真实私聊 / 群聊 / @我 / OA / 邮件事件入账与通知（A1–A5）、`normalize.go` 字段候选按真实 NDJSON 校正。
+真实钉钉登录后（2027-01-01 13:2x–13:3x UTC+8，用户在本机完成 `dws auth login`）：
+
+- `/api/events/sources`：五个监听（im all-direct / all-group / at-me、oa、mail）全部 `connected`（ready marker 已收到）；`dws mail mailbox list --format json` 实样（`emailAccounts[0].emailUid`）被 `resolveMailUID` 成功解析。
+- 真实事件已入账：`GET /api/events/items?limit=5` 返回 3 条真实 `im_group` 事件（发送人「线下告警」「小普」，标题为告警 Markdown 文本，`occurred_at` 2027-01-01T05:19:44Z / 05:34:32Z / 05:34:43Z），`notify_state=not_sent`（群里没 @我，按规则不通知）；`normalize.go` 对真实 group 消息的 `message_id` / 会话 / 发送人 / 正文 / 时间字段解析成功。`dws contact user get-self --format json` 实样返回 `result[0].orgEmployeeModel.openDingTalkId`，`resolveSelfID` 可解析。
+
+仍待实测：真实私聊 / @我 / OA 审批 / 新邮件事件入账与 dws 通知发送（`notify.go` 的 `chat +messages-send` 尚未在真实登录态下触发）；`normalize.go` 对这几类真实 NDJSON 的字段候选仍需按实样复核。
 
 ## 未做 / 待实测
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.1 - 2027-01-01
+
+按真实钉钉登录后的 `dws` 输出校正平台集成账号解析（补丁，随下一版发布）。
+
+- `internal/integrations`：`dws auth status` 已登录实样键为 `user_name` / `corp_name` / `user_id`（snake_case，无 `openDingTalkId`），账号解析把实测键放最前；已登录且缺 open ID / 姓名 / 企业时补调 `dws contact user get-self --format json`（`result[0].orgEmployeeModel.openDingTalkId`，`orgUserName` / `orgName` 兜底）填充 `account`。真实登录后集成页显示「胡毅 · 重庆悦派对信息科技有限公司」，首页引导消失，事件收件箱五个监听全部 `connected`。
+
 ## 0.13.0 - 2027-01-01
 
 这一版新增「平台集成」（integrations）：设置侧栏多一个「集成」页，第一个平台是钉钉——网页上看清本机 `dws` 装没装、钉钉登没登，点按钮发起下载（npm 全局安装 `dingtalk-workspace-cli`）与登录（`dws auth login` 授权链接，可取消、超时提示）；首页在 dws 未下载或钉钉未登录时给出分步引导。下载或登录成功后事件收件箱的监听自动换路径 / 重连。另按 dws v1.0.74 实测校正了事件收件箱 IM 监听的参数。

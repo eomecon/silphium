@@ -66,6 +66,20 @@ func TestParseAuthStatus(t *testing.T) {
 		t.Errorf("account: got %+v", st.Account)
 	}
 
+	realShape := `{
+  "success": true,
+  "authenticated": true,
+  "token_valid": true,
+  "corp_id": "dingc0e5911c3f6783b5ee0f45d8e4f7c288",
+  "corp_name": "重庆悦派对信息科技有限公司",
+  "user_id": "21453708251050372",
+  "user_name": "胡毅"
+}`
+	st = parseAuthStatus(realShape)
+	if !st.LoggedIn || st.Account.Name != "胡毅" || st.Account.Corp != "重庆悦派对信息科技有限公司" || st.Account.UserID != "21453708251050372" {
+		t.Errorf("real v1.0.74 shape: got %+v", st.Account)
+	}
+
 	if st := parseAuthStatus("not json"); st.LoggedIn {
 		t.Errorf("garbage input must parse as logged out")
 	}

@@ -445,3 +445,41 @@ func TestLoginFailureAndNoAuthExit(t *testing.T) {
 		})
 	}
 }
+
+func TestProbeEnrichesAccountFromGetSelf(t *testing.T) {
+	dir := t.TempDir()
+	dws := filepath.Join(dir, "dws")
+	writeScript(t, dws, `
+if [ "$1" = "--version" ]; then
+  echo "dws version v1.0.74 (fake)"
+  exit 0
+fi
+if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
+  echo '{"success":true,"authenticated":true,"token_valid":true,"corp_id":"ding-corp","corp_name":"重庆悦派对信息科技有限公司","user_id":"21453708251050372","user_name":"胡毅"}'
+  exit 0
+fi
+if [ "$1" = "contact" ] && [ "$2" = "user" ] && [ "$3" = "get-self" ]; then
+  echo '{"result":[{"orgEmployeeModel":{"openDingTalkId":"DzOgVAtFso3Qh7o7k8rzS5aVEiPAMqWpvX","orgName":"重庆悦派对信息科技有限公司","orgUserName":"胡毅","userId":"21453708251050372"}}],"success":true}'
+  exit 0
+fi
+exit 1
+`)
+	s := NewService(Options{
+		DWSBin:     dws,
+		NpmBin:     filepath.Join(dir, "missing-npm"),
+		LookPath:   noLookPath,
+		SearchDirs: []string{},
+	})
+	defer s.Stop()
+	item, err := s.Get(context.Background(), DingTalkID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if !item.LoggedIn || item.Account.Name != "胡毅" || item.Account.Corp != "重庆悦派对信息科技有限公司" ||
+		item.Account.UserID != "21453708251050372" || item.Account.OpenDingTalkID != "DzOgVAtFso3Qh7o7k8rzS5aVEiPAMqWpvX" {
+		t.Errorf("account = %+v, logged_in=%v", item.Account, item.LoggedIn)
+	}
+	if item.AuthMessage != "" {
+		t.Errorf("auth_message = %q, want empty when logged in", item.AuthMessage)
+	}
+}

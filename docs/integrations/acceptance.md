@@ -22,7 +22,7 @@
 | A1 | 设置侧栏新增「集成」入口 | 通过（live UI） | Playwright：设置菜单第一项「集成」→ `/ui/settings/integrations`，标题「集成 · Silphium Gateway」，页头 h1「平台集成」 |
 | A2 | dws 未下载时显示未下载 | 通过（live UI + API） | `GET /api/integrations` → `installed=false, npm_path=/opt/homebrew/bin/npm, logged_in=false, install.state=idle, login.state=idle`；卡片徽标「未下载」「未登录」、主按钮「下载 dws」 |
 | A3 | dws 已下载时显示版本与路径 | 通过（live UI + API） | 下载成功后 API `installed=true, version=v1.0.74, dws_path=/opt/homebrew/bin/dws`；卡片信息行「dws 版本 v1.0.74」「dws 路径 /opt/homebrew/bin/dws」 |
-| A4 | 钉钉已登录时显示账号 | 待实测（需真实授权） | 假 dws 自动化：登录后账号解析为 张小明 · 某某科技 / open-1 / u-1；真实 `dws auth status` 已登录形状未实测（见「未做 / 待实测」） |
+| A4 | 钉钉已登录时显示账号 | 通过（live + 自动化） | 真实登录后 `dws auth status --readonly --format json` 返回 `corp_name=重庆悦派对信息科技有限公司`、`user_name=胡毅`、`user_id=21453708251050372`；0.13.1 按实样校正候选键（`user_name` / `corp_name` / `user_id`）并用 `dws contact user get-self --format json` 补 `open_dingtalk_id`（`DzOgVAtFso3Qh7o7k8rzS5aVEiPAMqWpvX`），见「已登录实样校正（0.13.1）」 |
 | A5 | 点「下载 dws」开始安装并看到进度 | 通过（live UI） | 点击后徽标加「下载中」，状态文字「正在下载 dws，可能需要一两分钟…」，安装输出块「等待输出…」，按钮消失 |
 | A6 | 下载成功后状态变为已下载并自动重连 | 通过（live） | 真实 `npm install -g dingtalk-workspace-cli --no-audit --no-fund` 退出 0（输出 `added 9 packages in 4s`）；API `install.state=succeeded`、`installed=true`；吐司「dws 下载完成」；`/api/events/sources` 由「executable file not found」变为 IM×3 + OA 监听 `waiting_login`（`Reconnect` 生效） |
 | A7 | 下载失败时显示原因并可重试 | 通过（自动化） | `TestInstallNpmFailure`：假 npm 退出 1 → `install.state=failed`，`message` 为最后一行 `npm ERR! errno -13`，`output` 含 `npm ERR! code EACCES`；页面失败分支显示「下载失败：…」与「重试下载」（代码路径，live 未真实触发） |
@@ -30,14 +30,14 @@
 | A9 | 下载进行中重复点击不会重复安装 | 通过（自动化） | `TestInstallSuccessAndAlreadyInstalled`：已安装后再次 `StartInstall` 不调 npm（调用计数 1）；`runInstall` 作业槽互斥、运行中重复发起返回当前作业 |
 | A10 | 点「登录钉钉」生成授权链接 | 通过（live） | 真实 `dws auth login --recommend --no-browser`：API `login.state=waiting`，`login.url=https://login.dingtalk.com/oauth2/auth?…redirect_uri=http%3A%2F%2F127.0.0.1%3A54588%2Fcallback…`；页面徽标「等待授权」、状态「等待钉钉授权…」、链接按钮「打开钉钉授权页」、「取消登录」 |
 | A11 | 未生成授权链接前提示正在准备 | 通过（代码路径） | 状态 `starting` 分支渲染「正在生成授权链接…」+「取消登录」，无空链接；自动化 `TestLoginWaitingThenCancel` 观察到 `waiting` 且 URL 非空，`starting` 为瞬时中间态未单独断言 |
-| A12 | 授权完成后自动变为已登录并自动重连 | 通过（自动化，真实授权待实测） | `TestLoginAuthorized`：假 dws 打印链接 → 写登录态 → 退出 0 → `login.state=authorized`、`logged_in=true`、账号解析、`OnAuthorized` 调用 1 次；页面「钉钉已登录」吐司与已登录分支为代码路径 |
+| A12 | 授权完成后自动变为已登录并自动重连 | 通过（自动化 + live 重连） | `TestLoginAuthorized`：假 dws 打印链接 → 写登录态 → 退出 0 → `login.state=authorized`、`logged_in=true`、账号解析、`OnAuthorized` 调用 1 次；live：本机真实登录完成后 `GET /api/integrations` 为 `logged_in=true` + 账号，`/api/events/sources` 五个监听（im×3 / oa / mail）全部 `connected`（真实授权确认不是经本页按钮完成的，见「未做 / 待实测」） |
 | A13 | 取消登录终止等待 | 通过（live + 自动化） | live：点「取消登录」→ API `login.state=cancelled, message=已取消登录`，日志 `finished_at` 写入；吐司「已取消登录」；页面回到「登录钉钉」+ 状态条「已取消登录」；`pgrep -fl "auth login"` 为空（wrapper 与 vendor 进程均已退出）。自动化 `TestLoginWaitingThenCancel` 断言取消后状态不被退出回调覆盖、重复取消返回 400 |
 | A14 | 登录失败时显示原因 | 通过（自动化） | `TestLoginFailureAndNoAuthExit`：非零退出且输出 `错误: 授权被拒绝` → `failed` 且 message 含「授权被拒绝」；退出 0 仍未登录 → `failed` 且 message 含「登录未完成」 |
 | A15 | 登录超时提示重新发起 | 通过（自动化） | `TestLoginTimeout`（LoginTimeout 设为 300ms）：`login.state=timeout`，`message=授权链接已过期，请重新发起登录`；页面超时分支显示该文案与「重新登录」按钮 |
 | A16 | 未下载 dws 时不能发起登录 | 通过（自动化） | `TestGetNotInstalledAndErrors`：`StartLogin` → `ErrDWSMissing`；gateway 映射 400 `未找到 dws，请先下载` |
 | A17 | dws 未下载时首页显示下载引导 | 通过（live UI） | Playwright 首页：区域「先把钉钉接进来」，第 1 步「下载 dws」徽标「当前步骤」、第 2/3 步「未开始」，按钮「前往下载 dws」→ `/ui/settings/integrations` |
 | A18 | dws 已下载未登录时首页显示登录引导 | 通过（live UI） | 下载后回首页：第 1 步「已完成」+「已下载 v1.0.74」，第 2 步「登录钉钉」徽标「当前步骤」，按钮「前往登录钉钉」→ `/ui/settings/integrations` |
-| A19 | 已下载且已登录时首页不显示引导 | 代码路径（待真实登录） | `HomePage`：`showGuide = !!item && (!installed \|\| !logged_in)`；`logged_in=true` 时不渲染引导卡 |
+| A19 | 已下载且已登录时首页不显示引导 | 通过（live UI） | 真实登录后首页不再出现「先把钉钉接进来」引导卡，只剩 hello world；集成页显示「已下载 / 已登录」、账号「胡毅 · 重庆悦派对信息科技有限公司」与「打开事件收件箱」 |
 | A20 | 集成服务不可用时首页不受影响 | 通过（代码路径 + 单测 503） | 首页 query `retry: false`，错误时 `query.data` 为空 → 不渲染引导、不弹吐司；503 文案由 `TestIntegrationsRoutesDisabledWithoutService` 覆盖 |
 | A21 | 未知集成返回 404 | 通过（live + 自动化） | live：`GET /api/integrations/unknown` → 404 `{"error":"未知集成"}`；自动化覆盖 4 个入口的 404 映射 |
 | A22 | 集成服务未挂载返回 503 | 通过（自动化） | `TestIntegrationsRoutesDisabledWithoutService`：5 条路由均 503 `平台集成服务未启用` |
@@ -58,8 +58,16 @@
 - 窄窗（760×900）：`window.innerWidth=760, document.documentElement.scrollWidth=760`（无横向溢出），信息行单列、登录按钮整行；截图留存会话目录 `.playwright-cli/`。
 - 事件页 `/ui/events`：来源提示条出现「前往平台集成下载」/「前往平台集成登录」链接；「未找到可用的 dws」提示在 dws 已安装、mail UID 获取失败时不再误报（本次一并修正）。
 
+## 已登录实样校正（0.13.1 补丁，随下一版发布）
+
+用户在 2027-01-01 13:2x–13:3x（UTC+8）于本机完成真实钉钉登录后：
+
+- `dws auth status --readonly --format json` 实样：`success / authenticated / token_valid / refresh_token_valid / expires_at / corp_id / corp_name / user_id / user_name`——没有 `openDingTalkId`，账号字段是 snake_case（`user_name`、`corp_name`、`user_id`）。0.13.0 的候选键不含 `user_name`，姓名显示为空；0.13.1 把实测键放最前，并在已登录且缺 open ID / 姓名 / 企业时调 `dws contact user get-self --format json`（实样 `result[0].orgEmployeeModel.openDingTalkId` = `DzOgVAtFso3Qh7o7k8rzS5aVEiPAMqWpvX`，`orgUserName` = 胡毅）补齐；单测 `TestParseAuthStatus`（真实形状）与 `TestProbeEnrichesAccountFromGetSelf` 覆盖。
+- 真实登录后事件收件箱五个监听（im all-direct / all-group / at-me、oa、mail）全部 `connected`，`dws mail mailbox list --format json` 实样返回 `emailAccounts[0].emailUid` 被解析；已入账 3 条真实群消息（`im_group`，按规则不通知，见 `docs/events/acceptance.md`）。
+- 集成页已登录态 live 走查：徽标「已下载」「已登录」，信息行「dws 版本 v1.0.74」「dws 路径 /opt/homebrew/bin/dws」「登录账号 胡毅 · 重庆悦派对信息科技有限公司」，操作区「事件收件箱已经可以使用。」+「打开事件收件箱」，无「登录钉钉」按钮；首页引导消失。
+
 ## 未做 / 待实测
 
-- **真实钉钉授权确认与已登录态**：登录链接只发起到「等待授权」并取消，未在钉钉里点确认。待用户在集成页完成一次真实授权后核对：`dws auth status --readonly --format json` 已登录形状 → 校正 `parseAuthStatus` 的账号候选键；登录子进程退出 0 → `authorized` → `OnAuthorized` → 事件监听重连 → 5 个监听（含 mail，需 `dws mail mailbox list` 解析 UID）变 `connected`；首页引导消失（A4 / A19）。
+- **经本页按钮完成一次真实授权确认**：live 的「登录钉钉」只发起到「等待授权」并取消（链接、取消、进程清理已实测）；真实登录态是在页面外完成的（之后 0.13.1 校正了已登录解析）。「等待授权 → 点授权页确认 → `authorized` 吐司 → 监听重连」的完整页面路径由假 dws 自动化 `TestLoginAuthorized` 覆盖，未在真实钉钉页面上按按钮走完一遍。
 - **下载失败 / 无 npm / 登录失败 / 超时 / 幂等**：由假 npm / 假 dws 自动化覆盖，live 只走了真实下载成功与真实登录发起 / 取消。
 - 其他平台集成卡片、退出登录、卸载 / 升级 dws：本期「不做」项，未实现。
