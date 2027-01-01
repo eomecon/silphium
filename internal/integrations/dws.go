@@ -110,3 +110,38 @@ func lastNonEmptyLine(s string) string {
 	}
 	return ""
 }
+
+// npmFailureLine picks the reason out of a failed npm output. npm's last line
+// is usually just the path of its debug log ("npm ERR! /home/.../_logs/....log");
+// the cause is on the "Error: ..." line, or failing that the "code ..." line.
+// The leading "npm ERR! / npm error" marker is dropped for readability.
+func npmFailureLine(out string) string {
+	var codeMsg, errMsg, last string
+	for _, raw := range strings.Split(out, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		last = line
+		body := line
+		for _, prefix := range []string{"npm ERR!", "npm error"} {
+			if strings.HasPrefix(body, prefix) {
+				body = strings.TrimSpace(strings.TrimPrefix(body, prefix))
+				break
+			}
+		}
+		if codeMsg == "" && strings.HasPrefix(body, "code ") {
+			codeMsg = body
+		}
+		if errMsg == "" && strings.HasPrefix(body, "Error:") {
+			errMsg = body
+		}
+	}
+	if errMsg != "" {
+		return errMsg
+	}
+	if codeMsg != "" {
+		return codeMsg
+	}
+	return last
+}

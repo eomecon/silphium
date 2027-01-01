@@ -35,6 +35,8 @@ var (
 	ErrDWSMissing = errors.New("未找到 dws，请先下载")
 	// ErrNoPendingLogin is returned when cancel is requested without a waiting login.
 	ErrNoPendingLogin = errors.New("没有等待中的登录")
+	// ErrLogoutFailed is returned when `dws auth logout` fails or times out.
+	ErrLogoutFailed = errors.New("退出登录失败")
 )
 
 // Account is the DingTalk identity reported by `dws auth status`.
@@ -66,17 +68,22 @@ type LoginJob struct {
 
 // Integration is the API view of one platform integration.
 type Integration struct {
-	ID          string     `json:"id"`
-	Name        string     `json:"name"`
-	Description string     `json:"description"`
-	Installed   bool       `json:"installed"`
-	DWSPath     string     `json:"dws_path,omitempty"`
-	Version     string     `json:"version,omitempty"`
-	NpmPath     string     `json:"npm_path,omitempty"`
-	LoggedIn    bool       `json:"logged_in"`
-	Account     Account    `json:"account"`
-	AuthMessage string     `json:"auth_message,omitempty"`
-	Install     InstallJob `json:"install"`
-	Login       LoginJob   `json:"login"`
-	CheckedAt   string     `json:"checked_at"`
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	Description string  `json:"description"`
+	Installed   bool    `json:"installed"`
+	DWSPath     string  `json:"dws_path,omitempty"`
+	Version     string  `json:"version,omitempty"`
+	NpmPath     string  `json:"npm_path,omitempty"`
+	LoggedIn    bool    `json:"logged_in"`
+	Account     Account `json:"account"`
+	AuthMessage string  `json:"auth_message,omitempty"`
+	// ReauthRequired is true when `dws auth status` still reports logged in
+	// (an expired login), but the event listeners are waiting for a fresh
+	// authorization. The page then prompts to log in again instead of saying
+	// the inbox is ready.
+	ReauthRequired bool       `json:"reauth_required,omitempty"`
+	Install        InstallJob `json:"install"`
+	Login          LoginJob   `json:"login"`
+	CheckedAt      string     `json:"checked_at"`
 }

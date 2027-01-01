@@ -15,6 +15,7 @@ type IntegrationsService interface {
 	StartInstall(ctx context.Context, id string) (integrations.Integration, error)
 	StartLogin(ctx context.Context, id string) (integrations.Integration, error)
 	CancelLogin(ctx context.Context, id string) (integrations.Integration, error)
+	Logout(ctx context.Context, id string) (integrations.Integration, error)
 	Stop()
 }
 
@@ -31,6 +32,8 @@ func writeIntegrationResult(w http.ResponseWriter, item integrations.Integration
 		writeAPIError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, integrations.ErrDWSMissing), errors.Is(err, integrations.ErrNoPendingLogin):
 		writeAPIError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, integrations.ErrLogoutFailed):
+		writeAPIError(w, http.StatusBadGateway, err.Error())
 	default:
 		writeAPIError(w, http.StatusInternalServerError, err.Error())
 	}
@@ -81,5 +84,14 @@ func (s *Server) handleIntegrationLoginCancel(w http.ResponseWriter, r *http.Req
 		return
 	}
 	item, err := s.integrations.CancelLogin(r.Context(), r.PathValue("id"))
+	writeIntegrationResult(w, item, err)
+}
+
+func (s *Server) handleIntegrationLogout(w http.ResponseWriter, r *http.Request) {
+	if s.integrations == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "平台集成服务未启用")
+		return
+	}
+	item, err := s.integrations.Logout(r.Context(), r.PathValue("id"))
 	writeIntegrationResult(w, item, err)
 }

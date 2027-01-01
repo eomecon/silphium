@@ -466,7 +466,8 @@ func attachTriage(srv *gateway.Server, db *store.Store, cfg *service.Config, mem
 // attachIntegrations wires 平台集成（integrations）: the DingTalk integration page
 // probes dws, installs it via npm and runs `dws auth login` from the Web UI.
 // After dws becomes available or the user logs in, the events listeners are
-// pointed at the resolved dws path and reconnected right away.
+// pointed at the resolved dws path and reconnected right away; after the user
+// logs out, the listeners stop until the next successful login.
 func attachIntegrations(srv *gateway.Server, cfg *service.Config, ev *events.Service) *integrations.Service {
 	opts := integrations.Options{DWSBin: cfg.Events.DwsBin}
 	if ev != nil {
@@ -475,8 +476,15 @@ func attachIntegrations(srv *gateway.Server, cfg *service.Config, ev *events.Ser
 			ev.Reconnect()
 		}
 		opts.OnAuthorized = func() {
-			ev.Reconnect()
+			ev.ResumeAfterLogin()
 		}
+		opts.OnLoggedOut = func() {
+			ev.HaltForLogout()
+		}
+		// dws's read-only status can still say logged in after the login has
+		// gone stale; the listeners are the ones that find out, so let the
+		// integrations page surface that as "重新登录".
+		opts.AuthStale = ev.AuthStale
 	}
 	svc := integrations.NewService(opts)
 	srv.SetIntegrations(svc)

@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -54,6 +55,14 @@ func (s *stubIntegrationsService) CancelLogin(_ context.Context, id string) (int
 	return s.item, nil
 }
 
+func (s *stubIntegrationsService) Logout(_ context.Context, id string) (integrations.Integration, error) {
+	s.lastAction, s.lastID = "logout", id
+	if s.err != nil {
+		return integrations.Integration{}, s.err
+	}
+	return s.item, nil
+}
+
 func (s *stubIntegrationsService) Stop() { s.stopped = true }
 
 func newIntegrationsTestHandler(stub *stubIntegrationsService) http.Handler {
@@ -72,6 +81,7 @@ func TestIntegrationsRoutesDisabledWithoutService(t *testing.T) {
 		{http.MethodPost, "/api/integrations/dingtalk/install"},
 		{http.MethodPost, "/api/integrations/dingtalk/login"},
 		{http.MethodPost, "/api/integrations/dingtalk/login/cancel"},
+		{http.MethodPost, "/api/integrations/dingtalk/logout"},
 	} {
 		rec := doEventsRequest(t, h, tc.method, tc.path, "")
 		if rec.Code != http.StatusServiceUnavailable {
@@ -121,6 +131,7 @@ func TestIntegrationsActionForwarding(t *testing.T) {
 		{"/api/integrations/dingtalk/install", "install"},
 		{"/api/integrations/dingtalk/login", "login"},
 		{"/api/integrations/dingtalk/login/cancel", "cancel"},
+		{"/api/integrations/dingtalk/logout", "logout"},
 	} {
 		rec := doEventsRequest(t, h, http.MethodPost, tc.path, "")
 		if rec.Code != http.StatusOK {
@@ -146,6 +157,8 @@ func TestIntegrationsErrorMapping(t *testing.T) {
 		{"unknown login", integrations.ErrNotFound, "/api/integrations/nope/login", http.MethodPost, http.StatusNotFound, "未知集成"},
 		{"login without dws", integrations.ErrDWSMissing, "/api/integrations/dingtalk/login", http.MethodPost, http.StatusBadRequest, "未找到 dws，请先下载"},
 		{"cancel without login", integrations.ErrNoPendingLogin, "/api/integrations/dingtalk/login/cancel", http.MethodPost, http.StatusBadRequest, "没有等待中的登录"},
+		{"unknown logout", integrations.ErrNotFound, "/api/integrations/nope/logout", http.MethodPost, http.StatusNotFound, "未知集成"},
+		{"logout failed", fmt.Errorf("%w：dws auth logout 退出：exit status 1", integrations.ErrLogoutFailed), "/api/integrations/dingtalk/logout", http.MethodPost, http.StatusBadGateway, "退出登录失败：dws auth logout 退出：exit status 1"},
 		{"other", errors.New("boom"), "/api/integrations/dingtalk", http.MethodGet, http.StatusInternalServerError, "boom"},
 	}
 	for _, tc := range cases {

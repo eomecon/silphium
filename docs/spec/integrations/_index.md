@@ -1,6 +1,6 @@
 # 平台集成（integrations）
 
-- [integrations.md](integrations.md) — 产品说明 + 开发设计（0.13.0）
+- [integrations.md](integrations.md) — 产品说明 + 开发设计（0.13.0；2027-01-01 修订：退出登录 R11）
 - [integrations.feature.md](integrations.feature.md) — 行为场景
 - [integrations.page.md](integrations.page.md) — 页面三层（集成页 `/ui/settings/integrations` + 首页引导 `/ui/`）
 
@@ -14,8 +14,18 @@
 - [x] Web：设置侧栏「集成」、`/ui/settings/integrations` 平台集成页、首页引导卡
 - [x] 文档：规格、验收记录、CHANGELOG 0.13.0、README
 
+## 退出登录修订任务清单（2027-01-01）
+
+- [x] 规格三层同步：产品说明 R11 + 开发设计「退出登录修订」、行为场景 7 条、页面三层（「退出登录」按钮 + 确认框 + 失败态）
+- [x] 设计：`integrations.Service.Logout`（`dws auth logout`，失败 `ErrLogoutFailed` → 502）；`events.Service.HaltForLogout` / `ResumeAfterLogin`；`Reconnect` 不清 `halted`
+- [x] 后端：`POST /api/integrations/{id}/logout` + gateway 映射 + `attachIntegrations` 接线
+- [x] Web：已登录区「退出登录」+ 确认框（取消 / 确认退出 / Esc / 遮罩）+ 失败提示 + 吐司
+- [x] 自动化：`internal/integrations`（退出成功 / 幂等 / 失败不改状态 / 取消等待中的登录）、`internal/events`（停止监听 / 不重试 / 重新登录后恢复 / 暂停来源不动）、`internal/gateway`（404 / 502 / 转发 / 503）
+- [x] 部署：`make update-local`
+- [ ] 真实退出实测：点击「确认退出」会清掉本机真实钉钉登录态（需重新扫码登录），待用户本人确认后点一次
+
 ## 下期候选
 
-- 退出登录 / 卸载 dws / 升级 dws
+- 卸载 dws / 升级 dws
 - 其他平台集成（飞书、企业微信…）
 - 首页在已登录时展示当日事件摘要（未读数量）而非回到空白 hello world

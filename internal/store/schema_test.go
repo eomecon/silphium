@@ -1,8 +1,11 @@
 package store
 
 import (
+	"regexp"
 	"strings"
 	"testing"
+
+	root "github.com/eomecon/silphium"
 )
 
 func TestSchemaStatusDescribe(t *testing.T) {
@@ -91,5 +94,37 @@ func TestRequiredFieldsCoverLockColumns(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("requiredIndexes[conversation_summary] missing conversation_summary_locked_slot: %v", requiredIndexes["conversation_summary"])
+	}
+}
+
+// TestRequiredIndexesExistAfterMigrations: every index doctor demands must
+// survive the full migration chain. 0036 removed triage_case_event and
+// recreated it as triage_case_event_idx; a stale name here makes doctor report
+// a healthy database as incomplete and turns every update into a failure.
+func TestRequiredIndexesExistAfterMigrations(t *testing.T) {
+	migrations, err := root.Migrations()
+	if err != nil {
+		t.Fatalf("读取迁移失败: %v", err)
+	}
+	type key struct{ table, name string }
+	live := map[key]bool{}
+	defineRe := regexp.MustCompile(`(?i)^DEFINE\s+INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)\s+ON\s+(\w+)`)
+	removeRe := regexp.MustCompile(`(?i)^REMOVE\s+INDEX\s+(?:IF\s+EXISTS\s+)?(\w+)\s+ON\s+(\w+)`)
+	for _, m := range migrations {
+		for _, line := range strings.Split(m.SQL, "\n") {
+			line = strings.TrimSpace(line)
+			if k := defineRe.FindStringSubmatch(line); k != nil {
+				live[key{k[2], k[1]}] = true
+			} else if k := removeRe.FindStringSubmatch(line); k != nil {
+				delete(live, key{k[2], k[1]})
+			}
+		}
+	}
+	for table, indexes := range requiredIndexes {
+		for _, idx := range indexes {
+			if !live[key{table, idx}] {
+				t.Errorf("requiredIndexes[%s] lists %q, but no migration leaves that index in place", table, idx)
+			}
+		}
 	}
 }

@@ -22,7 +22,7 @@ var requiredTables = []string{
 	"ops_run", "ops_step_run", "ops_gate", "ops_evidence", "ops_event", "ops_lock",
 	"access_target", "access_account", "access_grant", "access_ticket", "access_session",
 	"access_event", "access_recording", "access_host_key", "access_gateway",
-	"event_item", "event_source",
+	"event_item", "event_source", "event_message", "event_maintenance",
 	"triage", "triage_case",
 }
 
@@ -94,11 +94,15 @@ var requiredIndexes = map[string][]string{
 	"access_host_key":  {"access_host_key_key", "access_host_key_address", "access_host_key_session"},
 	"access_gateway":   {"access_gateway_key"},
 	// 0034: event inbox (events).
-	"event_item":   {"event_item_source_ext", "event_item_occurred_at", "event_item_status", "event_item_kind"},
-	"event_source": {"event_source_source"},
+	// 0036: IM 按会话聚合新增 event_item_conv，以及事件消息表与维护标记表。
+	"event_item":        {"event_item_source_ext", "event_item_occurred_at", "event_item_status", "event_item_kind", "event_item_conv"},
+	"event_source":      {"event_source_source"},
+	"event_message":     {"event_message_ext", "event_message_event"},
+	"event_maintenance": {"event_maintenance_key"},
 	// 0035: 事件研判（triage）.
-	"triage":      {"triage_event_id", "triage_event_current", "triage_state", "triage_decision"},
-	"triage_case": {"triage_case_event", "triage_case_category", "triage_case_category_at"},
+	"triage": {"triage_event_id", "triage_event_current", "triage_state", "triage_decision"},
+	// 0036: triage_case.event_id 不再唯一，旧索引 triage_case_event 删除，改名重建为 triage_case_event_idx。
+	"triage_case": {"triage_case_event_idx", "triage_case_category", "triage_case_category_at"},
 }
 
 // requiredFields maps a table to fields doctor expects on it. Fields added by a

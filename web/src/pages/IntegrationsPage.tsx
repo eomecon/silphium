@@ -1,10 +1,11 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   cancelLogin,
   DINGTALK_ID,
   listIntegrations,
+  logoutIntegration,
   startInstall,
   startLogin,
   type Integration,
@@ -105,6 +106,45 @@ export function IntegrationsPage() {
   const loadError = query.isError ? errorText(query.error) : "";
   const serviceDisabled = loadError.includes("平台集成服务未启用");
   const items = query.data?.items ?? [];
+  // `dws auth status` can still report logged in for an expired login, while
+  // the event listeners already know it is stale; prompt to log in again
+  // instead of claiming the inbox is ready.
+  const needsReauth = Boolean(item && item.logged_in && item.reauth_required);
+
+  const [confirmLogout, setConfirmLogout] = useState(false);
+  const [logoutError, setLogoutError] = useState("");
+
+  const logoutMutation = useMutation({
+    mutationFn: () => logoutIntegration(DINGTALK_ID),
+    onSuccess: (res) => {
+      queryClient.setQueryData<IntegrationsResponse>(["integrations"], (old) => applyItem(old, res.item));
+      setConfirmLogout(false);
+      setLogoutError("");
+      toast("已退出钉钉登录", "ok");
+    },
+    onError: (err) => {
+      const msg = errorText(err);
+      setLogoutError(msg.includes("退出登录失败") ? msg : `退出登录失败：${msg}`);
+    },
+  });
+
+  const closeLogout = () => {
+    if (logoutMutation.isPending) return;
+    setConfirmLogout(false);
+    setLogoutError("");
+  };
+
+  useEffect(() => {
+    if (!confirmLogout) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !logoutMutation.isPending) {
+        setConfirmLogout(false);
+        setLogoutError("");
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [confirmLogout, logoutMutation.isPending]);
 
   return (
     <section className="page integrations-page" aria-labelledby="integrations-title">
@@ -148,8 +188,8 @@ export function IntegrationsPage() {
                 <span className={"badge" + (item.installed ? " good" : "")}>
                   {item.installed ? "已下载" : "未下载"}
                 </span>
-                <span className={"badge" + (item.logged_in ? " good" : "")}>
-                  {item.logged_in ? "已登录" : "未登录"}
+                <span className={"badge" + (item.reauth_required ? " warn" : item.logged_in ? " good" : "")}>
+                  {item.reauth_required ? "需要重新登录" : item.logged_in ? "已登录" : "未登录"}
                 </span>
                 {item.install.state === "running" && <span className="badge warn">下载中</span>}
                 {loginActive(item) && <span className="badge warn">等待授权</span>}
@@ -163,7 +203,13 @@ export function IntegrationsPage() {
                 <dt>dws 路径</dt>
                 <dd className="integration-mono">{item.dws_path || "—"}</dd>
                 <dt>登录账号</dt>
-                <dd>{item.logged_in ? accountText(item) : "未登录"}</dd>
+                <dd>
+                  {item.reauth_required
+                    ? `${accountText(item)}（登录已失效）`
+                    : item.logged_in
+                      ? accountText(item)
+                      : "未登录"}
+                </dd>
               </dl>
             )}
 
@@ -211,7 +257,7 @@ export function IntegrationsPage() {
                 </div>
               )}
 
-              {item.installed && !item.logged_in && (
+              {item.installed && (!item.logged_in || needsReauth) && (
                 <div className="integration-action-block">
                   {loginActive(item) ? (
                     <>
@@ -267,8 +313,15 @@ export function IntegrationsPage() {
                     </>
                   ) : (
                     <>
+                      {needsReauth && (
+                        <div className="notice integration-note" role="alert">
+                          事件收件箱提示钉钉登录已失效：本机保存的登录态无法再自动刷新，消息监听已暂停。请重新登录钉钉恢复接收。
+                        </div>
+                      )}
                       <p className="integration-hint">
-                        dws 已就绪。点击登录后，在打开的钉钉授权页确认，完成后本页自动更新。
+                        {needsReauth
+                          ? "点击重新登录，在打开的钉钉授权页确认，完成后事件收件箱会自动恢复接收。"
+                          : "dws 已就绪。点击登录后，在打开的钉钉授权页确认，完成后本页自动更新。"}
                       </p>
                       {item.login.state === "failed" && (
                         <div className="notice integration-error" role="alert">
@@ -292,21 +345,43 @@ export function IntegrationsPage() {
                           onClick={() => loginMutation.mutate()}
                           disabled={loginMutation.isPending}
                         >
-                          {item.login.state === "timeout" ? "重新登录" : "登录钉钉"}
+                          {needsReauth || item.login.state === "timeout" ? "重新登录" : "登录钉钉"}
                         </button>
+                        {needsReauth && (
+                          <button
+                            type="button"
+                            className="btn ghost"
+                            onClick={() => {
+                              setLogoutError("");
+                              setConfirmLogout(true);
+                            }}
+                          >
+                            退出登录
+                          </button>
+                        )}
                       </div>
                     </>
                   )}
                 </div>
               )}
 
-              {item.installed && item.logged_in && (
+              {item.installed && item.logged_in && !needsReauth && (
                 <div className="integration-action-block">
                   <p className="integration-status">事件收件箱已经可以使用。</p>
                   <div className="integration-buttons">
                     <Link to="/events" className="btn primary integration-link">
                       打开事件收件箱
                     </Link>
+                    <button
+                      type="button"
+                      className="btn ghost"
+                      onClick={() => {
+                        setLogoutError("");
+                        setConfirmLogout(true);
+                      }}
+                    >
+                      退出登录
+                    </button>
                   </div>
                 </div>
               )}
@@ -316,6 +391,43 @@ export function IntegrationsPage() {
 
         <p className="integrations-more">其他平台集成会在后续版本加入。</p>
       </div>
+
+      {confirmLogout && (
+        <div className="modal-overlay" role="presentation" onClick={closeLogout}>
+          <form
+            className="modal-content"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="logout-dialog-title"
+            onClick={(event) => event.stopPropagation()}
+            onSubmit={(event) => {
+              event.preventDefault();
+              setLogoutError("");
+              logoutMutation.mutate();
+            }}
+          >
+            <div className="modal-head">
+              <div>
+                <h2 id="logout-dialog-title">退出钉钉登录</h2>
+                <p>退出后本机不再接收钉钉消息，事件收件箱已有的消息不会被清理。</p>
+              </div>
+            </div>
+            {logoutError && (
+              <div className="notice" role="alert">
+                {logoutError}
+              </div>
+            )}
+            <div className="modal-actions">
+              <button type="button" className="btn ghost" onClick={closeLogout} disabled={logoutMutation.isPending}>
+                取消
+              </button>
+              <button type="submit" className="btn danger" disabled={logoutMutation.isPending}>
+                {logoutMutation.isPending ? "退出中…" : "确认退出"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </section>
   );
 }

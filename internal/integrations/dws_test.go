@@ -96,3 +96,25 @@ func TestLastNonEmptyLine(t *testing.T) {
 		t.Errorf("got %q, want empty", got)
 	}
 }
+
+func TestNpmFailureLine(t *testing.T) {
+	realOutput := `npm ERR! code EACCES
+npm ERR! syscall mkdir
+npm ERR! path /usr/local/lib/node_modules/dingtalk-workspace-cli
+npm ERR! errno -13
+npm ERR! Error: EACCES: permission denied, mkdir '/usr/local/lib/node_modules/dingtalk-workspace-cli'
+npm ERR! A complete log of this run can be found in:
+npm ERR!     /data/home/kube/.npm/_logs/2027-01-01T12_21_05_353Z-debug-0.log`
+	if got := npmFailureLine(realOutput); got != "Error: EACCES: permission denied, mkdir '/usr/local/lib/node_modules/dingtalk-workspace-cli'" {
+		t.Errorf("real npm output: got %q", got)
+	}
+	if got := npmFailureLine("npm error code ENOENT\nnpm error errno -2\n"); got != "code ENOENT" {
+		t.Errorf("npm v10 code line: got %q", got)
+	}
+	if got := npmFailureLine("plain failure\n"); got != "plain failure" {
+		t.Errorf("fallback: got %q", got)
+	}
+	if got := npmFailureLine("  \n"); got != "" {
+		t.Errorf("empty: got %q", got)
+	}
+}

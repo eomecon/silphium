@@ -45,6 +45,7 @@ export interface Integration {
   logged_in: boolean;
   account: IntegrationAccount;
   auth_message?: string;
+  reauth_required?: boolean;
   install: InstallJob;
   login: LoginJob;
   checked_at: string;
@@ -78,6 +79,12 @@ export function startLogin(id: string): Promise<IntegrationResponse> {
 
 export function cancelLogin(id: string): Promise<IntegrationResponse> {
   return api<IntegrationResponse>(`/api/integrations/${encodeURIComponent(id)}/login/cancel`, {
+    method: "POST",
+  });
+}
+
+export function logoutIntegration(id: string): Promise<IntegrationResponse> {
+  return api<IntegrationResponse>(`/api/integrations/${encodeURIComponent(id)}/logout`, {
     method: "POST",
   });
 }

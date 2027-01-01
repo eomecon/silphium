@@ -80,6 +80,9 @@ type Service struct {
 
 	mu  sync.Mutex
 	ctx context.Context
+	// halted is set by HaltForLogout (the user logged out of DingTalk on this
+	// machine): listeners stay stopped, without retry, until ResumeAfterLogin.
+	halted bool
 
 	// opsMu serialises listener lifecycle changes (pause / resume / Reconnect).
 	opsMu sync.Mutex
@@ -184,6 +187,40 @@ func (s *Service) Sources() []SourceStatus {
 	return out
 }
 
+// AuthStale reports whether any listener is parked in StateWaitingLogin because
+// dws refused the stored login (for example an expired token that can no longer
+// be refreshed), as opposed to a logout halt. `dws auth status --readonly` can
+// still say "logged in" in that state, so the integrations page uses this to
+// warn that the login is stale and to allow starting a fresh login.
+func (s *Service) AuthStale() bool {
+	s.mu.Lock()
+	halted := s.halted
+	s.mu.Unlock()
+	if halted {
+		return false
+	}
+	for _, src := range Sources {
+		rt := s.rt[src]
+		if rt == nil {
+			continue
+		}
+		rt.mu.Lock()
+		paused := rt.paused
+		stale := false
+		for _, ls := range rt.listeners {
+			if ls.state == StateWaitingLogin {
+				stale = true
+				break
+			}
+		}
+		rt.mu.Unlock()
+		if stale && !paused {
+			return true
+		}
+	}
+	return false
+}
+
 // Source returns the status of one source.
 func (s *Service) Source(src string) SourceStatus {
 	rt := s.rt[src]
@@ -264,6 +301,35 @@ func (s *Service) SetPaused(ctx context.Context, source string, paused bool) (So
 	return s.Source(source), nil
 }
 
+// detailLoggedOut is the listener detail shown while a logout halt is in place.
+const detailLoggedOut = "已退出登录：在平台集成页点「登录钉钉」恢复接收"
+
+// HaltForLogout stops every listener after the user logged out of DingTalk on
+// this machine (`dws auth logout`): no listener is restarted (no retry), so no
+// new DingTalk message is ingested until ResumeAfterLogin. Paused sources keep
+// their paused state; the event ledger is not touched.
+func (s *Service) HaltForLogout() {
+	s.opsMu.Lock()
+	defer s.opsMu.Unlock()
+	s.mu.Lock()
+	s.halted = true
+	s.mu.Unlock()
+	for _, src := range Sources {
+		stopSource(s.rt[src])
+	}
+	for _, src := range Sources {
+		rt := s.rt[src]
+		rt.wg.Wait()
+		rt.mu.Lock()
+		paused := rt.paused
+		rt.mu.Unlock()
+		if paused {
+			continue
+		}
+		rt.setAll(StateWaitingLogin, detailLoggedOut)
+	}
+}
+
 // SetBin points the listeners at a new dws executable (for
 // example after the platform integration installed dws). It does not restart
 // listeners; call Reconnect for that.
@@ -285,18 +351,36 @@ func (s *Service) binPath() string {
 
 // Reconnect restarts every unpaused source's listeners and re-resolves the
 // self ID / mailbox UID when they are still empty. The platform integration
-// calls it after dws is installed or the user logs in, so listeners pick the
-// new binary / login up immediately instead of waiting for the retry backoff.
+// calls it after dws is installed, so listeners pick the new binary up
+// immediately instead of waiting for the retry backoff. A logout halt stays in
+// place: use ResumeAfterLogin once the user logs in again.
 func (s *Service) Reconnect() {
+	s.reconnect(false)
+}
+
+// ResumeAfterLogin lifts a HaltForLogout halt and reconnects the listeners.
+// The platform integration calls it after a login finishes with a logged-in
+// dws: listeners are only started again once login succeeded.
+func (s *Service) ResumeAfterLogin() {
+	s.reconnect(true)
+}
+
+func (s *Service) reconnect(resume bool) {
+	s.opsMu.Lock()
+	defer s.opsMu.Unlock()
 	s.mu.Lock()
+	if resume {
+		s.halted = false
+	}
 	parent := s.ctx
 	s.mu.Unlock()
 	if parent == nil || parent.Err() != nil {
 		return
 	}
-	s.opsMu.Lock()
-	defer s.opsMu.Unlock()
-	if parent.Err() != nil {
+	s.mu.Lock()
+	halted := s.halted
+	s.mu.Unlock()
+	if halted {
 		return
 	}
 	bin := s.binPath()
@@ -376,8 +460,9 @@ func (s *Service) startSource(src string) {
 	s.mu.Lock()
 	parent := s.ctx
 	mailUID := s.mailUID
+	halted := s.halted
 	s.mu.Unlock()
-	if parent == nil || parent.Err() != nil {
+	if parent == nil || parent.Err() != nil || halted {
 		return
 	}
 	rt := s.rt[src]

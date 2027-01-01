@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -49,6 +50,16 @@ if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
   else
     echo '{"success":true,"authenticated":false,"message":"未登录"}'
   fi
+  exit 0
+fi
+if [ "$1" = "auth" ] && [ "$2" = "logout" ]; then
+  echo x >> "` + stateFile + `.logout_count"
+  if [ -f "` + stateFile + `.logout_fail" ]; then
+    echo "dws auth logout: permission denied" >&2
+    exit 1
+  fi
+  rm -f "` + stateFile + `"
+  echo "已退出登录"
   exit 0
 fi
 if [ "$1" = "auth" ] && [ "$2" = "login" ]; then
@@ -206,6 +217,8 @@ func TestInstallNpmFailure(t *testing.T) {
 	npm := filepath.Join(dir, "npm")
 	writeScript(t, npm, `echo "npm ERR! code EACCES" >&2
 echo "npm ERR! errno -13" >&2
+echo "npm ERR! Error: EACCES: permission denied, mkdir '/usr/local/lib/node_modules/dingtalk-workspace-cli'" >&2
+echo "npm ERR! A complete log of this run can be found in: /tmp/npm/_logs/2027-01-01T12_21_05_353Z-debug-0.log" >&2
 exit 1
 `)
 	s := NewService(Options{
@@ -228,8 +241,11 @@ exit 1
 	if item.Install.State != JobFailed {
 		t.Fatalf("state = %q, want failed", item.Install.State)
 	}
-	if !strings.Contains(item.Install.Message, "npm ERR!") {
-		t.Errorf("message = %q, want npm last output line", item.Install.Message)
+	if !strings.Contains(item.Install.Message, "EACCES: permission denied") {
+		t.Errorf("message = %q, want the npm error line with the reason", item.Install.Message)
+	}
+	if strings.Contains(item.Install.Message, "_logs") {
+		t.Errorf("message = %q, must not surface the npm debug log path instead of the reason", item.Install.Message)
 	}
 	if !strings.Contains(item.Install.Output, "npm ERR! code EACCES") {
 		t.Errorf("output = %q", item.Install.Output)
@@ -481,5 +497,324 @@ exit 1
 	}
 	if item.AuthMessage != "" {
 		t.Errorf("auth_message = %q, want empty when logged in", item.AuthMessage)
+	}
+}
+
+func TestLogoutSuccess(t *testing.T) {
+	dir := t.TempDir()
+	stateFile := filepath.Join(dir, "logged-in")
+	if err := os.WriteFile(stateFile, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dws := writeFakeDWS(t, stateFile, "")
+	var loggedOut int
+	s := NewService(Options{
+		DWSBin:      dws,
+		NpmBin:      filepath.Join(dir, "missing-npm"),
+		LookPath:    noLookPath,
+		SearchDirs:  []string{},
+		OnLoggedOut: func() { loggedOut++ },
+	})
+	defer s.Stop()
+	ctx := context.Background()
+
+	before, err := s.Get(ctx, DingTalkID)
+	if err != nil || !before.LoggedIn {
+		t.Fatalf("initial: %+v err=%v", before, err)
+	}
+	item, err := s.Logout(ctx, DingTalkID)
+	if err != nil {
+		t.Fatalf("Logout: %v", err)
+	}
+	if item.LoggedIn {
+		t.Errorf("still logged_in after logout: %+v", item)
+	}
+	if item.Account.Name != "" || item.Account.Corp != "" || item.Account.OpenDingTalkID != "" || item.Account.UserID != "" {
+		t.Errorf("account not cleared: %+v", item.Account)
+	}
+	if item.Login.State != LoginIdle {
+		t.Errorf("login state = %q, want idle", item.Login.State)
+	}
+	if loggedOut != 1 {
+		t.Errorf("OnLoggedOut called %d times, want 1", loggedOut)
+	}
+	if n := countLines(stateFile + ".logout_count"); n != 1 {
+		t.Errorf("dws auth logout ran %d times, want 1", n)
+	}
+	if _, err := os.Stat(stateFile); !os.IsNotExist(err) {
+		t.Errorf("fake login state file still present")
+	}
+
+	// Second logout is an idempotent no-op: no dws run, no callback.
+	item, err = s.Logout(ctx, DingTalkID)
+	if err != nil {
+		t.Fatalf("second Logout: %v", err)
+	}
+	if item.LoggedIn || loggedOut != 1 {
+		t.Errorf("second logout: logged_in=%v onLoggedOut=%d", item.LoggedIn, loggedOut)
+	}
+	if n := countLines(stateFile + ".logout_count"); n != 1 {
+		t.Errorf("dws auth logout ran %d times after second call, want 1", n)
+	}
+
+	// Unknown id → ErrNotFound before touching anything.
+	if _, err := s.Logout(ctx, "unknown"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown id err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestLogoutFailureKeepsState(t *testing.T) {
+	dir := t.TempDir()
+	stateFile := filepath.Join(dir, "logged-in")
+	if err := os.WriteFile(stateFile, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stateFile+".logout_fail", []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dws := writeFakeDWS(t, stateFile, "")
+	var loggedOut int
+	s := NewService(Options{
+		DWSBin:      dws,
+		NpmBin:      filepath.Join(dir, "missing-npm"),
+		LookPath:    noLookPath,
+		SearchDirs:  []string{},
+		OnLoggedOut: func() { loggedOut++ },
+	})
+	defer s.Stop()
+	ctx := context.Background()
+
+	_, err := s.Logout(ctx, DingTalkID)
+	if !errors.Is(err, ErrLogoutFailed) {
+		t.Fatalf("err = %v, want ErrLogoutFailed", err)
+	}
+	if !strings.Contains(err.Error(), "permission denied") {
+		t.Errorf("err = %q, want dws output line", err.Error())
+	}
+	if loggedOut != 0 {
+		t.Errorf("OnLoggedOut called %d times after failure", loggedOut)
+	}
+	item, _ := s.Get(ctx, DingTalkID)
+	if !item.LoggedIn {
+		t.Errorf("state changed after failed logout: %+v", item)
+	}
+}
+
+func TestLogoutCancelsPendingLogin(t *testing.T) {
+	dir := t.TempDir()
+	stateFile := filepath.Join(dir, "logged-in")
+	dws := writeFakeDWS(t, stateFile, "sleep 30\nexit 1")
+	var loggedOut int
+	s := NewService(Options{
+		DWSBin:      dws,
+		NpmBin:      filepath.Join(dir, "missing-npm"),
+		LookPath:    noLookPath,
+		SearchDirs:  []string{},
+		OnLoggedOut: func() { loggedOut++ },
+	})
+	ctx := context.Background()
+	defer s.Stop()
+
+	if _, err := s.StartLogin(ctx, DingTalkID); err != nil {
+		t.Fatalf("StartLogin: %v", err)
+	}
+	waitFor(t, 5*time.Second, "login waiting", func() bool {
+		it, err := s.Get(ctx, DingTalkID)
+		return err == nil && it.Login.State == LoginWaiting
+	})
+	item, err := s.Logout(ctx, DingTalkID)
+	if err != nil {
+		t.Fatalf("Logout: %v", err)
+	}
+	if item.Login.State != LoginCancelled {
+		t.Errorf("login state = %q, want cancelled", item.Login.State)
+	}
+	if loggedOut != 0 {
+		t.Errorf("OnLoggedOut called %d times without a login", loggedOut)
+	}
+	if n := countLines(stateFile + ".logout_count"); n != 0 {
+		t.Errorf("dws auth logout ran %d times while not logged in, want 0", n)
+	}
+	if item.LoggedIn {
+		t.Errorf("logout without login must not log in")
+	}
+}
+
+// TestNvmConfigDWSDiscovery: a Gateway started outside a login shell has no
+// nvm on PATH; dws installed under nvm's XDG location (~/.config/nvm) must
+// still be found instead of offering a download. Versions are searched newest
+// first, and the nvm dirs join the directories probed for dws / npm.
+func TestNvmConfigDWSDiscovery(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("NVM_BIN", "")
+	t.Setenv("NVM_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	state := filepath.Join(home, "state")
+	oldDWS := filepath.Join(home, ".config", "nvm", "versions", "node", "v9.2.0", "bin", "dws")
+	newDWS := filepath.Join(home, ".config", "nvm", "versions", "node", "v22.22.2", "bin", "dws")
+	writeScript(t, oldDWS, fakeDWSBody(state, ""))
+	writeScript(t, newDWS, fakeDWSBody(state, ""))
+
+	dirs := nvmBinDirs(home)
+	if len(dirs) != 2 || dirs[0] != filepath.Dir(newDWS) || dirs[1] != filepath.Dir(oldDWS) {
+		t.Fatalf("nvmBinDirs = %v, want [%s %s] (newest first)", dirs, filepath.Dir(newDWS), filepath.Dir(oldDWS))
+	}
+	if got := executableIn(dirs[0], "dws"); got != newDWS {
+		t.Errorf("executableIn(nvm dir) = %q, want %q", got, newDWS)
+	}
+	s := NewService(Options{LookPath: noLookPath})
+	defer s.Stop()
+	found := false
+	for _, d := range s.searchDirs() {
+		if d == filepath.Dir(newDWS) {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("searchDirs() missing %q: %v", filepath.Dir(newDWS), s.searchDirs())
+	}
+}
+
+// TestNvmDWSInHomeNvm: the classic ~/.nvm layout, $NVM_DIR and an active
+// $NVM_BIN are all searched.
+func TestNvmDWSInHomeNvm(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("NVM_BIN", "")
+	t.Setenv("NVM_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	dws := filepath.Join(home, ".nvm", "versions", "node", "v20.11.1", "bin", "dws")
+	writeScript(t, dws, fakeDWSBody(filepath.Join(home, "state"), ""))
+	if dirs := nvmBinDirs(home); len(dirs) != 1 || dirs[0] != filepath.Dir(dws) {
+		t.Errorf("~/.nvm: nvmBinDirs = %v, want [%s]", dirs, filepath.Dir(dws))
+	}
+
+	custom := filepath.Join(home, "opt", "nvm")
+	customDWS := filepath.Join(custom, "versions", "node", "v18.19.0", "bin", "dws")
+	writeScript(t, customDWS, fakeDWSBody(filepath.Join(home, "state"), ""))
+	t.Setenv("NVM_DIR", custom)
+	if dirs := nvmBinDirs(home); len(dirs) != 2 || dirs[0] != filepath.Dir(dws) || dirs[1] != filepath.Dir(customDWS) {
+		t.Errorf("$NVM_DIR: nvmBinDirs = %v", dirs)
+	}
+
+	active := filepath.Join(home, "active-bin")
+	writeScript(t, filepath.Join(active, "dws"), fakeDWSBody(filepath.Join(home, "state"), ""))
+	t.Setenv("NVM_BIN", active)
+	if dirs := nvmBinDirs(home); len(dirs) == 0 || dirs[0] != active {
+		t.Errorf("$NVM_BIN must come first: %v", dirs)
+	}
+}
+
+// TestFindNpmPrefersNvmOverSystem: the system npm (/usr/bin/npm) installs
+// globally into /usr/local and fails with EACCES; nvm's npm installs under the
+// user's home and must win even when PATH resolves npm to the system one.
+func TestFindNpmPrefersNvmOverSystem(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("NVM_BIN", "")
+	t.Setenv("NVM_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	nvmNpm := filepath.Join(home, ".config", "nvm", "versions", "node", "v22.22.2", "bin", "npm")
+	writeScript(t, nvmNpm, "exit 0\n")
+
+	s := NewService(Options{LookPath: func(name string) (string, error) {
+		if name == "npm" {
+			return "/usr/bin/npm", nil
+		}
+		return "", exec.ErrNotFound
+	}})
+	defer s.Stop()
+	if got := s.findNpm(); got != nvmNpm {
+		t.Errorf("findNpm = %q, want nvm npm %q", got, nvmNpm)
+	}
+}
+
+// TestWithBinOnPath: node scripts resolved outside PATH (nvm dws, npm) get
+// their own directory prepended, so the shebang finds the matching node.
+func TestWithBinOnPath(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin:/bin")
+	env := withBinOnPath([]string{"HOME=/h", "PATH=/usr/bin:/bin"}, "/home/u/.config/nvm/versions/node/v22.22.2/bin/dws")
+	pathCount, got := 0, ""
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "PATH=") {
+			pathCount++
+			got = strings.TrimPrefix(kv, "PATH=")
+		}
+	}
+	want := "/home/u/.config/nvm/versions/node/v22.22.2/bin" + string(os.PathListSeparator) + "/usr/bin:/bin"
+	if pathCount != 1 || got != want {
+		t.Errorf("PATH entries=%d value=%q, want one %q", pathCount, got, want)
+	}
+	if plain := withBinOnPath([]string{"PATH=/usr/bin"}, "dws"); len(plain) != 1 {
+		t.Errorf("bare command name must leave env untouched, got %v", plain)
+	}
+}
+
+// TestReauthRequiredAllowsLoginOverStaleStatus: dws auth status keeps saying
+// logged in for an expired login, while the event listeners already wait for a
+// fresh authorization. Get flags the integration so the page can warn, and
+// StartLogin runs `dws auth login` instead of short-circuiting on logged_in.
+func TestReauthRequiredAllowsLoginOverStaleStatus(t *testing.T) {
+	dir := t.TempDir()
+	stateFile := filepath.Join(dir, "logged-in")
+	if err := os.WriteFile(stateFile, []byte("stale\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dws := writeFakeDWS(t, stateFile, `sleep 0.2
+echo ok > "`+stateFile+`"
+echo "登录成功"
+exit 0
+`)
+	var stale atomic.Bool
+	stale.Store(true)
+	var authorized atomic.Int32
+	s := NewService(Options{
+		DWSBin:     dws,
+		NpmBin:     filepath.Join(dir, "missing-npm"),
+		LookPath:   noLookPath,
+		SearchDirs: []string{},
+		AuthStale:  stale.Load,
+		OnAuthorized: func() {
+			authorized.Add(1)
+			stale.Store(false) // the listeners reconnect after a real login
+		},
+	})
+	defer s.Stop()
+	ctx := context.Background()
+
+	item, err := s.Get(ctx, DingTalkID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if !item.LoggedIn || !item.ReauthRequired {
+		t.Fatalf("stale login: logged_in=%v reauth_required=%v, want true / true", item.LoggedIn, item.ReauthRequired)
+	}
+	if _, err := s.StartLogin(ctx, DingTalkID); err != nil {
+		t.Fatalf("StartLogin over stale login: %v", err)
+	}
+	waitFor(t, 10*time.Second, "re-login authorized", func() bool {
+		it, err := s.Get(ctx, DingTalkID)
+		return err == nil && it.Login.State != LoginStarting && it.Login.State != LoginWaiting
+	})
+	item, _ = s.Get(ctx, DingTalkID)
+	if item.Login.State != LoginAuthorized {
+		t.Fatalf("login state = %q (%s), want authorized", item.Login.State, item.Login.Message)
+	}
+	if item.ReauthRequired {
+		t.Errorf("reauth_required still true after a fresh login")
+	}
+	if authorized.Load() != 1 {
+		t.Errorf("OnAuthorized called %d times, want 1", authorized.Load())
+	}
+	if n := countLines(stateFile + ".login_count"); n != 1 {
+		t.Errorf("dws auth login ran %d times, want 1", n)
+	}
+	// Fresh login again: StartLogin is a no-op.
+	if _, err := s.StartLogin(ctx, DingTalkID); err != nil {
+		t.Fatalf("StartLogin after re-login: %v", err)
+	}
+	if n := countLines(stateFile + ".login_count"); n != 1 {
+		t.Errorf("StartLogin after fresh login spawned dws (%d runs)", n)
 	}
 }

@@ -36,16 +36,21 @@ function GuideStep({
 }
 
 function DingTalkGuide({ item }: { item: Integration }) {
+  // A stale login still probes as logged_in, but the event listeners already
+  // refuse it; guide the user back to log in again instead of hiding the card.
+  const reauth = item.logged_in && !!item.reauth_required;
   const step1: GuideState = item.installed ? "done" : "current";
-  const step2: GuideState = item.logged_in ? "done" : item.installed ? "current" : "todo";
-  const step3: GuideState = item.logged_in ? "current" : "todo";
-  const cta = item.installed ? "前往登录钉钉" : "前往下载 dws";
+  const step2: GuideState = item.logged_in && !reauth ? "done" : item.installed ? "current" : "todo";
+  const step3: GuideState = item.logged_in && !reauth ? "current" : "todo";
+  const cta = !item.installed ? "前往下载 dws" : reauth ? "前往重新登录" : "前往登录钉钉";
   const step1Detail = item.installed
     ? `已下载 ${item.version || "dws"}`
     : "钉钉命令行工具，约 150 MB，在网页上一键下载";
-  const step2Detail = item.logged_in
-    ? "已登录钉钉"
-    : "在集成页点「登录钉钉」，打开钉钉授权页确认";
+  const step2Detail = reauth
+    ? "登录已失效，需要重新登录钉钉恢复接收"
+    : item.logged_in
+      ? "已登录钉钉"
+      : "在集成页点「登录钉钉」，打开钉钉授权页确认";
 
   return (
     <section className="home-guide" aria-labelledby="home-guide-title">
@@ -77,7 +82,7 @@ export function HomePage() {
     retry: false,
   });
   const item = query.data?.items.find((it) => it.id === DINGTALK_ID);
-  const showGuide = !!item && (!item.installed || !item.logged_in);
+  const showGuide = !!item && (!item.installed || !item.logged_in || !!item.reauth_required);
 
   return (
     <section

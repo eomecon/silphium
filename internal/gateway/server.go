@@ -868,6 +868,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/integrations/{id}/install", s.handleIntegrationInstall)
 	mux.HandleFunc("POST /api/integrations/{id}/login", s.handleIntegrationLogin)
 	mux.HandleFunc("POST /api/integrations/{id}/login/cancel", s.handleIntegrationLoginCancel)
+	mux.HandleFunc("POST /api/integrations/{id}/logout", s.handleIntegrationLogout)
 
 	// Projects (「项目」 page) API: read-only GET. The method-less patterns
 	// answer every other verb with 405 instead of falling through to "/".

@@ -70,4 +70,13 @@
 
 - **经本页按钮完成一次真实授权确认**：live 的「登录钉钉」只发起到「等待授权」并取消（链接、取消、进程清理已实测）；真实登录态是在页面外完成的（之后 0.13.1 校正了已登录解析）。「等待授权 → 点授权页确认 → `authorized` 吐司 → 监听重连」的完整页面路径由假 dws 自动化 `TestLoginAuthorized` 覆盖，未在真实钉钉页面上按按钮走完一遍。
 - **下载失败 / 无 npm / 登录失败 / 超时 / 幂等**：由假 npm / 假 dws 自动化覆盖，live 只走了真实下载成功与真实登录发起 / 取消。
-- 其他平台集成卡片、退出登录、卸载 / 升级 dws：本期「不做」项，未实现。
+- 其他平台集成卡片、卸载 / 升级 dws：0.13.0 期「不做」项，未实现（退出登录见下节）。
+
+## 退出登录修订（2027-01-01，随下一版发布）
+
+- 规格：`integrations.md` R11 + 开发设计「退出登录修订」、`integrations.feature.md`「退出登录」7 条场景、`integrations.page.md` 已登录区按钮 + 退出确认框 + 失败态；`check_design_thin.py` OK、`check_frontend_bdd.py` OK、`check_page_layout.py` OK。
+- 后端：`integrations.Service.Logout`（先取消等待中的登录任务；未安装 / 未登录幂等返回；否则 30 秒超时运行固定 `dws auth logout`；成功清探测缓存、登录任务归零、调 `OnLoggedOut`；失败 `ErrLogoutFailed` → gateway 502，状态与监听不动）；`events.Service.HaltForLogout`（停全部监听并等待退出、未暂停来源置 `waiting_login` +「已退出登录：在平台集成页点「登录钉钉」恢复接收」、`halted` 后 `startSource` / `Reconnect` 都不再起监听、不重试；暂停来源保持 `paused`）；`events.Service.ResumeAfterLogin`（清 `halted` 后走 `Reconnect`）；`attachIntegrations`：`OnAuthorized → ResumeAfterLogin`、`OnLoggedOut → HaltForLogout`、`OnDWSReady → Reconnect`（不清 `halted`）。
+- 接口：`POST /api/integrations/{id}/logout` → 200 `{"item": Integration}`；未知 id 404；`dws auth logout` 失败 → 502 `{"error":"退出登录失败：<原因>"}`；未挂载 503。
+- Web：已登录区「打开事件收件箱」旁加次按钮「退出登录」→ 确认框（标题「退出钉钉登录」、说明「退出后本机不再接收钉钉消息，事件收件箱已有的消息不会被清理。」、「取消」/「确认退出」）；确认中「退出中…」且按钮禁用；Esc / 遮罩 /「取消」关闭；失败在框内 `.notice`（`role="alert"`）显示原因；成功关闭确认框、状态变未登录（账号清空、回登录区）、吐司「已退出钉钉登录」。
+- 自动化（全过）：`go test ./internal/integrations/ -count=1`（`TestLogoutSuccess` 含二次调用幂等与 `OnLoggedOut` 只调一次、`TestLogoutFailureKeepsState`、`TestLogoutCancelsPendingLogin`）；`go test ./internal/events/ -run TestHaltForLogout -count=1 -v`（`TestHaltForLogoutStopsListenersUntilLogin`：停后 5 个监听全 `waiting_login` + detail、`Reconnect` 不重起、`ResumeAfterLogin` 后恰好再起 5 个；`TestHaltForLogoutLeavesPausedSourceAlone`）；`go test ./internal/gateway/ -run TestIntegrations -count=1`（logout 转发、404、502、503）；`make check`、`make check-ui`。
+- **真实退出未在本机点**：点「确认退出」会清掉本机真实钉钉登录态（需要重新扫码登录才能恢复接收），留待用户本人需要时点一次；`dws auth logout` 的真实执行只用假 dws 自动化覆盖。

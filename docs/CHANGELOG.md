@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.15.0 - 2027-01-01
+
+平台集成新增「退出登录」：在设置 → 平台集成页点「退出登录」并确认后，清除本机钉钉登录态，事件收件箱停止监听、本机不再接收钉钉消息，已有事件与研判一条不动；重新点「登录钉钉」成功后监听恢复。（特性，尚未打 tag 发布。）
+
+- 后端 `internal/integrations`：`Service.Logout`（先取消等待中的登录任务；未安装 / 未登录幂等返回；否则 30 秒超时运行固定 `dws auth logout`；成功清探测缓存、登录任务归零、调 `OnLoggedOut`；失败 `ErrLogoutFailed`）；新增 `Options.OnLoggedOut`。
+- 事件收件箱 `internal/events`：`HaltForLogout` 停全部监听并等待退出，未暂停来源置 `waiting_login` +「已退出登录：在平台集成页点「登录钉钉」恢复接收」，`halted` 后不重试、`Reconnect` 也不重起；`ResumeAfterLogin` 清 `halted` 后重连；暂停来源保持 `paused`。
+- gateway：`POST /api/integrations/{id}/logout` → 200 `{"item": Integration}`；未知 id 404；退出失败 502 `{"error":"退出登录失败：<原因>"}`；`OnAuthorized → ResumeAfterLogin`、`OnLoggedOut → HaltForLogout`。
+- Web：已登录区「退出登录」次按钮 + 二次确认框（「取消」/「确认退出」、Esc / 遮罩关闭、确认中「退出中…」、失败框内提示）；成功后状态变未登录、吐司「已退出钉钉登录」。
+- 规格：integrations 三层同步（R11 + 开发设计「退出登录修订」+ 7 条场景 + 页面确认框）、验收记录、`_index.md` 任务清单。
+
 ## 0.14.0 - 2027-01-01
 
 本版汇总 0.13.6、0.13.7 两个补丁与 0.14.0 特性：事件收件箱改为「只入账，不逐条推送」并忽略本人发出的消息；新增「事件研判」（triage）——事件入账后先由 AI 研判、人再决定，采纳后可经钉钉发送答复；IM 消息改为按会话聚合成一段事件，段安静 3 分钟后研判整段。

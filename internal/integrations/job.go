@@ -53,6 +53,7 @@ func startJob(ctx context.Context, name string, args ...string) (jobProcess, err
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = withBinOnPath(os.Environ(), name)
 	configureJobCmd(cmd)
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Stdout = stdoutW
@@ -164,7 +165,7 @@ func (s *Service) runInstall(ctx context.Context, npmPath string) {
 		return
 	}
 	if waitErr != nil {
-		msg := lastNonEmptyLine(out)
+		msg := npmFailureLine(out)
 		if msg == "" {
 			msg = "npm install 退出：" + waitErr.Error()
 		}
