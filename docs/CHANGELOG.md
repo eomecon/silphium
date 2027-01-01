@@ -2,7 +2,11 @@
 
 ## 0.13.5 - 2027-01-01
 
-按「只展示真正需要的内容」清理常驻说明与零值噪音（补丁，随下一版发布）。
+本版汇总 0.13.1–0.13.5 五个补丁：按真实 dws 输出校正平台集成账号解析、事件标题与正文按 Markdown 渲染、/ui 页面外壳铺满主区并改为单行页头、六页与侧栏统一 tooltip，以及「只展示真正需要的内容」清理常驻说明与零值噪音。
+
+### 0.13.5 内容优先
+
+按「只展示真正需要的内容」清理常驻说明与零值噪音。
 
 - 工具：删掉工具条两条常驻说明（Skill 安装、MCP 启动/注册）与新建 MCP 弹窗说明，改为标题旁 `?`（`HelpTip`）tooltip；空态文案收紧。
 - 项目：删掉「repo-map 摘要只统计定义」「地图预览等价于 repo_map…」「符号搜索等价于…」「近 7 天调用统计口径」「外部接入命令」五段常驻说明与页脚口径注，收进四个区块标题旁 `?` tooltip；概览里「内置接入」不再复述括号说明；详情空态只留一句标题；空列表引导压成一句。
@@ -10,9 +14,9 @@
 - 知识库：记忆卡的引用 / 注入 / 抓取 / 有效 / 失效计数为 0 时不显示，只留有值指标与创建时间。
 - 防再犯：`docs/design/frontend-layout.md` 新增「内容优先：不展示无用的说明」六条；新增 `HelpTip.tsx` 并纳入布局守卫（必须走 `Tooltip`）；移除不再使用的 `.tools-toolbar-desc` / `.tools-modal-desc` 样式。
 
-## 0.13.4 - 2027-01-01
+### 0.13.4 - 2027-01-01
 
-按「高效前端靠渐进披露」继续优化：页头用途说明收进 tooltip，六页与侧栏的状态、口径、截断值补上统一 tooltip（补丁，随下一版发布）。
+按「高效前端靠渐进披露」继续优化：页头用途说明收进 tooltip，六页与侧栏的状态、口径、截断值补上统一 tooltip。
 
 - 新增 `web/src/components/Tooltip.tsx`：无依赖、portal 到 body 的 `position:fixed` 气泡（不被滚动容器裁剪，贴边翻转并在视口内夹紧）；悬停 260ms / 聚焦立即显示，失焦 / Esc / 滚动 / 缩放关闭；`role="tooltip"` + 触发器 `aria-describedby`；非交互触发器自动可 Tab 聚焦（`focusable={false}` 用于按钮内部徽标，避免嵌套 Tab 停靠点）。`.tip-bubble` / `.tip-anchor` / `.has-tip` 样式。
 - `PageHeader`：页面用途不再常驻一行，改为标题旁 `.page-help` 问号按钮（悬停 / 聚焦时以 `.tip-bubble` 显示原用途说明）；页头只剩「标题 + ? + 右侧状态 / 计数 / 标签页」。
@@ -21,25 +25,25 @@
 - 防再犯：`docs/design/frontend-layout.md` 新增「高效前端的布局要点」与 tooltip 规则（该用 / 不该用 / 键盘可达 / 不与原生 title 叠加）；`scripts/check_page_layout.py` 增查 `PageHeader` 必须走 `<Tooltip>`、`Tooltip.tsx` 保留 `role="tooltip"` 与 `aria-describedby`、`.tip-anchor` / `.tip-bubble` 样式存在。
 - 规格与验收：`events.page.md` 的页头 / 来源状态区 / 详情卡 / Tooltip 样式行更新；`events.feature.md` 新增「补充说明走 tooltip」场景；`docs/events/acceptance.md` 记录实测。
 
-## 0.13.3 - 2027-01-01
+### 0.13.3 - 2027-01-01
 
-修订 /ui 页面外壳与布局（补丁，随下一版发布）。工具、知识库、访问、CMDB、项目、事件六页同时存在同一个问题：顶部三行页头（eyebrow + 标题 + 用途说明，约 93px）右侧空着；`.page` 居中限宽 1240px（工具页 1180），1728 宽的窗口里左右各空出约 216px，内容里的网格和详情卡也跟着变窄。
+修订 /ui 页面外壳与布局。工具、知识库、访问、CMDB、项目、事件六页同时存在同一个问题：顶部三行页头（eyebrow + 标题 + 用途说明，约 93px）右侧空着；`.page` 居中限宽 1240px（工具页 1180），1728 宽的窗口里左右各空出约 216px，内容里的网格和详情卡也跟着变窄。
 
 - **共享页头** `web/src/components/PageHeader.tsx`：`title` + 一句 `desc` + 可选 `right`（本页状态 / 计数 / 标签页 / 主操作）。十个使用 `.page` 的页面（工具、知识库、访问、CMDB、项目、事件、模型、调试、观测、平台集成）全部改用它，不再写 eyebrow。
 - **`web/src/styles.css`**：`.page{width:100%;max-width:none;margin:0;padding:16px 24px 32px}`，删除 `.tools-page` 1180 上限与 `.tools-head` 特例；`.page-head` 改为单行（`.page-head-main` 内标题 20px 与说明 12px 同基线，`.page-status` 横向 flex 靠右，≤ 820px 换到标题下方左对齐）；`@media (min-width:1500px)` 下 `.kb-memory-list` 两列、`.access-kv` / `.cmdb-kv` / `.events-kv` 排成两对一行。
 - **防再犯**：`docs/design/frontend-layout.md` 布局约定（页面铺满主区、单行 `PageHeader`、内容自己撑开、两档宽度验证）；`scripts/check_page_layout.py` 静态守卫（渲染 `.page` 的页面必须用 `<PageHeader>`、不许手写 `page-head` 或 `eyebrow`、`.page` / `.*-page` 不得带 < 1600px 的 `max-width` 或 `margin:…auto`、基础 `.page` / `.page-head` 规则保持约定形态）；新增 `make check-ui`、CI check 任务新增「Page-shell layout guard」步骤、`AGENTS.md` 新增「Frontend pages (/ui)」小节。
 - **规格与验收**：`docs/spec/events/events.page.md` 的页头 / 样式层 / 详情元信息更新；`events.feature.md` 新增「宽屏下页面铺满主区且页头单行」场景；`docs/events/acceptance.md` 记录 1728 实测。
 
-## 0.13.2 - 2027-01-01
+### 0.13.2 - 2027-01-01
 
-修订事件页标题与正文渲染（补丁，随下一版发布）。
+修订事件页标题与正文渲染。
 
 - `web/src/components/Markdown.tsx`：行内渲染支持钉钉常用 `<font color="…">…</font>`（颜色限 `#` 十六进制或字母颜色名，未闭合时丢开标签保留文字）与 `<br>`；新增导出 `InlineMarkdown`（标题行内渲染：去掉开头 `####` 等标题标记、换行折叠）。
 - `web/src/pages/EventsPage.tsx`：事件列表与详情标题改用 `InlineMarkdown`，不再露出 `####` 与 `<font …>`；详情正文改用 Markdown 渲染（`.events-body.md-content`），不再显示原始 `**` / `---` / 列表标记；空正文显示「（无正文）」。
 
-## 0.13.1 - 2027-01-01
+### 0.13.1 - 2027-01-01
 
-按真实钉钉登录后的 `dws` 输出校正平台集成账号解析（补丁，随下一版发布）。
+按真实钉钉登录后的 `dws` 输出校正平台集成账号解析。
 
 - `internal/integrations`：`dws auth status` 已登录实样键为 `user_name` / `corp_name` / `user_id`（snake_case，无 `openDingTalkId`），账号解析把实测键放最前；已登录且缺 open ID / 姓名 / 企业时补调 `dws contact user get-self --format json`（`result[0].orgEmployeeModel.openDingTalkId`，`orgUserName` / `orgName` 兜底）填充 `account`。真实登录后集成页显示「胡毅 · 重庆悦派对信息科技有限公司」，首页引导消失，事件收件箱五个监听全部 `connected`。
 
