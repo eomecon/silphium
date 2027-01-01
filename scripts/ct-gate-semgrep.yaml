@@ -1,0 +1,52 @@
+# Local rules for the commit hook. Do not contact the Semgrep rule registry. A hit is only a notice and does not block the commit.
+rules:
+  - id: py-eval
+    languages: [python]
+    severity: WARNING
+    message: eval
+    pattern: eval(...)
+  - id: py-exec
+    languages: [python]
+    severity: WARNING
+    message: exec
+    pattern: exec(...)
+  - id: py-subprocess-shell
+    languages: [python]
+    severity: WARNING
+    message: subprocess shell=True
+    pattern: subprocess.$FUNC(..., shell=True, ...)
+  - id: py-pickle-loads
+    languages: [python]
+    severity: WARNING
+    message: pickle.loads
+    pattern: pickle.loads(...)
+  - id: py-yaml-load
+    languages: [python]
+    severity: WARNING
+    message: yaml.load
+    pattern: yaml.load(...)
+  - id: js-eval
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: eval
+    pattern: eval(...)
+  - id: js-new-function
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: new Function
+    pattern: new Function(...)
+  - id: js-child-process-exec
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: child_process.exec
+    pattern: child_process.exec(...)
+  - id: go-sh-c
+    languages: [go]
+    severity: WARNING
+    message: exec.Command sh -c
+    pattern: exec.Command("sh", "-c", ...)
+  - id: py-verify-false
+    languages: [python]
+    severity: WARNING
+    message: TLS verify=False
+    pattern: $OBJ(..., verify=False, ...)
