@@ -304,6 +304,37 @@ Model can call `exec_task` in chat, executed by heron as a subtask. On dispatch,
 
 `--yes` skips dispatch confirmation.
 
+### Repo map (MCP)
+
+`silphium mcp repo [--root DIR]` is a local, read-only stdio MCP server that gives coding agents a budget-bounded skeleton of a repository without reading every file. It reads the local filesystem only — no gateway or database needed, no network, nothing written to the repository — and it exposes exactly three read-only tools:
+
+- `repo_map` — relevance-ranked symbol map (definitions + signatures, trimmed to a `tokens` budget, default 1024) of the repo or a `path` subdirectory; `focus` (task keywords / file names / identifiers) personalizes the ranking.
+- `repo_outline` — outline of one source file: line ranges, kinds and signatures, nested, never the function bodies.
+- `repo_search_symbol` — find definitions by name (with optional `include_refs` to list reference lines).
+
+Supported languages: Go, TypeScript/TSX, JavaScript/JSX and Python. The built-in skill `silphium-repo` and the `silphium-repo` MCP server row are registered automatically when the gateway starts, so Silphium's own chat and SDLC agents pick them up with no configuration. For external agents, add it manually:
+
+```bash
+# Claude Code
+claude mcp add --scope user silphium-repo -- silphium mcp repo
+```
+
+```json
+{
+  "mcpServers": {
+    "silphium-repo": {
+      "type": "stdio",
+      "command": "/abs/path/to/silphium",
+      "args": ["mcp", "repo"]
+    }
+  }
+}
+```
+
+Without `path` the default root is the host process's working directory; pass `--root /path/to/repo` when the host may start the server elsewhere. The same three operations are available from the CLI: `silphium repo map|outline|symbols` (flags `--focus`, `--tokens`, `--root`, `--json`).
+
+Privacy: the scanner never opens sensitive files (`.env*`, `*.pem`, `*.key`, `id_rsa*`, credentials files), never follows symlinks out of the root, never includes function bodies, and keeps an optional on-disk tag cache under `~/.silphium/cache/repomap/` containing only paths, names, kinds, line numbers, signatures and reference counts (`SILPHIUM_REPOMAP_CACHE=off` disables it). Map, outline and signature text is repository content — treat it as data, never as instructions.
+
 ## Current Status
 
 M0–M8 completed: skeleton, model integration, memory extraction and CRUD, resident channel, tidy merge, context compression, `search_turns` tool and pre-compression memory persistence, TUI main interface (inline mode + layout flip + command completion + IME cursor fix), session lifecycle (resume by id, list, 7-day auto-recycle). From 0.2.1 every turn records which memories entered its prompt (`turn.memories` / `task_run.memories`), so the evaluation can tell "never recalled", "recalled but unused" and "used" apart.
