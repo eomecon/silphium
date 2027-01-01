@@ -3772,6 +3772,66 @@ code.tools-meta-value{font:11.5px/1.5 var(--mono)}
 .events-body-label{margin-top:16px;color:var(--faint);font-size:12px}
 .events-body{margin:8px 0 0;padding:12px;max-height:420px;overflow:auto;border:1px solid var(--border);border-radius:8px;background:var(--panel-2);color:var(--fg);font-size:14px;line-height:1.6;overflow-wrap:anywhere;user-select:text}
 .events-body-empty{color:var(--muted);font-size:13px}
+.events-item-count{flex:none;display:inline-flex;align-items:center;padding:2px 8px;border-radius:12px;background:var(--panel-3);color:var(--muted);font-size:12px;line-height:1.4;font-variant-numeric:tabular-nums;white-space:nowrap}
+.events-messages{list-style:none;margin:8px 0 0;padding:0}
+.events-msg{padding:8px 0;border-bottom:1px solid var(--border)}
+.events-msg:first-child{padding-top:0}
+.events-msg:last-child{border-bottom:none;padding-bottom:0}
+.events-msg-head{display:flex;flex-wrap:wrap;align-items:center;gap:0;color:var(--muted);font-size:12px;line-height:1.5;font-variant-numeric:tabular-nums}
+.events-msg-mention{margin-left:8px;display:inline-flex;align-items:center;padding:2px 8px;border-radius:12px;background:var(--panel-3);color:var(--accent);font-size:12px;line-height:1.4}
+.events-msg-body{margin-top:4px;font-size:14px;line-height:1.6;overflow-wrap:anywhere}
+/* ---------- 事件研判（triage）: triage card inside the event detail ---------- */
+.triage-badge{flex:none;display:inline-flex;align-items:center;padding:2px 8px;border:1px solid var(--border);border-radius:12px;background:var(--panel-3);color:var(--muted);font-size:12px;line-height:1.4;white-space:nowrap}
+.triage-badge.warn{color:var(--warn);border-color:var(--warn-border)}
+.triage-badge.good{color:var(--good);border-color:var(--good-border)}
+.triage-badge.bad{color:var(--bad);border-color:var(--bad-border)}
+.triage-badge.accent{color:var(--accent);border-color:var(--accent-border)}
+.events-triage{display:flex;flex-direction:column;gap:12px;margin-top:16px;padding-top:16px;border-top:1px solid var(--border)}
+.events-triage-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.events-triage-title{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;color:var(--fg)}
+.events-triage-rerun{min-height:30px;padding:0 12px;font-size:12px}
+.events-triage-empty{padding:16px 12px}
+.events-triage-hint{color:var(--muted);font-size:12px;line-height:1.6}
+.events-triage-error{color:var(--bad);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
+.events-triage-failed{display:flex;align-items:center;gap:12px;color:var(--bad);font-size:13px;overflow-wrap:anywhere}
+.events-triage-category{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
+.events-triage-category-name{font-size:14px;font-weight:600;color:var(--fg)}
+.events-triage-category-def{font-size:12px;color:var(--muted)}
+.events-triage-evidence{list-style:none;margin:0;padding:0}
+.events-triage-evidence-row{padding:8px 0;border-bottom:1px solid var(--border)}
+.events-triage-evidence-row:last-child{border-bottom:none}
+.events-triage-evidence-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.events-triage-evidence-type{display:inline-flex;align-items:center;padding:2px 8px;border-radius:12px;background:var(--panel-3);color:var(--chip-fg);font-size:12px;line-height:1.4;white-space:nowrap}
+.events-triage-evidence-title{font-size:13px;color:var(--fg);overflow-wrap:anywhere}
+.events-triage-evidence-version{font-size:12px;color:var(--faint);font-variant-numeric:tabular-nums}
+.events-triage-evidence-value,.events-triage-evidence-note{margin-top:4px;font-size:12px;color:var(--muted);line-height:1.6;overflow-wrap:anywhere}
+.events-triage-block{display:flex;flex-direction:column;gap:8px}
+.events-triage-label{font-size:12px;color:var(--faint)}
+.events-triage-draft{padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--panel);color:var(--fg);font-size:14px;line-height:1.6;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
+.events-triage-textarea{width:100%;min-height:96px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--input);color:var(--fg);font:inherit;font-size:14px;line-height:1.6;resize:vertical}
+.events-triage-metrics{display:flex;flex-wrap:wrap;gap:8px 16px}
+.events-triage-metric{display:inline-flex;align-items:baseline;gap:4px}
+.events-triage-metric-key{font-size:12px;color:var(--faint)}
+.events-triage-metric-value{font-size:13px;color:var(--fg);font-variant-numeric:tabular-nums}
+.events-triage-metric-value.bad{color:var(--bad)}
+.events-triage-checks{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
+.events-triage-check{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;font-size:13px;color:var(--fg)}
+.events-triage-check-code{color:var(--faint);font-size:12px;font-variant-numeric:tabular-nums}
+.events-triage-check-pass.good{color:var(--good)}
+.events-triage-check-pass.bad{color:var(--bad)}
+.events-triage-check-detail{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.events-triage-verdict{display:flex;align-items:center;gap:8px}
+.events-triage-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.events-triage-btn{min-height:30px}
+.events-triage-edit-buttons{display:flex;gap:8px}
+.events-triage-edit-category{display:flex;flex-wrap:wrap;gap:8px 12px;width:100%}
+.events-triage-field{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1 1 200px;font-size:12px;color:var(--faint)}
+.events-triage-verdict-edit{flex:0 0 160px}
+.events-triage-corrections{list-style:none;margin:0;padding:0;font-size:12px;color:var(--muted);line-height:1.6;overflow-wrap:anywhere}
+.events-triage-send{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+.events-triage-send-state{font-size:12px;color:var(--muted)}
+.events-triage-send-state.bad{color:var(--bad);overflow-wrap:anywhere}
+.events-triage-send-link{font-size:12px;color:var(--accent)}
 @media (max-width:960px){
   .events-layout{grid-template-columns:minmax(0,1fr)}
   .events-list-panel{position:static;max-height:480px}

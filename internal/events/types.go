@@ -95,25 +95,59 @@ func ValidStatus(status string) bool {
 
 // Event is one normalized inbox item.
 type Event struct {
-	ID               string     `json:"id"`
-	Source           string     `json:"source"`
-	Kind             string     `json:"kind"`
-	ExternalID       string     `json:"-"`
-	Title            string     `json:"title"`
-	Body             string     `json:"body"`
-	BodyTruncated    bool       `json:"body_truncated"`
-	SenderName       string     `json:"sender_name"`
-	SenderID         string     `json:"sender_id"`
-	ConversationName string     `json:"conversation_name"`
-	ConversationID   string     `json:"conversation_id"`
-	OccurredAt       time.Time  `json:"occurred_at"`
-	ReceivedAt       time.Time  `json:"received_at"`
-	Status           string     `json:"status"`
-	NotifyState      string     `json:"notify_state"`
-	NotifiedAt       *time.Time `json:"notified_at,omitempty"`
-	NotifyError      string     `json:"notify_error"`
-	OAState          string     `json:"oa_state"`
-	OAInstanceID     string     `json:"-"`
+	ID               string `json:"id"`
+	Source           string `json:"source"`
+	Kind             string `json:"kind"`
+	ExternalID       string `json:"-"`
+	Title            string `json:"title"`
+	Body             string `json:"body"`
+	BodyTruncated    bool   `json:"body_truncated"`
+	SenderName       string `json:"sender_name"`
+	SenderID         string `json:"sender_id"`
+	ConversationName string `json:"conversation_name"`
+	ConversationID   string `json:"conversation_id"`
+	// MessageCount is the number of messages inside an IM conversation
+	// segment (1 for mail / OA events).
+	MessageCount int `json:"message_count"`
+	// Messages is the whole segment in time order; only filled by GetEvent
+	// (list rows carry message_count instead of the full message list).
+	Messages     []Message  `json:"messages,omitempty"`
+	OccurredAt   time.Time  `json:"occurred_at"`
+	ReceivedAt   time.Time  `json:"received_at"`
+	Status       string     `json:"status"`
+	NotifyState  string     `json:"notify_state"`
+	NotifiedAt   *time.Time `json:"notified_at,omitempty"`
+	NotifyError  string     `json:"notify_error"`
+	OAState      string     `json:"oa_state"`
+	OAInstanceID string     `json:"-"`
+	// TriageState is the display state of the event's current triage:
+	// none / running / deciding / closed / failed (see internal/triage).
+	TriageState string `json:"triage_state"`
+	// TriageHasNew is true when the segment took in new messages after the
+	// current triage was generated (message_count > triage.message_count).
+	TriageHasNew bool `json:"triage_has_new,omitempty"`
+}
+
+// Message is one IM message inside a conversation segment.
+type Message struct {
+	SenderName string    `json:"sender_name"`
+	SenderID   string    `json:"sender_id"`
+	Body       string    `json:"body"`
+	OccurredAt time.Time `json:"occurred_at"`
+	Mentioned  bool      `json:"mentioned"`
+}
+
+// Triage filter values accepted by ListFilter.Triage.
+const (
+	TriageAll      = ""
+	TriageDeciding = "deciding"
+	TriageClosed   = "closed"
+	TriageNone     = "none"
+)
+
+// ValidTriageFilter reports whether t is an accepted triage list filter.
+func ValidTriageFilter(t string) bool {
+	return t == TriageAll || t == TriageDeciding || t == TriageClosed || t == TriageNone
 }
 
 // ListFilter filters ListEvents.
@@ -123,6 +157,9 @@ type ListFilter struct {
 	Source string
 	Kind   string
 	Q      string
+	// Triage narrows by triage state: deciding (待我决定), closed (已结案) or
+	// none (未研判或研判失败 / 研判中). Empty means no triage filter.
+	Triage string
 	// Before is the opaque cursor returned as next_before by the previous page:
 	// "<occurred_at RFC3339Nano>|<record id>".
 	Before string

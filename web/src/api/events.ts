@@ -5,6 +5,14 @@ export type EventKind = "im_private" | "im_group_at" | "im_group" | "oa_approval
 export type EventStatus = "unread" | "read" | "ignored";
 export type EventNotifyState = "not_sent" | "sent" | "failed";
 
+export interface EventMessage {
+  sender_name: string;
+  sender_id: string;
+  body: string;
+  occurred_at: string;
+  mentioned: boolean;
+}
+
 export interface EventItem {
   id: string;
   source: EventSourceId;
@@ -16,6 +24,10 @@ export interface EventItem {
   sender_id: string;
   conversation_name: string;
   conversation_id: string;
+  /** IM conversation segment: number of messages inside the segment (1 otherwise). */
+  message_count: number;
+  /** Only filled by the detail endpoint: the whole segment in time order. */
+  messages?: EventMessage[];
   occurred_at: string;
   received_at: string;
   status: EventStatus;
@@ -23,6 +35,9 @@ export interface EventItem {
   notified_at?: string;
   notify_error: string;
   oa_state: "" | "pending" | "done";
+  triage_state: "none" | "running" | "deciding" | "closed" | "failed";
+  /** The segment took in new messages after its current triage ran. */
+  triage_has_new?: boolean;
 }
 
 export interface EventListResult {
@@ -53,6 +68,7 @@ export interface EventListQuery {
   source?: string;
   kind?: string;
   q?: string;
+  triage?: string;
   before?: string;
   limit?: number;
 }
@@ -63,6 +79,7 @@ export function listEvents(q: EventListQuery): Promise<EventListResult> {
   if (q.source) params.set("source", q.source);
   if (q.kind) params.set("kind", q.kind);
   if (q.q) params.set("q", q.q);
+  if (q.triage) params.set("triage", q.triage);
   if (q.before) params.set("before", q.before);
   if (q.limit) params.set("limit", String(q.limit));
   return api<EventListResult>(`/api/events/items?${params.toString()}`);

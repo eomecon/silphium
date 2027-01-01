@@ -13,6 +13,7 @@ import {
   type EventStatus,
 } from "../api/events";
 import { InlineMarkdown, Markdown } from "../components/Markdown";
+import { EventTriage, triageListStateLabel, triageListStateTone } from "../components/EventTriage";
 import { useToast } from "../components/Toasts";
 import { fmtDateTime } from "../constants";
 import { PageHeader } from "../components/PageHeader";
@@ -46,6 +47,13 @@ const KIND_OPTIONS: { value: string; label: string }[] = [
   { value: "im_group", label: "群聊消息" },
   { value: "oa_approval", label: "待我审批" },
   { value: "mail", label: "新邮件" },
+];
+
+const TRIAGE_OPTIONS: { value: string; label: string }[] = [
+  { value: "", label: "全部研判" },
+  { value: "deciding", label: "待我决定" },
+  { value: "closed", label: "已结案" },
+  { value: "none", label: "未研判" },
 ];
 
 const STATUS_TABS: { value: string; label: string }[] = [
@@ -105,6 +113,7 @@ export function EventsPage() {
   const [statusFilter, setStatusFilter] = useState("active");
   const [sourceFilter, setSourceFilter] = useState("");
   const [kindFilter, setKindFilter] = useState("");
+  const [triageFilter, setTriageFilter] = useState("");
   const [searchInput, setSearchInput] = useState("");
   const q = useDebouncedValue(searchInput.trim(), 300);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -120,12 +129,13 @@ export function EventsPage() {
   });
 
   const listQuery = useInfiniteQuery({
-    queryKey: ["events-items", statusFilter, sourceFilter, kindFilter, q],
+    queryKey: ["events-items", statusFilter, sourceFilter, kindFilter, triageFilter, q],
     queryFn: ({ pageParam }) =>
       listEvents({
         status: statusFilter,
         source: sourceFilter,
         kind: kindFilter,
+        triage: triageFilter,
         q,
         before: pageParam,
         limit: 50,
@@ -188,12 +198,14 @@ export function EventsPage() {
       s.state === "disconnected" &&
       /启动 dws 失败|executable file not found|no such file/i.test(s.detail),
   );
-  const hasFilter = q !== "" || sourceFilter !== "" || kindFilter !== "" || statusFilter !== "active";
+  const hasFilter =
+    q !== "" || sourceFilter !== "" || kindFilter !== "" || triageFilter !== "" || statusFilter !== "active";
 
   const clearFilters = () => {
     setStatusFilter("active");
     setSourceFilter("");
     setKindFilter("");
+    setTriageFilter("");
     setSearchInput("");
   };
 
@@ -209,7 +221,7 @@ export function EventsPage() {
       <PageHeader
         title="事件"
         desc={<>
-            钉钉私聊、群聊（含 @我）、待我审批的 OA 与新邮件实时入账；只积累查阅，不逐条推送到钉钉，也不回复任何人。
+            钉钉私聊、群聊（含 @我）、待我审批的 OA 与新邮件实时入账；只积累查阅，不逐条推送到钉钉。新事件会先研判，由你决定采纳、纠正或忽略；采纳后点「发送答复」才会回到原会话。
         </>}
         right={
           unread > 0 ? (
@@ -327,6 +339,21 @@ export function EventsPage() {
                 </option>
               ))}
             </select>
+            <select
+              className="input events-select"
+              value={triageFilter}
+              aria-label="按研判状态筛选"
+              onChange={(event) => {
+                setTriageFilter(event.target.value);
+                setSelectedId(null);
+              }}
+            >
+              {TRIAGE_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
             <input
               className="input events-search"
               type="search"
@@ -392,12 +419,21 @@ export function EventsPage() {
                           <Tooltip content={KIND_TIPS[ev.kind] ?? ev.kind} focusable={false}>
                             <span className="events-kind-badge">{KIND_LABELS[ev.kind] ?? ev.kind}</span>
                           </Tooltip>
+                          <span className={"triage-badge " + triageListStateTone(ev.triage_state)}>
+                            {triageListStateLabel(ev.triage_state)}
+                          </span>
+                          {ev.triage_has_new && <span className="triage-badge accent">有新消息</span>}
                           <span className="events-item-who">
-                            {ev.sender_name || "—"}
-                            {ev.conversation_name && ev.conversation_name !== ev.sender_name
+                            {ev.source === "im"
+                              ? ev.conversation_name || ev.sender_name || "—"
+                              : ev.sender_name || "—"}
+                            {ev.source !== "im" && ev.conversation_name && ev.conversation_name !== ev.sender_name
                               ? ` · ${ev.conversation_name}`
                               : ""}
                           </span>
+                          {ev.source === "im" && ev.message_count > 1 && (
+                            <span className="events-item-count">{ev.message_count} 条</span>
+                          )}
                         </span>
                       </button>
                     </li>
@@ -508,14 +544,38 @@ export function EventsPage() {
                   </>
                 )}
               </dl>
-              <div className="events-body-label">正文{detail.body_truncated ? "（内容过长，已截断）" : ""}</div>
-              {detail.body ? (
-                <div className="events-body md-content">
-                  <Markdown content={detail.body} />
-                </div>
+              {detail.source === "im" && detail.messages && detail.messages.length > 0 ? (
+                <>
+                  <div className="events-body-label">整段消息（共 {detail.messages.length} 条）</div>
+                  <ol className="events-body events-messages md-content">
+                    {detail.messages.map((m, i) => (
+                      <li key={i} className="events-msg">
+                        <div className="events-msg-head">
+                          <span>{m.sender_name || "—"}</span>
+                          <span aria-hidden="true"> · </span>
+                          <span>{fmtDateTime(m.occurred_at)}</span>
+                          {m.mentioned && <span className="events-msg-mention">@我</span>}
+                        </div>
+                        <div className="events-msg-body">
+                          {m.body ? <Markdown content={m.body} /> : <span className="events-body-empty">（无正文）</span>}
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                </>
               ) : (
-                <div className="events-body events-body-empty">（无正文）</div>
+                <>
+                  <div className="events-body-label">正文{detail.body_truncated ? "（内容过长，已截断）" : ""}</div>
+                  {detail.body ? (
+                    <div className="events-body md-content">
+                      <Markdown content={detail.body} />
+                    </div>
+                  ) : (
+                    <div className="events-body events-body-empty">（无正文）</div>
+                  )}
+                </>
               )}
+              <EventTriage event={detail} announce={setAnnounce} />
             </>
           ) : (
             <div className="empty-state events-detail-empty">

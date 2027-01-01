@@ -44,6 +44,11 @@ func (s *Server) handleEventsItems(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "status 只能是 active、unread、read 或 ignored")
 		return
 	}
+	triageFilter := strings.TrimSpace(q.Get("triage"))
+	if !events.ValidTriageFilter(triageFilter) {
+		writeAPIError(w, http.StatusBadRequest, "triage 只能是 deciding、closed 或 none")
+		return
+	}
 	limit := 0
 	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
 		n, err := strconv.Atoi(raw)
@@ -55,7 +60,8 @@ func (s *Server) handleEventsItems(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.events.ListEvents(r.Context(), events.ListFilter{
 		Status: status, Source: strings.TrimSpace(q.Get("source")), Kind: strings.TrimSpace(q.Get("kind")),
-		Q: strings.TrimSpace(q.Get("q")), Before: strings.TrimSpace(q.Get("before")), Limit: limit,
+		Q: strings.TrimSpace(q.Get("q")), Triage: triageFilter,
+		Before: strings.TrimSpace(q.Get("before")), Limit: limit,
 	})
 	if err != nil {
 		if errors.Is(err, events.ErrBadCursor) {

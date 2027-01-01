@@ -1,19 +1,21 @@
 # 事件收件箱（events）：把钉钉来的事接进 silphium，先积累
 
-记录日期 2027-01-01。行为场景见同目录 [events.feature.md](events.feature.md)，计划索引见 [_index.md](_index.md)。对应版本：**0.12.0**（2027-01-01 的 0.13.7 修订：只入账、不逐条推送到钉钉；忽略本人发出的消息）。
+记录日期 2027-01-01。行为场景见同目录 [events.feature.md](events.feature.md)，计划索引见 [_index.md](_index.md)。对应版本：**0.12.0**（2027-01-01 的 0.13.7 修订：只入账、不逐条推送到钉钉；忽略本人发出的消息；2027-01-01 IM 聚合修订：IM 消息按会话聚合为一段——私聊按对方、群聊按群，邮件与 OA 审批不变，旧数据清空不回溯）。
 
 上游调研与实测记录在本文件「调研与实测（2027-01-01）」一节。
 
 ## 产品说明
 
 - **用来做什么**：我要处理的事大多从钉钉来——私聊、群聊（含 @我）、等我处理的 OA 审批、新邮件。它们现在只躺在钉钉里：刷过去就忘；谁问过什么、答过什么没有底账；像「数据库连接地址」「发布怎么做」「部署注意事项」这类问题会被多个人反复问，也会被同一个人反复问错。silphium 已经有了记忆、CMDB、知识库、访问审批这些**基石**，但没有「感知」的入口。这一版把钉钉这三类事通过 `dws`（钉钉 DWS 工具）**实时**接进 silphium：**先积累**——每一件都记进事件账本，在 silphium WebUI 的「事件」页能看；该我知道的，用 `dws` 发一条钉钉消息通知我。自动回复不做，等积累到一定程度、看得清哪些是重复问题之后再做（见下期候选）。
-- **做成后干成哪一件事**：有人私聊我、在群里发消息（尤其 @我）、有一条 OA 审批等我处理、或收到一封新邮件时，我不用盯着钉钉：它出现在 silphium `/ui/events` 的「事件」列表里——只记入账本、在事件页查阅；不把每条消息再推一遍到钉钉（原消息已经在钉钉里，逐条推送等于每件事收两遍）。过一段时间，我能在这页查到「谁、在哪个会话、什么时候、问过什么」。
+- **做成后干成哪一件事**：有人私聊我、在群里发消息（尤其 @我）、有一条 OA 审批等我处理、或收到一封新邮件时，我不用盯着钉钉：它出现在 silphium `/ui/events` 的「事件」列表里——**IM 是一段对话一条**（私聊按对方、群聊按群），邮件一封一条、审批一条；只记入账本、在事件页查阅；不把每条消息再推一遍到钉钉（原消息已经在钉钉里，逐条推送等于每件事收两遍）。过一段时间，我能在这页查到「谁、在哪个会话、什么时候、问过什么」。
 - **第一版核心功能**：
   - **三个事件源，实时接入（dws 长连接，不轮询）**：
     - 钉钉 IM：**私聊**（全部单聊消息）+ **群聊**（全部群消息；@我 的单独标成 `im_group_at`）；
     - OA 审批：**待我处理**的审批任务（创建或转交给我）入账；任务完成或审批实例终止后，把对应事件标为「已办」；
     - 新邮件：我的收信邮箱收到新邮件。
   - **事件账本**：三个来源归一成一个事件模型（来源、类型、标题、正文、发送人、会话、事件时间、来源事件 ID、状态、通知状态、审批状态）；按「来源 + 来源事件 ID」去重，重复推送不重复入账。
+  - **IM 按会话聚合（2027-01-01 修订）**：IM 不再一条消息一个事件，而是按会话聚成「一段对话」——**私聊按对方（一个人）**、**群聊按群（群组）**。同一会话里相邻两条消息间隔不超过 **45 分钟**算同一段：新消息追进这一段；超过 45 分钟没新消息后再来的消息开新段。段的事件时间取段内最新一条消息的时间；列表里一条，点开看整段每条消息（谁、什么时候、说了什么）。群段里只要有一条 @我，整段标 `im_group_at`；否则 `im_group`。**邮件与 OA 审批不聚合**：一封邮件一条、一个待审批一条。
+  - **旧数据清空（2027-01-01）**：上线这一版时清空按旧规则（一条消息一个事件）记下的历史事件，以及由它们产生的研判 / 结案；不回溯把旧消息聚合成段，从新消息开始。
   - **WebUI「事件」页 `/ui/events`**：按事件时间倒序的列表（未读有标记），按来源 / 类型筛选、关键字搜索，点开看详情；标为已读 / 取消已读、忽略 / 取消忽略；页头看到三个来源的连接状态与暂停 / 恢复。
   - **只入账，不推送（0.13.7 起）**：事件只记入账本，不再经 `dws` 逐条推回钉钉——原消息已经在你钉钉里，再推一条就是重复打扰。通知状态字段保留：旧版推送过的记录显示「已发送 / 失败（旧版）」，新事件为「未发送（只入账）」。
   - **忽略自己发出的消息**：发送人是本人 openDingTalkId 的 IM 消息不入账——0.12.0 的逐条推送正是被监听器当成新的私聊事件收回来，自己触发自己。
@@ -45,6 +47,9 @@
 | 钉钉 IM 实时接入（私聊 + 群聊 + @我 标记） | 必须 | 口述：「实时监测 im」「私聊消息也要同步」 |
 | OA 审批实时接入（待我处理的任务） | 必须 | 口述：「oa 审批」 |
 | 新邮件实时接入 | 必须 | 口述：「邮箱」 |
+| IM 按会话聚合成段（私聊按对方、群聊按群） | 必须 | 口述：「im 消息中应该按照 用户/用户组 聚合」「旧数据可以清理掉，im 消息按照群组和私聊显示」 |
+| 邮件 / OA 审批聚合 | 不做 | 口述：邮件、OA 没有这个问题；一封邮件一件事、一个审批一件事 |
+| 旧消息回溯聚合成段 | 不做 | 口述：「旧数据可以清理掉」——上线时清空旧账本，从新消息开始 |
 | 事件账本（归一、去重、持久化） | 必须 | 积累阶段的底料，后两期研判与自动回复都靠它 |
 | WebUI `/ui/events` 事件页（列表、筛选、搜索、详情） | 必须 | 口述：「silphium webui 展示」 |
 | dws 逐条通知本人 | 不做（0.12.0 做过，0.13.7 移除） | 0.12.0 按口述「dws 指令发送通知给我」做过默认推送；用户在真实使用中发现每条原消息再推送一次 = 每件事收到两遍，否决为重复打扰 |
@@ -68,7 +73,7 @@
 |------|------|----------|------|------|
 | 打开「事件」页浏览列表 | 按事件时间倒序看到入账的事件，未读有标记 | 本人 | 做 | 口述（WebUI 展示） |
 | 按来源 / 类型筛选、关键字搜索 | 列表缩小到符合条件的 | 本人 | 做 | 说明补全 |
-| 打开一条事件详情 | 看全文、发送人、会话、时间、推送状态、审批状态 | 本人 | 做 | 口述（展示）+ 说明补全 |
+| 打开一条事件详情 | 看全文（IM 是整段每条消息）、发送人、会话、时间、推送状态、审批状态 | 本人 | 做 | 口述（展示）+ 说明补全 |
 | 标为已读 / 取消已读 | 未读标记消失 / 恢复 | 本人 | 做 | 说明补全 |
 | 忽略 / 取消忽略 | 从默认列表隐藏 / 恢复显示 | 本人 | 做 | 说明补全 |
 | 暂停 / 恢复某一来源 | 暂停期间该来源新事件不入账 | 本人 | 做 | 说明补全 |
@@ -86,13 +91,20 @@ flowchart TD
   A2["钉钉群聊（含 @我）"] --> B
   A3["OA 审批 · 待我处理"] --> B
   A4["新邮件"] --> B
-  B --> C["归一成事件"]
+  B --> C["归一"]
   C --> S{"发送人是本人 openDingTalkId?"}
-  S -->|是| S1["忽略：不入账（自己的回声不形成循环）"]
-  S -->|否| D{"同一来源事件已入账?"}
-  D -->|是| D1["丢弃：不重复入账"]
-  D -->|否| E["记入事件账本"]
-  E --> F["WebUI /ui/events 展示（只积累，不推送钉钉）"]
+  S -->|是| S1["忽略：不入账、不进段（自己的回声不形成循环）"]
+  S -->|否| D{"这条来源事件已入账?"}
+  D -->|是| D1["丢弃：不重复入账、不重复追加"]
+  D -->|否| K{"来源是 IM?"}
+  K -->|是：私聊按对方 / 群聊按群| G{"同一会话 45 分钟内已有段?"}
+  G -->|是| G1["追加进这段（有新消息；事件时间更新）"]
+  G -->|否| G2["开新的一段"]
+  K -->|否：邮件 / OA 审批| G3["一封邮件 / 一个审批一条"]
+  G1 --> E["记入事件账本"]
+  G2 --> E
+  G3 --> E
+  E --> F["WebUI /ui/events 展示（私聊一段一条 / 群聊一段一条；只积累，不推送钉钉）"]
 ```
 行为描述见同目录 [events.feature.md](events.feature.md)。
 
@@ -105,15 +117,26 @@ flowchart TD
 
 ### 事件 Event
 
-一条从钉钉来源进来、被归一后记进账本的事。字段与约束见「数据模型与约束」。
+一条从钉钉来源进来、被归一后记进账本的事。**IM 的事件是一段会话（会话段）；邮件一封一条、OA 审批一个一条。** 字段与约束见「数据模型与约束」。
+
+### 会话段（IM 事件）
+
+同一会话里一段连续的消息：
+
+- **聚合键**：私聊按对方（一个聊天对象，`conversation_id` / 发送人 openDingTalkId）；群聊按群（`conversation_id`）。
+- **窗口**：同一会话里，相邻两条消息间隔 ≤ **45 分钟**算同一段——新消息追进当前这段；间隔 > 45 分钟，开新的一段。段在最后一条消息 45 分钟后自然封口（不是操作，只是之后的消息不再追进它）。
+- **段内**：消息按时间排，各自保留发送人、时间、正文、消息 ID（去重仍按消息 ID）；段的事件时间 = 段内最新一条消息的时间；列表标题 = 会话名 + 最新一条摘要 + 条数。
+- **@我**：群段里只要有一条消息 @我（含后到的 @我 监听把某条消息升级为 @我），整段类型升为 `im_group_at`；一条都没 @我 时是 `im_group`。
+- **本人消息不入段**：自己发出的消息不入账，也不延长任何一段（R6）。
+- 邮件、OA 审批没有会话聚合：一封邮件一条、一个待审批一条（办结前是 `oa_approval`，办结后标「已办」）。
 
 ### 类型 kind（固定五种）
 
 | 来源 | 类型 | 说明 | 处理 |
 |------|------|------|----------|
-| `im` | `im_private` | 私聊消息 | 入账 |
-| `im` | `im_group_at` | 群聊里 @我 的消息 | 入账 |
-| `im` | `im_group` | 群聊消息（没 @我） | 入账 |
+| `im` | `im_private` | 与某个人的一段私聊会话 | 入账（一段一条） |
+| `im` | `im_group_at` | 群里的一段会话，其中至少一条 @我 | 入账（一段一条） |
+| `im` | `im_group` | 群里的一段会话（没有 @我） | 入账（一段一条） |
 | `oa` | `oa_approval` | 待我处理的审批（任务创建或转交给我） | 入账 |
 | `mail` | `mail` | 新邮件 | 入账 |
 
@@ -129,16 +152,17 @@ flowchart TD
 
 - **R1 实时接入，不轮询**：三个来源都用 dws 的钉钉事件长连接（IM 用 `dws event +listen-im`，OA 审批与新邮件用 `dws event consume`）；gateway 启动时自动拉起监听，gateway 停止时干净退出（SIGTERM，不用强杀）。
 - **R2 监听的是本人**：用 dws 当前登录的个人 OAuth 身份；IM 监听本人的全部私聊、全部群聊与 @我；OA 监听与本人相关的审批任务；邮箱监听本人收信邮箱（按邮箱账号 UID）。
-- **R3 归一**：三种来源统一记成「事件」；事件时间取来源侧的时间（不是入账时间）；正文保留原文，过长时截断并标记。
-- **R4 去重**：同一来源的同一个来源事件 ID 只入账一次；重复推送、重连重放不重复入账。
+- **R3 归一**：三种来源统一记成「事件」（IM 事件是一段会话段）；事件时间取来源侧的时间（不是入账时间；IM 取段内最新一条消息的时间）；正文保留原文，过长时截断并标记。
+- **R4 去重**：同一来源的同一个来源事件 ID 只入账一次；重复推送、重连重放不重复入账。IM 按消息 ID 去重：同一条消息只进段一次（不重复追加、不重复计数）。
 - **R5 只入账不推送（0.13.7 修订）**：事件写入账本后不推送到钉钉：原消息已在钉钉里，逐条推送等于把每件事收两遍。通知状态只作历史记录保留。
-- **R6 忽略本人发出的消息**：IM 事件的发送人 openDingTalkId 等于本人 openDingTalkId 时忽略（不入账、不触发任何处理）；本人身份来自 `[events].self_open_dingtalk_id` 或 `dws contact user get-self`。
+- **R6 忽略本人发出的消息**：IM 事件的发送人 openDingTalkId 等于本人 openDingTalkId 时忽略（不入账、不触发任何处理）；本人身份来自 `[events].self_open_dingtalk_id` 或 `dws contact user get-self`；也不追进、不延长已有的段。
 - **R7 只积累不回应**：silphium 不发送任何钉钉消息（不回复、不给他人 / 群发消息，也不再给自己发通知）；dws 只用于长连接监听。
 - **R8 状态可见**：每个来源显示状态（已连接 / 等待登录 / 已断开 + 原因 + 最近事件时间）；dws 没装或没登录时页面给出可操作的提示（去哪装、去哪登录）。
 - **R9 来源可暂停**：每个来源可暂停 / 恢复；暂停期间该来源的新事件不入账；恢复后从当下继续，不补拉暂停期间的历史。
-- **R10 只增不删，操作可逆**：事件不提供删除；不想要的标「忽略」（默认列表隐藏，可切「已忽略」看回）；已读、忽略都能取消。
+- **R10 只增不删，操作可逆**：事件不提供删除；不想要的标「忽略」（默认列表隐藏，可切「已忽略」看回）；已读、忽略都能取消。上线 IM 聚合修订时的一次性清空旧账本（见第一版核心功能）不是页面操作。已读按段：段内追加新消息后这段回到未读。
 - **R11 隐私**：事件只存在本机 silphium 数据库；本期不调用任何模型，不把事件正文发给任何外部服务；不向钉钉发送任何消息。
-- **R12 列表顺序**：按事件时间从新到旧；事件时间相同按入账时间从新到旧。
+- **R12 列表顺序**：按事件时间从新到旧（IM 段的事件时间是段内最新一条消息的时间，所以来了新消息的段会排到前面）；事件时间相同按入账时间从新到旧。
+- **R13 IM 按会话聚合（2027-01-01 修订）**：IM 消息按会话聚合成段——私聊按对方、群聊按群；同一会话里相邻消息间隔 ≤ 45 分钟算同一段，新消息追进这段；间隔 > 45 分钟开新段。段里有一条 @我 → 整段升为 `im_group_at`。邮件、OA 审批不聚合。
 
 ## 数据模型与约束
 
@@ -148,12 +172,12 @@ flowchart TD
 |------|------|
 | 来源 `source` | `im` / `oa` / `mail` |
 | 类型 `kind` | `im_private` / `im_group_at` / `im_group` / `oa_approval` / `mail` |
-| 标题 `title` | 列表里一句话：人名或群名 + 正文摘要 / 审批标题 / 邮件主题 |
-| 正文 `body` | 原文（IM 消息正文、审批摘要、邮件正文/节选）；过长时截断并标记 |
-| 发送人 `sender` | 展示名 + 来源侧稳定 ID |
-| 会话 `conversation` | IM：私聊的对方 / 群聊的群名 + 会话 ID；OA 与邮件可为空 |
-| 事件时间 `occurred_at` | 来源侧的事件时间 |
-| 来源事件 ID `external_id` | 来源侧稳定 ID：消息 ID / 审批任务 ID / 邮件 message_id |
+| 标题 `title` | 列表里一句话：会话名（人名或群名）+ 最新一条消息摘要 + 条数（IM 段）/ 审批标题 / 邮件主题 |
+| 正文 `body` | IM：整段消息列表（每条：发送人、时间、正文、消息 ID）；邮件 / 审批：原文（审批摘要、邮件正文/节选）；过长时截断并标记 |
+| 发送人 `sender` | 展示名 + 来源侧稳定 ID（IM 段取段内每位发送人，列表显示会话名；私聊即对方） |
+| 会话 `conversation` | IM：私聊的对方 / 群聊的群名 + 会话 ID（段的聚合键）；OA 与邮件可为空 |
+| 事件时间 `occurred_at` | 来源侧的事件时间；IM 段取段内最新一条消息的时间（段内来了新消息就更新） |
+| 来源事件 ID `external_id` | 来源侧稳定 ID：审批任务 ID / 邮件 message_id；IM：段内每条消息各自的 message_id（去重用） |
 | 状态 `status` | `unread` 未读 / `read` 已读 / `ignored` 已忽略 |
 | 通知 `notify`（历史） | 未发送（只入账）/ 已发送（时间，旧版）/ 失败（原因，旧版） |
 | 审批状态 `oa_state` | 仅 `oa_approval`：`pending` 待处理 / `done` 已办 |
@@ -161,8 +185,10 @@ flowchart TD
 
 ### 约束
 
-- **唯一**：同一 `source` 下 `external_id` 唯一。
-- **状态迁移**：`unread ⇄ read`、`unread|read ⇄ ignored`；`oa_state` 只能 `pending → done`。
+- **唯一**：邮件 / OA 同一 `source` 下 `external_id` 唯一；IM 同一条消息 ID 只进段一次（不重复追加、不重复计数）。
+- **IM 段的归并**：新消息到来时，同一会话里最后一条消息在 45 分钟内 → 追进该段；超过 45 分钟 → 开新段。群段里出现 @我 → 整段类型升为 `im_group_at`（段内对应消息标 @我），不另开段。
+- **状态迁移**：`unread ⇄ read`、`unread|read ⇄ ignored`（按段）；`oa_state` 只能 `pending → done`。段内追加新消息后回到 `unread`。
+- **旧数据清空**：IM 聚合修订上线时清空旧事件账本及旧研判 / 结案记录（不回溯聚合）。
 - **通知（历史字段）**：0.13.7 起不再推送，新事件保持未发送；旧版最多一条通知记录（未发送 / 已发送 / 失败）。
 - 来源侧事件 ID 缺失的推送：不入账，记一条接入日志（设计阶段定细节）。
 
@@ -170,9 +196,9 @@ flowchart TD
 
 | 编号 | 场景 | 档位 |
 |------|------|------|
-| A1 | 有人私聊我一条消息 → 几秒内入账 `im_private` 事件，出现在 `/ui/events`；不向钉钉推送（通知状态「未发送」） | 必须 |
-| A2 | 群里有人 @我 → 入账并（或由 `im_group` 升级为）`im_group_at`，不推送 | 必须 |
-| A3 | 群里没 @我 的消息 → 入账 `im_group` 事件，不推送 | 必须 |
+| A1 | 有人私聊我一条消息 → 几秒内入账 `im_private` 事件（一段），出现在 `/ui/events`；不向钉钉推送（通知状态「未发送」） | 必须 |
+| A2 | 群里有人 @我 → 所在的一段入账并（或由 `im_group` 升级为）`im_group_at`，不推送 | 必须 |
+| A3 | 群里没 @我 的消息 → 按群聚成 `im_group` 段入账，不推送 | 必须 |
 | A4 | 有一条 OA 审批任务创建或转交给我 → 入账 `oa_approval` 事件（待处理），不推送 | 必须 |
 | A5 | 我的收信邮箱收到新邮件 → 入账 `mail` 事件，不推送 | 必须 |
 | A6 | 同一来源事件重复推送（重连重放）→ 不重复入账 | 必须 |
@@ -185,6 +211,11 @@ flowchart TD
 | A13 | 钉钉里没有任何由 silphium 发出的消息（不回复任何人或群，也不给自己发通知） | 必须 |
 | A14 | 重启 gateway 后账本仍在、三个监听自动恢复、不产生重复事件 | 必须 |
 | A15 | 空态：账本里没有事件时事件页给出空态文案 | 可以 |
+| A16 | 同一个人连续发来多条私聊消息（相邻间隔 ≤ 45 分钟）→ 聚成一段 `im_private` 事件，列表一条、条数对、详情能看到整段每条消息 | 必须 |
+| A17 | 同一会话两条消息间隔超过 45 分钟 → 开新的一段，列表两条，原段不变 | 必须 |
+| A18 | 一个群里连续几条消息按群聚成一条 `im_group` 段；其中某条后来 @我 → 整段升为 `im_group_at`，不另开一条 | 必须 |
+| A19 | 邮件 / OA 审批不聚合：两封邮件两条、两个待我审批两条 | 必须 |
+| A20 | 本人发出的消息不入账、不追进已有的段 | 必须 |
 
 ## 调研与实测（2027-01-01）
 
@@ -209,25 +240,46 @@ flowchart TD
 
 ## 开发设计
 
+### IM 按会话聚合修订（2027-01-01）
+
+- **数据模型**（`schema/0036_im_aggregation.surql`，附加式、幂等）：
+  - 新表 `event_message`（IM 段内消息）：`source`、`external_id`（消息 ID）、`event_id`（所属段 record id 字符串）、`sender_name`、`sender_id`、`body`、`occurred_at`（datetime）、`received_at`（datetime）、`mentioned`（bool，是否 @我）；UNIQUE `(source, external_id)`（同一条消息只进段一次），索引 `event_id`、`occurred_at`。
+  - `event_item` 加字段 `message_count`（int，默认 1；IM 段 = 段内消息条数，邮件 / OA 也是 1）。IM 段一行 = 一段对话：`external_id` = 段内第一条消息 ID（原 UNIQUE `(source, external_id)` 仍成立）；`occurred_at` 随最新一条消息更新；`title` = 最新一条摘要；`body` / `body_truncated` = 最新一条正文；`sender_name` / `sender_id` = 最新一条发送人；`conversation_id` = 段聚合键（私聊 = 会话 ID，缺省回退发送人 ID；群 = 群会话 ID）；`conversation_name` = 对方名 / 群名。
+  - 新表 `event_maintenance`（一次性清理标记）：`key`（UNIQUE）、`done_at`（datetime）。
+- **清空旧账本（一次性）**：gateway 启动、`ApplySchema` 之后调用 `events.ClearLegacyLedger(ctx)`——`event_maintenance` 里没有 `im_aggregation_v1` 行时，在一个事务里清空 `event_item`、`event_message`、`triage`、`triage_case` 并写入标记；有标记则跳过（幂等，只清一次，不是页面操作）。
+- **归并**（`events.Store.IngestIMMessage`，Service 内 `ingestMu` 串行）：
+  1. 按 `(im, message_id)` 查 `event_message`：已存在 → 若这次来自 @我 监听且消息 `mentioned=false`，置 `mentioned=true`；所属段 `kind='im_group'` 时整段升 `im_group_at`，返回 `upgraded`（回调 `OnEvent`）；否则重复，丢弃（不回调）。
+  2. 不存在：按聚合键找该会话最新一段（`source='im'`、`occurred_at DESC LIMIT 1`）；`|消息时间 − 段.occurred_at| ≤ 45 分钟` → 追进这段：写 `event_message`，段 `message_count += 1`、`occurred_at` 取较新者、`title/body/sender` 换较新那条、`status='unread'`；这条是 @我 且段是 `im_group` → 升 `im_group_at`，`change=upgraded`，否则 `change=appended`。超过 45 分钟 → 开新段：`kind` 私聊 `im_private`、群 `im_group`、@我 `im_group_at`，`message_count=1`，`change=created`。
+  3. `change ∈ created / appended / upgraded / duplicate`；前三种回调 `OnEvent`（triage 据此重置安静计时），`duplicate` 不回调。本人消息在 `ingestIM` 之前忽略，不触达段（R6）。
+- **接口**：`Event` JSON 加 `message_count`（int）；仅 `GET /api/events/items/{id}` 再加 `messages`（`[{sender_name, sender_id, body, occurred_at, mentioned}]`，按时间升序，从 `event_message` 读）。列表不返回 `messages`。列表 `q` 除标题 / 正文 / 发送人 / 会话名外，再匹配段内任意消息：`type::string(id) IN (SELECT VALUE event_id FROM event_message WHERE string::lowercase(body) CONTAINS $q OR string::lowercase(sender_name) CONTAINS $q)`。其余接口形状不变。
+- **页面**：见 [events.page.md](events.page.md) 的列表行条数、详情整段消息。
+- **验收**：A16–A20 由 `internal/events` 单测（45 分钟窗口、跨窗新段、群升级、去重、本人不回段、`ClearLegacyLedger` 只清一次）与真库集成测试 + 页面核对覆盖。
+
 ### 选型结论
 
 - **解释图**：沿用产品说明的流程图（同一张也写在 [events.feature.md](events.feature.md) 场景前）。
 
 ```mermaid
-  ```mermaid
-  flowchart TD
-    A1["钉钉私聊"] --> B["dws 长连接监听"]
-    A2["钉钉群聊（含 @我）"] --> B
-    A3["OA 审批 · 待我处理"] --> B
-    A4["新邮件"] --> B
-    B --> C["归一成事件"]
-    C --> S{"发送人是本人 openDingTalkId?"}
-    S -->|是| S1["忽略：不入账（自己的回声不形成循环）"]
-    S -->|否| D{"同一来源事件已入账?"}
-    D -->|是| D1["丢弃：不重复入账"]
-    D -->|否| E["记入事件账本"]
-    E --> F["WebUI /ui/events 展示（只积累，不推送钉钉）"]
-  ```
+flowchart TD
+  A1["钉钉私聊"] --> B["dws 长连接监听"]
+  A2["钉钉群聊（含 @我）"] --> B
+  A3["OA 审批 · 待我处理"] --> B
+  A4["新邮件"] --> B
+  B --> C["归一"]
+  C --> S{"发送人是本人 openDingTalkId?"}
+  S -->|是| S1["忽略：不入账、不进段（自己的回声不形成循环）"]
+  S -->|否| D{"这条来源事件已入账?"}
+  D -->|是| D1["丢弃：不重复入账、不重复追加"]
+  D -->|否| K{"来源是 IM?"}
+  K -->|是：私聊按对方 / 群聊按群| G{"同一会话 45 分钟内已有段?"}
+  G -->|是| G1["追加进这段（有新消息；事件时间更新）"]
+  G -->|否| G2["开新的一段"]
+  K -->|否：邮件 / OA 审批| G3["一封邮件 / 一个审批一条"]
+  G1 --> E["记入事件账本"]
+  G2 --> E
+  G3 --> E
+  E --> F["WebUI /ui/events 展示（私聊一段一条 / 群聊一段一条；只积累，不推送钉钉）"]
+```
 - **栈**：Go 1.27（仓库既有 gateway，标准库 + 既有依赖）；Web 用既有 React 19 + TanStack Router/Query + `web/src/styles.css`；存储用仓库既有 SurrealDB（`store.Store` + `schema/*.surql` 版本迁移，写记录同库）；事件接入用外部 CLI `dws`（钉钉 `dingtalk-workspace-cli`）子进程 + stdout NDJSON。**为何**：全部落在仓库既有栈与依赖里，不引入新的语言 / 框架 / 库；dws 是本人点名的入口（「通过钉钉 dws 工具」），直接走子进程，不再封一层 SDK。
 - **分流**：语言：没说，沿用仓库 Go（gateway）+ 既有 TS React（web）；存储：没说，沿用仓库 SurrealDB（不新起 SQLite）；事件接入：选 dws 长连接子进程（dws 是个人 OAuth 的本地 CLI，没有可被回调的公网地址，也不轮询）；页面刷新：选 React Query 每 10 秒轮询（不新增 SSE/WebSocket）；只入账不推送（0.13.7 起不再向钉钉发消息）。
 - **运行形态**：既有 gateway 单进程（HTTP + 内嵌静态 UI + 新增 `events` 服务 goroutine）+ gateway 拉起的 `dws` 子进程（IM 3 个监听 + OA 1 个 + 邮件 1 个，共 5 个长连接）+ 既有 SurrealDB；dws 子进程随 gateway 生灭。
@@ -279,9 +331,11 @@ flowchart TD
 - `GET /api/events/items?status=&source=&kind=&q=&before=&limit=` →
 
   ```json
-  {"items":[{"id":"event_item:evt_x","source":"im","kind":"im_group_at","title":"…","body":"…","body_truncated":false,"sender_name":"…","sender_id":"…","conversation_name":"…","conversation_id":"…","occurred_at":"2027-01-01T04:00:00Z","received_at":"2027-01-01T04:00:01Z","status":"unread","notify_state":"sent","notified_at":"2027-01-01T04:00:02Z","notify_error":"","oa_state":""}],
+  {"items":[{"id":"event_item:evt_x","source":"im","kind":"im_group_at","title":"…","body":"…","body_truncated":false,"sender_name":"…","sender_id":"…","conversation_name":"…","conversation_id":"…","message_count":3,"occurred_at":"2027-01-01T04:00:00Z","received_at":"2027-01-01T04:00:01Z","status":"unread","notify_state":"sent","notified_at":"2027-01-01T04:00:02Z","notify_error":"","oa_state":""}],
    "next_before":"2027-01-01T04:00:00Z|event_item:evt_x","unread":3}
   ```
+
+  - IM 事件是一段会话：`message_count` 是段内条数；`occurred_at` 是段内最新一条消息的时间。`GET /api/events/items/{id}` 额外返回 `messages`（见上「IM 按会话聚合修订」）。
 
   - `next_before` 为空串表示没有下一页；`unread` 是全部未读数（不受筛选影响）。
   - 游标格式 `<occurred_at RFC3339Nano UTC>|<record id>`；下一页条件 `occurred_at < $t OR (occurred_at = $t AND id < $id)`；非法游标 → 400。
@@ -308,7 +362,9 @@ Schema 迁移：`schema/0034_events.surql`（新表，无已有行，字段带�
 
 | 实体 | 关键字段 | 约束/索引 | 备注 |
 |------|----------|-----------|------|
-| `event_item`（事件） | `source`、`kind`、`external_id`、`title`、`body`、`body_truncated`（bool）、`sender_name`、`sender_id`、`conversation_name`、`conversation_id`、`occurred_at`（datetime）、`received_at`（datetime）、`status`（`unread`/`read`/`ignored`，默认 `unread`）、`notify_state`（`not_sent`/`sent`/`failed`，默认 `not_sent`）、`notified_at`（option\<datetime\>）、`notify_error`、`oa_state`（`""`/`pending`/`done`）、`oa_instance_id` | UNIQUE `(source, external_id)`；索引 `occurred_at`（列表排序）、`status`、`kind` | 只增不删；`kind` 五值 `im_private` / `im_group_at` / `im_group` / `oa_approval` / `mail`；正文上限 16 KiB（按字节截断并置 `body_truncated`）；标题 ≤ 120 字摘要 |
+| `event_item`（事件；IM 为一段会话） | `source`、`kind`、`external_id`、`title`、`body`、`body_truncated`（bool）、`sender_name`、`sender_id`、`conversation_name`、`conversation_id`、`message_count`（int，默认 1）、`occurred_at`（datetime）、`received_at`（datetime）、`status`（`unread`/`read`/`ignored`，默认 `unread`）、`notify_state`（`not_sent`/`sent`/`failed`，默认 `not_sent`）、`notified_at`（option\<datetime\>）、`notify_error`、`oa_state`（`""`/`pending`/`done`）、`oa_instance_id` | UNIQUE `(source, external_id)`（IM 取段内第一条消息 ID）；索引 `occurred_at`（列表排序）、`status`、`kind`、`(source, conversation_id, occurred_at)` | 只增不删（一次性清空旧账本除外）；`kind` 五值；正文上限 16 KiB；标题 ≤ 120 字摘要；IM 段 `occurred_at` 随最新一条消息更新 |
+| `event_message`（IM 段内消息，2027-01-01 加） | `source`、`external_id`（消息 ID）、`event_id`、`sender_name`、`sender_id`、`body`、`occurred_at`、`received_at`、`mentioned`（bool） | UNIQUE `(source, external_id)`；索引 `event_id`、`occurred_at` | 同一条消息只进一个段一次；`mentioned` 由 @我 监听置位 |
+| `event_maintenance`（一次性维护标记，2027-01-01 加） | `key`、`done_at` | UNIQUE `key` | `im_aggregation_v1` = 旧账本已清空 |
 | `event_source`（来源） | `source`、`paused`（bool，默认 false）、`last_event_at`（option\<datetime\>）、`dropped_count`（int）、`last_drop`、`last_drop_at`（option\<datetime\>）、`updated_at` | UNIQUE `source`（三行 `im` / `oa` / `mail`，启动时 `INSERT IGNORE` 保证存在） | 持久的是暂停开关与统计；连接态（`connected` 等）是运行时内存态，重启后由 supervisor 重建 |
 
 - **榜单/汇总**：未读数实时聚合（`SELECT count() FROM event_item WHERE status = 'unread'`）；无物化。

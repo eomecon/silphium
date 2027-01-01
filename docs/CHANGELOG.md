@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.14.0 - 2027-01-01
+
+这一版新增「事件研判」（triage）：钉钉来的事件入账后，AI 先按归类、依据、草稿、量化指标、验收清单给出一张结构化研判卡，人扫一眼决定采纳 / 纠正 / 忽略，采纳后可点「发送答复」经钉钉发回原会话——从不自动发送、不自动执行。同时把 IM 事件从「一条消息一个事件」改为「一段会话一个事件」：私聊按对方、群聊按群，相邻消息间隔不超过 45 分钟并成一段，段安静 3 分钟后研判整段；旧账本一次性清空不回溯。另记录平台定位稿（[docs/positioning.md](positioning.md)：从编程平台转为解放双手、可监测的工作台 / 个人工作助手）。（特性，尚未打 tag 发布。）
+
+**事件研判（triage）**
+
+- **`internal/triage`**：`Service` + `Store`（SurrealDB，schema `0035_triage.surql`：`triage` 研判卡、`triage_case` 结案账本只增不改）。后台队列按事件入队：IM 段安静 3 分钟（`Options.Quiet`）才研判整段，邮件 / OA 入账即研判；范围 `im_private` / `im_group_at` / `mail` / `oa_approval`，`im_group` 不研判；已结案不自动入队。提示词把整段消息按时间逐条交给模型，模型只回归类 / `ref_id` / 说明 / 草稿 / 判定；依据的值与版本、量化指标（近 7 天 / 近 30 天 / 累计同类计数、连续出现天数、上次同类结案、依据源值对比）一律由代码从账本现查回填，不靠模型。
+- **验收脚本**（代码执行，固定五项）：C1 结构合规、C2 引用存在、C3 事实一致（草稿里的具体值能在所引依据原文找到）、C4 源值未变、C5 判定有据；任一项失败标「验收未过」并列出失败项，判定按「不知道」处理，研判不丢弃。
+- **人的决定与结案**：采纳 / 纠正 / 忽略；纠正须至少改一项（草稿、归类或判定），否则 400「纠正至少需要修改一项（草稿、归类或判定）」；忽略只记 `triage.decision=ignored` 不写案例账本；结案写最终答复、AI 判定与验收结果、依据快照、指标快照；同类计数按段去重并排除自身。
+- **发送答复（人点才发）**：仅采纳或纠正后可发，只走 `Service.Send` 一条路径，目标只取自事件（私聊回该私聊、群 @我 回该群），以事件 ID 作 dws `--idempotency-key`；`mail` / `oa_approval` 只出草稿 / 建议，不代发、不代批；发送状态 未发送 / 已发送 / 失败（可重试）。
+- **配置与接口**：`[triage]` 可选，`enabled` 默认 true，`model` 空则用 gateway 默认对话模型，disabled 时相关接口 503。`GET /api/triage/items/{eventId}`、`POST /api/triage/items/{eventId}/rerun`、`POST /api/triage/items/{eventId}/decision`、`POST /api/triage/items/{eventId}/send`。gateway 启动挂载 triage 服务并在事件入账回调时入队。
+- **Web（`/ui/events` 事件详情卡）**：研判区——状态、归类、依据、草稿、结构化指标、验收清单、AI 判定、决定按钮（采纳 / 纠正 / 忽略）、重新研判、发送答复与发送状态；「有新消息」徽标，已结案段有新消息时显示「重新研判」；列表行显示研判状态并加「研判」筛选；样式沿用事件页令牌。
+
+**IM 按会话聚合（events，规格修订）**
+
+- **一段会话一个事件**：`events.Store.IngestIMMessage` 按 `(im, message_id)` 去重，私聊按对方、群聊按群聚段——与最新一段相邻间隔 ≤ 45 分钟（`IMSegmentWindow`）追进同段（`message_count` 累加、`occurred_at` / `title` / `body` / 发送人换最新一条、回到未读），否则开新段；本人消息不入段；已有消息再被 @我 监听送来只置 `mentioned=true`，群段整段升为 `im_group_at`。段内消息落新表 `event_message`（schema `0036_im_aggregation.surql`，`(source, external_id)` 唯一），`event_item` 加 `message_count`。
+- **旧账本一次性清空**：`events.ClearLegacyLedger` 以 `event_maintenance.im_aggregation_v1` 标记，gateway 启动时只清一次 `event_item` / `event_message` / `triage` / `triage_case`，不回溯。
+- **接口**：`Event` JSON 加 `message_count`，`GET /api/events/items/{id}` 返回整段 `messages`（按时间升序，带 @我 标记）；列表 `q` 搜索命中段内任意消息；`/api/events/items` 带 `triage_has_new`（`event.message_count > triage.message_count`）。
+- **研判侧联动**：段内新消息重置安静计时；未结案的段安静后自动重研判整段（新行 `current=true`，旧行保留 `current=false`）；已结案的段有新消息只追加并标「有新消息」，不自动研判，人点「重新研判」可重开并留档旧结案；`triage_case.event_id` 由唯一改为普通索引 `triage_case_event_idx`（同一段可多次结案）。
+- **Web**：事件列表行显示「N 条」；详情显示整段消息，@我 的消息带小徽标；研判卡与事件详情「有新消息」提示同步。
+- **规格与定位**：`docs/spec/triage/` 三层（产品说明 / 行为场景 / 页面）、`docs/spec/events/` 三层 IM 聚合修订、`docs/positioning.md` 平台定位稿。
+
 ## 0.13.7 - 2027-01-01
 
 事件收件箱改为「只入账，不逐条推送」，并堵住通知回声的自循环（补丁，随下一版发布）。

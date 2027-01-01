@@ -23,6 +23,7 @@ var requiredTables = []string{
 	"access_target", "access_account", "access_grant", "access_ticket", "access_session",
 	"access_event", "access_recording", "access_host_key", "access_gateway",
 	"event_item", "event_source",
+	"triage", "triage_case",
 }
 
 // requiredAnalyzers are the analyzers fulltext indexes depend on.
@@ -95,6 +96,9 @@ var requiredIndexes = map[string][]string{
 	// 0034: event inbox (events).
 	"event_item":   {"event_item_source_ext", "event_item_occurred_at", "event_item_status", "event_item_kind"},
 	"event_source": {"event_source_source"},
+	// 0035: 事件研判（triage）.
+	"triage":      {"triage_event_id", "triage_event_current", "triage_state", "triage_decision"},
+	"triage_case": {"triage_case_event", "triage_case_category", "triage_case_category_at"},
 }
 
 // requiredFields maps a table to fields doctor expects on it. Fields added by a
@@ -223,11 +227,21 @@ var requiredFields = map[string][]string{
 	"access_gateway": {"key", "name", "address", "port", "username", "auth_type", "secret_ref",
 		"enabled", "created_at", "updated_at"},
 	"event_item": {"source", "kind", "external_id", "title", "body", "body_truncated",
-		"sender_name", "sender_id", "conversation_name", "conversation_id", "occurred_at",
-		"received_at", "status", "notify_state", "notified_at", "notify_error", "oa_state",
-		"oa_instance_id"},
+		"sender_name", "sender_id", "conversation_name", "conversation_id", "message_count",
+		"occurred_at", "received_at", "status", "notify_state", "notified_at", "notify_error",
+		"oa_state", "oa_instance_id"},
+	"event_message": {"source", "external_id", "event_id", "sender_name", "sender_id", "body",
+		"occurred_at", "received_at", "mentioned"},
+	"event_maintenance": {"key", "done_at"},
 	"event_source": {"source", "paused", "last_event_at", "dropped_count", "last_drop",
 		"last_drop_at", "updated_at"},
+	"triage": {"event_id", "event_kind", "current", "state", "message_count", "error", "category",
+		"category_def", "evidence", "draft", "metrics", "checks", "verdict", "ai_verdict",
+		"decision", "corrections", "send_state", "send_error", "created_at", "started_at",
+		"finished_at", "decided_at", "sent_at"},
+	"triage_case": {"event_id", "triage_id", "category", "category_def", "decision", "answer",
+		"verdict", "ai_verdict", "checks", "evidence_snapshot", "metrics_snapshot",
+		"event_occurred_at", "closed_at"},
 }
 
 // SchemaStatus reports what the database is missing.

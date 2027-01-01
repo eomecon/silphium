@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	surrealdb "github.com/surrealdb/surrealdb.go/v2"
 	"github.com/surrealdb/surrealdb.go/v2/pkg/models"
 
 	"github.com/eomecon/silphium/internal/store"
@@ -51,6 +52,7 @@ type eventRow struct {
 	SenderID         string           `json:"sender_id"`
 	ConversationName string           `json:"conversation_name"`
 	ConversationID   string           `json:"conversation_id"`
+	MessageCount     int              `json:"message_count"`
 	OccurredAt       time.Time        `json:"occurred_at"`
 	ReceivedAt       time.Time        `json:"received_at"`
 	Status           string           `json:"status"`
@@ -74,7 +76,8 @@ func (r eventRow) event() Event {
 		Title: r.Title, Body: r.Body, BodyTruncated: r.BodyTruncated,
 		SenderName: r.SenderName, SenderID: r.SenderID,
 		ConversationName: r.ConversationName, ConversationID: r.ConversationID,
-		OccurredAt: r.OccurredAt.UTC(), ReceivedAt: r.ReceivedAt.UTC(),
+		MessageCount: r.MessageCount,
+		OccurredAt:   r.OccurredAt.UTC(), ReceivedAt: r.ReceivedAt.UTC(),
 		Status: r.Status, NotifyState: r.NotifyState, NotifiedAt: r.NotifiedAt,
 		NotifyError: r.NotifyError, OAState: r.OAState, OAInstanceID: r.OAInstanceID,
 	}
@@ -83,6 +86,9 @@ func (r eventRow) event() Event {
 	}
 	if ev.NotifyState == "" {
 		ev.NotifyState = NotifyNotSent
+	}
+	if ev.MessageCount <= 0 {
+		ev.MessageCount = 1
 	}
 	return ev
 }
@@ -225,7 +231,93 @@ func (s *Store) GetEvent(ctx context.Context, id string) (Event, error) {
 	if len(rows) == 0 {
 		return Event{}, ErrNotFound
 	}
-	return rows[0].event(), nil
+	ev := rows[0].event()
+	if ev.Source == SourceIM {
+		msgs, merr := s.eventMessages(ctx, ev.ID)
+		if merr != nil {
+			return Event{}, merr
+		}
+		ev.Messages = msgs
+		if len(msgs) > 0 {
+			ev.MessageCount = len(msgs)
+		}
+	}
+	s.decorateTriage(ctx, &ev)
+	return ev, nil
+}
+
+// eventMessages loads every message of an IM conversation segment in time order.
+func (s *Store) eventMessages(ctx context.Context, eventID string) ([]Message, error) {
+	rows, err := store.QueryMany[messageRow](ctx, s.db,
+		`SELECT * FROM event_message WHERE event_id = $id ORDER BY occurred_at ASC;`,
+		map[string]any{"id": eventID})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Message, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, Message{
+			SenderName: r.SenderName, SenderID: r.SenderID, Body: r.Body,
+			OccurredAt: r.OccurredAt.UTC(), Mentioned: r.Mentioned,
+		})
+	}
+	return out, nil
+}
+
+// triageStateRow is the slice of a current triage row the inbox list needs to
+// show a triage badge. The triage package owns the table; the inbox only reads
+// these three columns for display / filtering.
+type triageStateRow struct {
+	EventID      string `json:"event_id"`
+	State        string `json:"state"`
+	Decision     string `json:"decision"`
+	MessageCount int    `json:"message_count"`
+}
+
+// triageBadge is what the inbox needs from an event's current triage row:
+// its display state and how many segment messages that run saw (a larger
+// event message_count means 「有新消息」).
+type triageBadge struct {
+	State        string
+	MessageCount int
+}
+
+func triageListState(state, decision string) string {
+	switch state {
+	case "running":
+		return "running"
+	case "failed":
+		return "failed"
+	case "done":
+		if decision == "open" || decision == "" {
+			return "deciding"
+		}
+		return "closed"
+	}
+	return "none"
+}
+
+// triageStates returns the display triage state of each event ("none" when it
+// has no current triage). Errors degrade to "none": the inbox list must keep
+// working even if the triage table is unavailable.
+func (s *Store) triageStates(ctx context.Context, ids []string) map[string]triageBadge {
+	out := make(map[string]triageBadge, len(ids))
+	for _, id := range ids {
+		out[id] = triageBadge{State: "none"}
+	}
+	if len(ids) == 0 {
+		return out
+	}
+	rows, err := store.QueryMany[triageStateRow](ctx, s.db,
+		`SELECT event_id, state, decision, message_count FROM triage WHERE current = true AND event_id IN $ids;`,
+		map[string]any{"ids": ids})
+	if err != nil {
+		return out
+	}
+	for _, r := range rows {
+		out[r.EventID] = triageBadge{State: triageListState(r.State, r.Decision), MessageCount: r.MessageCount}
+	}
+	return out
 }
 
 // SetStatus moves an event between unread / read / ignored and returns it.
@@ -245,24 +337,257 @@ func (s *Store) SetStatus(ctx context.Context, id, status string) (Event, error)
 	if len(rows) == 0 {
 		return Event{}, ErrNotFound
 	}
-	return rows[0].event(), nil
+	ev := rows[0].event()
+	s.decorateTriage(ctx, &ev)
+	return ev, nil
 }
 
-// UpgradeIMGroupToMention promotes an existing im_group row to im_group_at
-// (the @me listener can deliver after the all-group listener). It reports
-// upgraded=false when no matching im_group row exists.
-func (s *Store) UpgradeIMGroupToMention(ctx context.Context, source, externalID string) (Event, bool, error) {
-	rows, err := store.QueryMany[eventRow](ctx, s.db,
-		`UPDATE event_item SET kind = 'im_group_at'
-		 WHERE source = $source AND external_id = $ext AND kind = 'im_group' RETURN AFTER;`,
-		map[string]any{"source": source, "ext": externalID})
+// decorateTriage fills ev.TriageState (and TriageHasNew) from the event's
+// current triage row.
+func (s *Store) decorateTriage(ctx context.Context, ev *Event) {
+	b := s.triageStates(ctx, []string{ev.ID})[ev.ID]
+	if b.State != "" {
+		ev.TriageState = b.State
+	}
+	if b.State != "none" && ev.MessageCount > b.MessageCount {
+		ev.TriageHasNew = true
+	}
+}
+
+// IMSegmentWindow is the quiet gap that keeps two IM messages in the same
+// conversation segment (≤ window → same segment; > window → a new one).
+const IMSegmentWindow = 45 * time.Minute
+
+// Ingest changes reported by IngestIMMessage.
+const (
+	ChangeCreated   = "created"
+	ChangeAppended  = "appended"
+	ChangeUpgraded  = "upgraded"
+	ChangeDuplicate = "duplicate"
+)
+
+// messageRow is one row of event_message (an IM message inside a segment).
+type messageRow struct {
+	Source     string    `json:"source"`
+	ExternalID string    `json:"external_id"`
+	EventID    string    `json:"event_id"`
+	SenderName string    `json:"sender_name"`
+	SenderID   string    `json:"sender_id"`
+	Body       string    `json:"body"`
+	OccurredAt time.Time `json:"occurred_at"`
+	ReceivedAt time.Time `json:"received_at"`
+	Mentioned  bool      `json:"mentioned"`
+}
+
+// IngestIMMessage folds one IM message into the conversation-segment ledger:
+//
+//   - message id already in a segment: an @me listener arrival marks the
+//     message mentioned and promotes an im_group segment to im_group_at
+//     (change upgraded); anything else is a duplicate;
+//   - new message: the conversation's latest segment takes it when the gap
+//     between the message time and the segment's occurred_at is within window
+//     (change appended, or upgraded when @me turns im_group into im_group_at);
+//     otherwise a new segment is created (change created).
+//
+// mentioned is true when the message arrived through the at-me listener;
+// private messages ignore it.
+func (s *Store) IngestIMMessage(ctx context.Context, ev Event, mentioned bool, window time.Duration) (Event, string, error) {
+	msgAt := ev.OccurredAt.UTC()
+	existing, found, err := s.findMessage(ctx, ev.Source, ev.ExternalID)
 	if err != nil {
-		return Event{}, false, err
+		return Event{}, "", err
+	}
+	if found {
+		if !mentioned || existing.Mentioned {
+			return Event{}, ChangeDuplicate, nil
+		}
+		if _, err := store.QueryMany[messageRow](ctx, s.db,
+			`UPDATE event_message SET mentioned = true WHERE source = $source AND external_id = $ext RETURN AFTER;`,
+			map[string]any{"source": ev.Source, "ext": ev.ExternalID}); err != nil {
+			return Event{}, "", err
+		}
+		rows, err := store.QueryMany[eventRow](ctx, s.db,
+			`UPDATE type::record($id) SET kind = 'im_group_at' WHERE kind = 'im_group' RETURN AFTER;`,
+			map[string]any{"id": existing.EventID})
+		if err != nil {
+			return Event{}, "", err
+		}
+		if len(rows) == 0 {
+			return Event{}, ChangeDuplicate, nil // segment already im_group_at
+		}
+		return rows[0].event(), ChangeUpgraded, nil
+	}
+
+	conv := ev.ConversationID
+	kinds := []string{KindIMGroup, KindIMGroupAt}
+	if ev.Kind == KindIMPrivate {
+		kinds = []string{KindIMPrivate}
+		if conv == "" {
+			conv = ev.SenderID
+		}
+	} else if conv == "" {
+		conv = ev.ConversationName
+	}
+	if conv == "" {
+		conv = ev.ExternalID
+	}
+
+	latest, err := store.QueryMany[eventRow](ctx, s.db,
+		`SELECT * FROM event_item WHERE source = 'im' AND conversation_id = $conv AND kind IN $kinds
+		 ORDER BY occurred_at DESC LIMIT 1;`,
+		map[string]any{"conv": conv, "kinds": kinds})
+	if err != nil {
+		return Event{}, "", err
+	}
+
+	if len(latest) > 0 {
+		seg := latest[0].event()
+		gap := msgAt.Sub(seg.OccurredAt)
+		if gap < 0 {
+			gap = -gap
+		}
+		if gap <= window {
+			kind := seg.Kind
+			change := ChangeAppended
+			if mentioned && seg.Kind == KindIMGroup {
+				kind = KindIMGroupAt
+				change = ChangeUpgraded
+			}
+			if _, err := store.QueryMany[messageRow](ctx, s.db,
+				`INSERT IGNORE INTO event_message { source: 'im', external_id: $ext, event_id: $evId,
+					sender_name: $sn, sender_id: $sid, body: $body, occurred_at: $at,
+					received_at: $recv, mentioned: $mentioned };`,
+				map[string]any{
+					"ext": ev.ExternalID, "evId": seg.ID, "sn": ev.SenderName, "sid": ev.SenderID,
+					"body": ev.Body, "at": msgAt, "recv": ev.ReceivedAt.UTC(), "mentioned": mentioned,
+				}); err != nil {
+				if isUniqueViolation(err) {
+					return Event{}, ChangeDuplicate, nil
+				}
+				return Event{}, "", err
+			}
+			var rows []eventRow
+			if !msgAt.Before(seg.OccurredAt) {
+				rows, err = store.QueryMany[eventRow](ctx, s.db,
+					`UPDATE type::record($id) SET message_count = message_count + 1, kind = $kind,
+						title = $title, body = $body, body_truncated = $truncated,
+						sender_name = $sn, sender_id = $sid, occurred_at = $at, status = 'unread'
+					 RETURN AFTER;`,
+					map[string]any{
+						"id": seg.ID, "kind": kind, "title": ev.Title, "body": ev.Body,
+						"truncated": ev.BodyTruncated, "sn": ev.SenderName, "sid": ev.SenderID,
+						"at": msgAt,
+					})
+			} else {
+				rows, err = store.QueryMany[eventRow](ctx, s.db,
+					`UPDATE type::record($id) SET message_count = message_count + 1, kind = $kind,
+						status = 'unread' RETURN AFTER;`,
+					map[string]any{"id": seg.ID, "kind": kind})
+			}
+			if err != nil {
+				return Event{}, "", err
+			}
+			if len(rows) == 0 {
+				return Event{}, ChangeDuplicate, nil
+			}
+			return rows[0].event(), change, nil
+		}
+	}
+
+	kind := ev.Kind
+	if kind != KindIMPrivate {
+		if mentioned {
+			kind = KindIMGroupAt
+		} else {
+			kind = KindIMGroup
+		}
+	}
+	rows, err := store.QueryMany[eventRow](ctx, s.db,
+		`INSERT IGNORE INTO event_item {
+			source: 'im', kind: $kind, external_id: $ext, title: $title, body: $body,
+			body_truncated: $truncated, sender_name: $sn, sender_id: $sid,
+			conversation_name: $cn, conversation_id: $conv, message_count: 1,
+			occurred_at: $at, received_at: $recv, status: 'unread',
+			notify_state: 'not_sent', notify_error: '', oa_state: '', oa_instance_id: ''
+		};`,
+		map[string]any{
+			"kind": kind, "ext": ev.ExternalID, "title": ev.Title, "body": ev.Body,
+			"truncated": ev.BodyTruncated, "sn": ev.SenderName, "sid": ev.SenderID,
+			"cn": ev.ConversationName, "conv": conv, "at": msgAt, "recv": ev.ReceivedAt.UTC(),
+		})
+	if err != nil {
+		if isUniqueViolation(err) {
+			return Event{}, ChangeDuplicate, nil
+		}
+		return Event{}, "", err
 	}
 	if len(rows) == 0 {
-		return Event{}, false, nil
+		return Event{}, ChangeDuplicate, nil
 	}
-	return rows[0].event(), true, nil
+	seg := rows[0].event()
+	if _, err := store.QueryMany[messageRow](ctx, s.db,
+		`INSERT IGNORE INTO event_message { source: 'im', external_id: $ext, event_id: $evId,
+			sender_name: $sn, sender_id: $sid, body: $body, occurred_at: $at,
+			received_at: $recv, mentioned: $mentioned };`,
+		map[string]any{
+			"ext": ev.ExternalID, "evId": seg.ID, "sn": ev.SenderName, "sid": ev.SenderID,
+			"body": ev.Body, "at": msgAt, "recv": ev.ReceivedAt.UTC(), "mentioned": mentioned,
+		}); err != nil && !isUniqueViolation(err) {
+		return Event{}, "", err
+	}
+	return seg, ChangeCreated, nil
+}
+
+// findMessage looks up an IM message by its source event id.
+func (s *Store) findMessage(ctx context.Context, source, externalID string) (messageRow, bool, error) {
+	rows, err := store.QueryMany[messageRow](ctx, s.db,
+		`SELECT * FROM event_message WHERE source = $source AND external_id = $ext LIMIT 1;`,
+		map[string]any{"source": source, "ext": externalID})
+	if err != nil {
+		return messageRow{}, false, err
+	}
+	if len(rows) == 0 {
+		return messageRow{}, false, nil
+	}
+	return rows[0], true, nil
+}
+
+// LegacyMarkerKey marks the one-off IM aggregation legacy-ledger wipe.
+const LegacyMarkerKey = "im_aggregation_v1"
+
+// ClearLegacyLedger wipes the pre-aggregation ledger (per-message IM events
+// and every triage / case derived from them) exactly once: when the
+// event_maintenance marker is absent it clears event_item, event_message,
+// triage and triage_case in one transaction and writes the marker; on later
+// boots the marker is present and nothing is touched.
+func (s *Store) ClearLegacyLedger(ctx context.Context, now time.Time) error {
+	rows, err := store.QueryMany[map[string]any](ctx, s.db,
+		`SELECT * FROM event_maintenance WHERE key = $k LIMIT 1;`, map[string]any{"k": LegacyMarkerKey})
+	if err != nil {
+		return err
+	}
+	if len(rows) > 0 {
+		return nil
+	}
+	vars := map[string]any{"k": LegacyMarkerKey, "now": now.UTC()}
+	queries := []surrealdb.QueryStmt{
+		{SQL: `BEGIN TRANSACTION;`, Vars: vars},
+		{SQL: `DELETE event_item;`, Vars: vars},
+		{SQL: `DELETE event_message;`, Vars: vars},
+		{SQL: `DELETE triage;`, Vars: vars},
+		{SQL: `DELETE triage_case;`, Vars: vars},
+		{SQL: `INSERT IGNORE INTO event_maintenance { key: $k, done_at: $now };`, Vars: vars},
+		{SQL: `COMMIT TRANSACTION;`, Vars: vars},
+	}
+	if err := store.QueryRaw(ctx, s.db, &queries); err != nil {
+		return err
+	}
+	for i := range queries {
+		if queries[i].Result.Status != "OK" {
+			return fmt.Errorf("清空旧账本失败: %s", queries[i].Result.Status)
+		}
+	}
+	return nil
 }
 
 // MarkNotified flips a not_sent event to sent.
@@ -357,6 +682,10 @@ func (s *Store) ListEvents(ctx context.Context, f ListFilter) (ListResult, error
 	default:
 		return ListResult{}, fmt.Errorf("status 只能是 active、unread、read 或 ignored")
 	}
+	triageFilter := strings.TrimSpace(f.Triage)
+	if !ValidTriageFilter(triageFilter) {
+		return ListResult{}, fmt.Errorf("triage 只能是 deciding、closed 或 none")
+	}
 	limit := NormalizeLimit(f.Limit)
 	vars := map[string]any{
 		"source": strings.TrimSpace(f.Source),
@@ -368,13 +697,24 @@ func (s *Store) ListEvents(ctx context.Context, f ListFilter) (ListResult, error
 		"($source = '' OR source = $source)",
 		"($kind = '' OR kind = $kind)",
 		"($q = '' OR string::lowercase(title) CONTAINS $q OR string::lowercase(body) CONTAINS $q" +
-			" OR string::lowercase(sender_name) CONTAINS $q OR string::lowercase(conversation_name) CONTAINS $q)",
+			" OR string::lowercase(sender_name) CONTAINS $q OR string::lowercase(conversation_name) CONTAINS $q" +
+			" OR type::string(id) IN (SELECT VALUE event_id FROM event_message WHERE source = 'im'" +
+			" AND (string::lowercase(body) CONTAINS $q OR string::lowercase(sender_name) CONTAINS $q)))",
 	}
 	if status == StatusActive {
 		where = append(where, "status != 'ignored'")
 	} else {
 		where = append(where, "status = $status")
 		vars["status"] = status
+	}
+	switch triageFilter {
+	case TriageDeciding:
+		where = append(where, "type::string(id) IN (SELECT VALUE event_id FROM triage WHERE current = true AND state = 'done' AND decision = 'open')")
+	case TriageClosed:
+		where = append(where, "type::string(id) IN (SELECT VALUE event_id FROM triage WHERE current = true AND state = 'done' AND decision != 'open')")
+	case TriageNone:
+		// 未研判、研判中或研判失败：没有一条已完成的当前研判。
+		where = append(where, "type::string(id) NOT IN (SELECT VALUE event_id FROM triage WHERE current = true AND state = 'done')")
 	}
 	if cur := strings.TrimSpace(f.Before); cur != "" {
 		at, id, err := parseCursor(cur)
@@ -397,8 +737,21 @@ func (s *Store) ListEvents(ctx context.Context, f ListFilter) (ListResult, error
 		next = formatCursor(rows[len(rows)-1])
 	}
 	items := make([]Event, 0, len(rows))
+	ids := make([]string, 0, len(rows))
 	for _, r := range rows {
-		items = append(items, r.event())
+		ev := r.event()
+		items = append(items, ev)
+		ids = append(ids, ev.ID)
+	}
+	states := s.triageStates(ctx, ids)
+	for i := range items {
+		b := states[items[i].ID]
+		if b.State != "" {
+			items[i].TriageState = b.State
+		}
+		if b.State != "none" && items[i].MessageCount > b.MessageCount {
+			items[i].TriageHasNew = true
+		}
 	}
 	unread, err := s.UnreadCount(ctx)
 	if err != nil {

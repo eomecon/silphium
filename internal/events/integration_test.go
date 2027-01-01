@@ -44,7 +44,7 @@ func applyEventsTestSQL(ctx context.Context, db *store.Store, src string) error 
 }
 
 func wipeEventsTestTables(ctx context.Context, db *store.Store) error {
-	for _, table := range []string{"event_item", "event_source"} {
+	for _, table := range []string{"event_item", "event_message", "event_maintenance", "event_source", "triage", "triage_case"} {
 		qs := []surrealdb.QueryStmt{{SQL: "DELETE " + table + ";"}}
 		if err := store.QueryRaw(ctx, db, &qs); err != nil {
 			return fmt.Errorf("清理 %s: %w", table, err)
@@ -131,34 +131,34 @@ func TestStoreEventsIntegration(t *testing.T) {
 		}
 	}
 
-	ev1, created, err := st.InsertEvent(ctx, mk(KindIMGroup, "m-1", clock))
-	if err != nil || !created {
-		t.Fatalf("InsertEvent m-1: created=%v err=%v", created, err)
+	ev1, change, err := st.IngestIMMessage(ctx, mk(KindIMGroup, "m-1", clock), false, IMSegmentWindow)
+	if err != nil || change != ChangeCreated {
+		t.Fatalf("IngestIMMessage m-1: change=%v err=%v", change, err)
 	}
-	if ev1.ID == "" || ev1.Status != StatusUnread || ev1.NotifyState != NotifyNotSent {
+	if ev1.ID == "" || ev1.Status != StatusUnread || ev1.NotifyState != NotifyNotSent || ev1.MessageCount != 1 {
 		t.Fatalf("unexpected inserted event: %+v", ev1)
 	}
 
 	// Duplicate push (reconnect replay) must not create a second row.
-	if _, created, err := st.InsertEvent(ctx, mk(KindIMGroup, "m-1", clock)); err != nil || created {
-		t.Fatalf("duplicate insert: created=%v err=%v", created, err)
+	if _, change, err := st.IngestIMMessage(ctx, mk(KindIMGroup, "m-1", clock), false, IMSegmentWindow); err != nil || change != ChangeDuplicate {
+		t.Fatalf("duplicate ingest: change=%v err=%v", change, err)
 	}
 
 	// @me arrives after all-group for the same message → promote + notify.
-	up, ok, err := st.UpgradeIMGroupToMention(ctx, SourceIM, "m-1")
-	if err != nil || !ok {
-		t.Fatalf("UpgradeIMGroupToMention: ok=%v err=%v", ok, err)
+	up, change, err := st.IngestIMMessage(ctx, mk(KindIMGroupAt, "m-1", clock), true, IMSegmentWindow)
+	if err != nil || change != ChangeUpgraded {
+		t.Fatalf("upgrade via @me: change=%v err=%v", change, err)
 	}
 	if up.Kind != KindIMGroupAt || up.ID != ev1.ID {
 		t.Fatalf("upgrade result = %+v", up)
 	}
-	if _, ok, err := st.UpgradeIMGroupToMention(ctx, SourceIM, "m-1"); err != nil || ok {
-		t.Fatalf("second upgrade should be a no-op: ok=%v err=%v", ok, err)
+	if _, change, err := st.IngestIMMessage(ctx, mk(KindIMGroupAt, "m-1", clock), true, IMSegmentWindow); err != nil || change != ChangeDuplicate {
+		t.Fatalf("second upgrade should be a duplicate: change=%v err=%v", change, err)
 	}
 
 	// Private, OA approval, mail, and an ignored event for filters.
-	if _, created, err := st.InsertEvent(ctx, mk(KindIMPrivate, "p-1", clock.Add(time.Minute))); err != nil || !created {
-		t.Fatalf("insert private: %v %v", created, err)
+	if _, change, err := st.IngestIMMessage(ctx, mk(KindIMPrivate, "p-1", clock.Add(time.Minute)), false, IMSegmentWindow); err != nil || change != ChangeCreated {
+		t.Fatalf("ingest private: %v %v", change, err)
 	}
 	oa := mk(KindOAApproval, "t-1", clock.Add(2*time.Minute))
 	oa.OAState = OAStatePending
@@ -169,9 +169,11 @@ func TestStoreEventsIntegration(t *testing.T) {
 	if _, created, err := st.InsertEvent(ctx, mk(KindMail, "mail-1", clock.Add(3*time.Minute))); err != nil || !created {
 		t.Fatalf("insert mail: %v %v", created, err)
 	}
-	ignored, created, err := st.InsertEvent(ctx, mk(KindIMGroup, "m-2", clock.Add(4*time.Minute)))
-	if err != nil || !created {
-		t.Fatalf("insert ignored: %v %v", created, err)
+	m2 := mk(KindIMGroup, "m-2", clock.Add(4*time.Minute))
+	m2.ConversationID, m2.ConversationName = "cid-2", "运维二群"
+	ignored, change, err := st.IngestIMMessage(ctx, m2, false, IMSegmentWindow)
+	if err != nil || change != ChangeCreated {
+		t.Fatalf("ingest m-2: %v %v", change, err)
 	}
 	if _, err := st.SetStatus(ctx, ignored.ID, StatusIgnored); err != nil {
 		t.Fatalf("SetStatus ignored: %v", err)
@@ -444,6 +446,7 @@ func TestServiceDwsFlowIntegration(t *testing.T) {
 	waitFor(t, "mail connected", func() bool { return svc.Source(SourceMail).State == StateConnected })
 
 	const base = `"conversation_id":"g-1","conversation_title":"运维群","sender":"张三","sender_open_dingtalk_id":"open-1","create_time":1798776000000`
+	const base2 = `"conversation_id":"g-2","conversation_title":"发布群","sender":"张三","sender_open_dingtalk_id":"open-1","create_time":1798776000000`
 
 	// 1) all-group first: im_group lands in the ledger, nothing is pushed.
 	proc("group").emit(`{"type":"user_im_message_receive_group_all","message_id":"m-1",` + base + `,"content":"数据库连接地址？"}`)
@@ -466,7 +469,7 @@ func TestServiceDwsFlowIntegration(t *testing.T) {
 	}
 
 	// 3) at-me first, then all-group for a new message: one event, stays im_group_at.
-	proc("atme").emit(`{"type":"user_im_message_receive_at","message_id":"m-2",` + base + `,"content":"发布怎么走？"}`)
+	proc("atme").emit(`{"type":"user_im_message_receive_at","message_id":"m-2",` + base2 + `,"content":"发布怎么走？"}`)
 	waitFor(t, "m-2 stored", func() bool {
 		res, _ := st.ListEvents(context.Background(), ListFilter{Kind: KindIMGroupAt})
 		for _, it := range res.Items {
@@ -476,7 +479,7 @@ func TestServiceDwsFlowIntegration(t *testing.T) {
 		}
 		return false
 	})
-	proc("group").emit(`{"type":"user_im_message_receive_group_all","message_id":"m-2",` + base + `,"content":"发布怎么走？"}`)
+	proc("group").emit(`{"type":"user_im_message_receive_group_all","message_id":"m-2",` + base2 + `,"content":"发布怎么走？"}`)
 	time.Sleep(80 * time.Millisecond)
 	if res, _ := st.ListEvents(context.Background(), ListFilter{Kind: KindIMGroupAt}); len(res.Items) != 2 {
 		t.Fatalf("im_group_at after m-2 group dup = %d, want 2", len(res.Items))

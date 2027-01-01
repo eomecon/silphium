@@ -36,6 +36,21 @@ type Config struct {
 
 	// Events configures the 事件收件箱（events）: DingTalk events via dws.
 	Events EventsConfig `toml:"events"`
+
+	// Triage configures 事件研判（triage）: the background triage of in-scope events.
+	Triage TriageConfig `toml:"triage"`
+}
+
+// TriageConfig configures 事件研判（triage）. Both keys are optional: an
+// existing config.toml without [triage] keeps working (enabled by default, the
+// gateway's default chat model).
+type TriageConfig struct {
+	// Enabled turns automatic triage of new in-scope events on (default true).
+	// false leaves /api/triage/* answering 503 and the page shows 「研判未启用」.
+	Enabled bool `toml:"enabled"`
+	// Model is the chat model used for triage; empty → the gateway's default
+	// chat model.
+	Model string `toml:"model"`
 }
 
 // EventsConfig configures the 事件收件箱（events）— DingTalk IM / OA / new-mail
@@ -580,6 +595,7 @@ func DefaultConfig() *Config {
 		Embedding: EmbeddingConfig{Provider: "openai"},
 		Repo:      RepoConfig{ScanDepth: 2},
 		Events:    EventsConfig{Enabled: true},
+		Triage:    TriageConfig{Enabled: true},
 		KB: KBConfig{Maintain: KBMaintainConfig{
 			Enabled:          false,
 			Apply:            false,

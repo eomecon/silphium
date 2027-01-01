@@ -28,6 +28,10 @@ type Options struct {
 	Start startFn
 	Run   runFn
 	Now   func() time.Time
+	// OnEvent, when set, is called after a new event is written to the ledger
+	// (including an im_group row upgraded to im_group_at). It must not block:
+	// the inbox calls it from the listener goroutine.
+	OnEvent func(ev Event)
 }
 
 type listenerState struct {
@@ -70,6 +74,7 @@ type Service struct {
 	start   startFn
 	run     runFn
 	now     func() time.Time
+	onEvent func(ev Event)
 
 	rt map[string]*sourceRuntime
 
@@ -78,6 +83,10 @@ type Service struct {
 
 	// opsMu serialises listener lifecycle changes (pause / resume / Reconnect).
 	opsMu sync.Mutex
+
+	// ingestMu serialises IM segment ingestion so two listeners delivering at
+	// the same time cannot both open a segment or lose an append.
+	ingestMu sync.Mutex
 }
 
 // NewService builds a Service; listeners start in Run.
@@ -101,7 +110,7 @@ func NewService(opts Options) *Service {
 	s := &Service{
 		st: opts.Store, bin: bin,
 		selfID: strings.TrimSpace(opts.SelfOpenID), mailUID: strings.TrimSpace(opts.MailEmailUID),
-		start: start, run: run, now: now,
+		start: start, run: run, now: now, onEvent: opts.OnEvent,
 		rt: make(map[string]*sourceRuntime, len(Sources)),
 	}
 	for _, src := range Sources {
@@ -604,37 +613,28 @@ func (s *Service) handleLine(ctx context.Context, rt *sourceRuntime, spec listen
 	}
 }
 
-// ingestIM handles the dual-listener IM flow: all-group lands im_group; the
-// at-me listener either inserts im_group_at directly or promotes the existing
-// im_group (R4). IM messages sent by the logged-in user themselves are ignored:
-// they are one's own messages (echoes of things sent as user, including our
-// former self notifications), not messages someone sent to me, and keeping
-// them would loop.
+// ingestIM handles the dual-listener IM flow on top of conversation segments:
+// private messages and group messages fold into the conversation's current
+// segment (≤ 45 分钟间隔) or open a new one; the at-me listener either opens /
+// appends an im_group_at segment or promotes an existing im_group segment
+// (and the message) to @me. Messages sent by the logged-in user themselves are
+// ignored: they are one's own echoes, not messages someone sent to me.
 func (s *Service) ingestIM(ctx context.Context, rt *sourceRuntime, ev Event) {
 	if s.isSelfSender(ev) {
 		return
 	}
-	if ev.Kind != KindIMGroupAt {
-		s.ingest(ctx, rt, ev)
-		return
-	}
-	stored, created, err := s.st.InsertEvent(ctx, ev)
+	mentioned := ev.Kind == KindIMGroupAt
+	s.ingestMu.Lock()
+	stored, change, err := s.st.IngestIMMessage(ctx, ev, mentioned, IMSegmentWindow)
+	s.ingestMu.Unlock()
 	if err != nil {
-		fmt.Printf("events: 写入 im_group_at 失败: %v\n", err)
+		fmt.Printf("events: 写入 IM 会话段失败: %v\n", err)
 		return
 	}
-	if created {
-		s.afterInsert(rt, stored)
+	if change == ChangeDuplicate {
 		return
 	}
-	up, ok, err := s.st.UpgradeIMGroupToMention(ctx, SourceIM, ev.ExternalID)
-	if err != nil {
-		fmt.Printf("events: 升级 im_group_at 失败: %v\n", err)
-		return
-	}
-	if ok {
-		s.afterInsert(rt, up)
-	}
+	s.afterInsert(rt, stored)
 }
 
 // isSelfSender reports whether ev is an IM message sent by the logged-in user
@@ -675,6 +675,9 @@ func (s *Service) afterInsert(rt *sourceRuntime, ev Event) {
 	rt.mu.Unlock()
 	if err := s.st.TouchSourceEvent(bg, ev.Source, ev.OccurredAt); err != nil {
 		fmt.Printf("events: 更新来源最近事件时间失败: %v\n", err)
+	}
+	if s.onEvent != nil {
+		s.onEvent(ev)
 	}
 }
 

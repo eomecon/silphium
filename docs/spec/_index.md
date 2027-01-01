@@ -9,9 +9,12 @@
 - [x] [db-tool/db-tool.md](db-tool/db-tool.md) — 数据库工具（db）：把 [mink](https://github.com/eomecon/mink)（8 引擎 Go 库）接进「访问」（`internal/access`）的数据库通道；CMDB `database` CI 为源派生 access target/账号/默认 grant（密码引用 `cmdb_secret` 的 `cmdb://`），读直通、写与破坏走「访问」人工审批（`/ui/access` 或 `silphium access approve`），复用其既有的会话与加密录像；薄壳 `silphium tool db`（内置工具 `db`）+ MCP `silphium-db`（`db_list` / `db_query`，`silphium mcp db`）+ 内置注册与 skill；调研实测与开发设计见 [db-tool/db-tool.md](db-tool/db-tool.md)，行为场景见 [db-tool/db-tool.feature.md](db-tool/db-tool.feature.md)（依赖：CMDB `database` CI 与 `cmdb_secret` 0.10.0、access 0.8.0）
 - [x] [events/events.md](events/events.md) — 事件收件箱（events）：经 `dws` 实时接入钉钉私聊、群聊（含 @我）、待我审批的 OA 与新邮件，归一去重记入事件账本，在 WebUI `/ui/events` 展示，命中默认规则的经 `dws` 发钉钉通知给本人；本期只积累、不回复、不调用模型，自动回复列入下期候选；行为场景见 [events/events.feature.md](events/events.feature.md)（依赖：dws CLI 钉钉个人事件监听，本机未装、待实测；既有 gateway / Web UI）
 - [x] [integrations/integrations.md](integrations/integrations.md) — 平台集成（integrations）：设置侧栏新增「集成」页 `/ui/settings/integrations`，第一个集成是钉钉——网页上探测 dws 是否已下载 / 钉钉是否已登录，点按钮发起下载（`npm install -g dingtalk-workspace-cli`）与登录（`dws auth login` 授权链接，取消 / 超时），成功后事件收件箱监听自动重连；首页在 dws 未下载或钉钉未登录时给出分步引导；行为场景见 [integrations/integrations.feature.md](integrations/integrations.feature.md)（依赖：events 0.12.0 / dws CLI / 本机 npm）
+- [ ] [triage/triage.md](triage/triage.md) — 事件研判（triage）：范围内事件（私聊、群 @我、新邮件、OA 审批）入账后自动研判——归类、依据引用（记忆 / CMDB / 知识库）、答复草稿或处理建议、量化指标（同类计数、连续天数、上次结案、源值对比由代码查）、验收脚本五项、AI 判定 是 / 否 / 不知道；人采纳 / 纠正 / 忽略写结案账本，人点「发送答复」才经 dws 发回来源会话；无规则、不自动发送；行为场景见 [triage/triage.feature.md](triage/triage.feature.md)（依赖：events 0.13.7 事件账本与 `/ui/events`、memory / CMDB / kb、gateway 模型、dws 发消息；方向见 [positioning.md](../positioning.md)）
 
 ## 下期候选
 
-- 事件研判与自动回复：依赖 [events/events.md](events/events.md) 的事件账本积累；对重复问题（发布步骤、数据库连接地址、部署注意事项等）依据历史记忆 / CMDB / 知识库给方案并自动回复。
+- 规则与信任阶梯（`rules`，未写）：结案账本 → 反思出规则候选（场景条件 + 依据来源 + 动作 + 适用范围 + 验收脚本）→ 人点头成规则；命中后脚本验收通过且依据源值未变 → 自动执行（自动回复等）；偏离 / 纠正立即退回问人；可观测指标（采纳率、自动占比、偏离次数、规则命中）。依赖 [triage/triage.md](triage/triage.md)。
+- 会话管家（`steward`，未写）：事与会话两层账本，认领归属、新事开新会话、隔离并行、结案交接、过期回收。
+- 工作台首页（`workbench`，未写）：四问账本——今天发生了什么 / 依据什么怎么判 / 已自动做了什么 / 哪些等你点头。依赖 triage、rules。
 - 有界诊断 worker：依赖 `ops-orchestration/ops-playbook.md` 的运行账本、沙箱与证据模型。
 - 运行证据生成剧本改进候选：依赖 `ops-orchestration/ops-playbook.md` 的运行账本与版本管理。

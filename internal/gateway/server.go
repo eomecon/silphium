@@ -98,6 +98,9 @@ type Server struct {
 	// 事件收件箱（events）: DingTalk IM / OA / mail ingested through dws.
 	events EventsService
 
+	// 事件研判（triage）: structured AI reading of an event, human-decided.
+	triage TriageService
+
 	// 平台集成（integrations）: dws install / login managed from the Web UI.
 	integrations IntegrationsService
 
@@ -690,6 +693,37 @@ func (s *Server) BuildChatCore() core.Core {
 	return core.NewChat(client)
 }
 
+// BuildCompleter returns a non-streaming model client for background work
+// (triage): model empty → the gateway's default chat model, resolved through
+// the configured providers. Returns nil when no provider can serve it.
+func (s *Server) BuildCompleter(model string, timeout time.Duration) (llm.Completer, string) {
+	rt := s.rt.Load()
+	if rt == nil || len(rt.providers) == 0 {
+		return nil, ""
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		model = rt.defaultModel
+	}
+	if model == "" {
+		return nil, ""
+	}
+	target, resolvedModel, err := rt.resolveTarget(model)
+	if err != nil {
+		return nil, ""
+	}
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
+	client := llm.NewOpenAI(llm.Config{
+		BaseURL: target.upstream,
+		Model:   resolvedModel,
+		APIKey:  target.apiKey,
+		Timeout: timeout,
+	})
+	return client, resolvedModel
+}
+
 // routes registers all plain HTTP endpoints without access control.
 func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
@@ -822,6 +856,12 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/events/sources/{source}/pause", s.handleEventsSourcePause)
 	mux.HandleFunc("POST /api/events/sources/{source}/resume", s.handleEventsSourceResume)
 
+	// 事件研判（triage）API：一条事件的研判卡与人的决定（采纳 / 纠正 / 忽略 / 发送）。
+	mux.HandleFunc("GET /api/triage/items/{eventId}", s.handleTriageGet)
+	mux.HandleFunc("POST /api/triage/items/{eventId}/rerun", s.handleTriageRerun)
+	mux.HandleFunc("POST /api/triage/items/{eventId}/decision", s.handleTriageDecision)
+	mux.HandleFunc("POST /api/triage/items/{eventId}/send", s.handleTriageSend)
+
 	// 平台集成（integrations）API：探测 dws / 钉钉登录态，网页上发起下载与登录。
 	mux.HandleFunc("GET /api/integrations", s.handleIntegrationsList)
 	mux.HandleFunc("GET /api/integrations/{id}", s.handleIntegrationGet)
@@ -934,6 +974,15 @@ func (s *Server) Start(ctx context.Context) error {
 			s.events.Run(ctx)
 		}()
 	}
+	// 事件研判：后台 worker 随 gateway 起停；启动时把上次中断的 running 标为失败。
+	var triageDone chan struct{}
+	if s.triage != nil {
+		triageDone = make(chan struct{})
+		go func() {
+			defer close(triageDone)
+			s.triage.Run(ctx)
+		}()
+	}
 
 	// Serve in the background so both a listen failure and a shutdown request
 	// can finish Start. Shutdown waits up to 5s for in-flight requests; any
@@ -962,6 +1011,12 @@ func (s *Server) Start(ctx context.Context) error {
 			select {
 			case <-eventsDone:
 			case <-time.After(6 * time.Second):
+			}
+		}
+		if triageDone != nil {
+			select {
+			case <-triageDone:
+			case <-time.After(2 * time.Second):
 			}
 		}
 		if s.integrations != nil {

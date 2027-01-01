@@ -28,6 +28,7 @@ import (
 	"github.com/eomecon/silphium/internal/repomap"
 	"github.com/eomecon/silphium/internal/service"
 	"github.com/eomecon/silphium/internal/store"
+	"github.com/eomecon/silphium/internal/triage"
 )
 
 func runGateway(args []string) error {
@@ -165,7 +166,8 @@ func runGatewayServer(args []string) error {
 	if db := attachUsageStore(ctx, srv, cfg); db != nil {
 		chatCore := srv.BuildChatCore()
 		memOpts := memoryOptions(cfg)
-		srv.SetChatDeps(db, chatCore, memory.New(db, memOpts...))
+		memSvc := memory.New(db, memOpts...)
+		srv.SetChatDeps(db, chatCore, memSvc)
 		srv.SetChatExtractor(srv.BuildChatExtractor())
 		srv.SetChatAgent(qodercn.New(""))
 		kbSvc := kb.New(db, memOpts...)
@@ -217,7 +219,8 @@ func runGatewayServer(args []string) error {
 		if accessSvc != nil {
 			defer accessSvc.Shutdown()
 		}
-		if cmdbSvc := attachCMDB(srv, db, accessSvc); cmdbSvc != nil {
+		cmdbSvc := attachCMDB(srv, db, accessSvc)
+		if cmdbSvc != nil {
 			// gateway.bailian_usage_secret_ref resolves through the CMDB
 			// execution path; access targets keep using the link-scoped one.
 			srv.SetBailianUsageSecretReader(cmdbSvc.ResolveSecretForFeature)
@@ -229,9 +232,16 @@ func runGatewayServer(args []string) error {
 				})
 			}
 		}
+		// IM 按会话聚合修订（2027-01-01）：首次启动时清空按旧规则（一条消息一个
+		// 事件）记下的账本与由它们产生的研判 / 结案；有标记则跳过（只清一次）。
+		if err := events.NewStore(db).ClearLegacyLedger(ctx, time.Now()); err != nil {
+			fmt.Printf("gateway: 清空旧事件账本失败（不影响启动）: %v\n", err)
+		}
+		// 事件研判先建：它只读事件账本表，并作为 events 的入账回调登记。
+		triageSvc := attachTriage(srv, db, cfg, memSvc, kbSvc, cmdbSvc)
 		var eventsSvc *events.Service
 		if cfg.Events.Enabled {
-			eventsSvc = attachEvents(srv, db, cfg)
+			eventsSvc = attachEvents(srv, db, cfg, triageSvc)
 		}
 		attachIntegrations(srv, cfg, eventsSvc)
 		srv.SetRepoProjects(db, cfg.Repo)
@@ -405,14 +415,51 @@ func (l cmdbDocLookup) DocTitles(ctx context.Context, ids []string) (map[string]
 // direct + all group + @me), OA approvals and new mail. It never fails
 // startup — a missing or logged-out dws shows up as a source state on the page.
 // Listeners start in srv.Start (events.Run) and stop with the gateway context.
-func attachEvents(srv *gateway.Server, db *store.Store, cfg *service.Config) *events.Service {
-	svc := events.NewService(events.Options{
+func attachEvents(srv *gateway.Server, db *store.Store, cfg *service.Config, triageSvc *triage.Service) *events.Service {
+	opts := events.Options{
 		Store:        events.NewStore(db),
 		Bin:          integrations.ResolveDWS(cfg.Events.DwsBin),
 		MailEmailUID: cfg.Events.MailEmailUID,
 		SelfOpenID:   cfg.Events.SelfOpenDingTalkID,
-	})
+	}
+	if triageSvc != nil {
+		// 入账回调只做非阻塞入队；是否在研判范围内由 triage 自己按事件类型判断。
+		opts.OnEvent = func(ev events.Event) { triageSvc.OnEvent(ev.ID, ev.Kind) }
+	}
+	svc := events.NewService(opts)
 	srv.SetEvents(svc)
+	return svc
+}
+
+// attachTriage wires 事件研判（triage）: a background worker pool inside the
+// gateway that triages in-scope events after they land, and serves
+// /api/triage/*. Returns nil when [triage].enabled = false.
+func attachTriage(srv *gateway.Server, db *store.Store, cfg *service.Config, mem *memory.Memory, kbSvc *kb.Service, cmdbSvc *cmdb.Service) *triage.Service {
+	if !cfg.Triage.Enabled {
+		return nil
+	}
+	client, model := srv.BuildCompleter(cfg.Triage.Model, 60*time.Second)
+	if client == nil {
+		fmt.Printf("gateway: triage 已启用但没有可用的对话模型，研判会记录为失败（在 gateway 配置默认对话模型或 [triage].model）\n")
+	}
+	opts := triage.Options{
+		Store:   triage.NewStore(db),
+		Client:  client,
+		Model:   model,
+		Sender:  &triage.DwsSender{Bin: integrations.ResolveDWS(cfg.Events.DwsBin)},
+		Enabled: true,
+	}
+	if mem != nil {
+		opts.Sources.Memory = mem
+	}
+	if cmdbSvc != nil {
+		opts.Sources.CMDB = cmdbSvc
+	}
+	if kbSvc != nil {
+		opts.Sources.KB = kbSvc
+	}
+	svc := triage.NewService(opts)
+	srv.SetTriage(svc)
 	return svc
 }
 

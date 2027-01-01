@@ -17,6 +17,8 @@ const (
 	// docInjectSnippetRunes caps one injected excerpt so a long document can
 	// never be pasted into the prompt whole.
 	docInjectSnippetRunes = 400
+	// docSearchMaxHits caps the widened lookup triage uses (SearchDocsLimit).
+	docSearchMaxHits = 20
 )
 
 // SearchDocs runs a full-text search over live (non-deleted) knowledge-base
@@ -25,12 +27,22 @@ const (
 // a read event to kb_event, because it runs on every chat turn and would bury
 // the audited tool reads. Callers treat an error as "no hits".
 func (s *Service) SearchDocs(ctx context.Context, query string, limit int) ([]core.DocHit, error) {
+	if limit <= 0 || limit > docInjectMaxHits {
+		limit = docInjectMaxHits
+	}
+	return s.SearchDocsLimit(ctx, query, limit)
+}
+
+// SearchDocsLimit is SearchDocs with a caller-chosen cap (up to
+// docSearchMaxHits). Triage uses it to widen the candidate pool it shows the
+// model; chat injection keeps using SearchDocs and its 3-hit cap.
+func (s *Service) SearchDocsLimit(ctx context.Context, query string, limit int) ([]core.DocHit, error) {
 	query = strings.TrimSpace(query)
 	if !hasSearchRune(query) {
 		return nil, nil
 	}
-	if limit <= 0 || limit > docInjectMaxHits {
-		limit = docInjectMaxHits
+	if limit <= 0 || limit > docSearchMaxHits {
+		limit = docSearchMaxHits
 	}
 	docs, err := s.store.SearchKBDocs(ctx, query, store.KBDocFilter{Limit: limit})
 	if err != nil {
