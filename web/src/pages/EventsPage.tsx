@@ -29,15 +29,15 @@ const KIND_LABELS: Record<string, string> = {
 };
 
 const KIND_TIPS: Record<string, string> = {
-  im_private: "私聊消息：发给我的单聊，命中规则会通过 dws 通知本人",
-  im_group_at: "群聊 @我：群里点到我的消息，命中规则会通知本人",
-  im_group: "群聊消息：群里没 @我，只入账，不通知",
+  im_private: "私聊消息：发给我的单聊",
+  im_group_at: "群聊 @我：群里点到我的消息",
+  im_group: "群聊消息：群里没 @我",
   oa_approval: "待我审批：OA 里等我处理的审批任务",
   mail: "新邮件：邮箱里收到的新邮件",
 };
 
 const NOTIFY_TIP =
-  "通知规则：私聊、群聊 @我、待审批 OA 与新邮件按规则经 dws 发到本人钉钉；群聊没 @我 只入账不通知；已忽略的不通知；发送失败不重发。";
+  "事件只入账，不推送到钉钉：原消息你已经在钉钉里收到过，再发一条就是重复打扰。「已发送 / 失败」是旧版逐条推送留下的历史记录。";
 
 const KIND_OPTIONS: { value: string; label: string }[] = [
   { value: "", label: "全部类型" },
@@ -91,15 +91,12 @@ function useDebouncedValue<T>(value: T, delayMs: number): T {
 
 function notifyLabel(ev: EventItem): string {
   if (ev.notify_state === "sent") {
-    return ev.notified_at ? `已发送（${fmtDateTime(ev.notified_at)}）` : "已发送";
+    return ev.notified_at ? `已发送（${fmtDateTime(ev.notified_at)}，旧版）` : "已发送（旧版）";
   }
   if (ev.notify_state === "failed") {
     return `失败：${ev.notify_error || "未知原因"}`;
   }
-  if (ev.kind === "im_group") {
-    return "未发送（群里没 @我，只入账）";
-  }
-  return "未发送";
+  return "不推送（只入账）";
 }
 
 export function EventsPage() {
@@ -212,7 +209,7 @@ export function EventsPage() {
       <PageHeader
         title="事件"
         desc={<>
-            钉钉私聊、群聊（含 @我）、待我审批的 OA 与新邮件实时入账；命中通知规则的经 dws 发到你的钉钉。此页只积累，不回复任何人。
+            钉钉私聊、群聊（含 @我）、待我审批的 OA 与新邮件实时入账；只积累查阅，不逐条推送到钉钉，也不回复任何人。
         </>}
         right={
           unread > 0 ? (

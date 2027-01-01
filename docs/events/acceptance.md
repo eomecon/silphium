@@ -21,20 +21,20 @@
 
 | 编号 | 场景 | 结论 | 证据 |
 |------|------|------|------|
-| A1 | 私聊消息实时入账并通知 | 通过（假 dws） | `TestServiceDwsFlowIntegration`：`o2o_all` 行 → `im_private` + `NotifySent`（通知计数 3） |
-| A2 | 群里 @我 入账并通知 | 通过（假 dws） | 同测试：at-me 先到 → `m-2` 记 `im_group_at` + 通知（计数 2） |
-| A3 | 群里没 @我 只入账不通知 | 通过（假 dws） | 同测试：group 先到 → `im_group`、通知计数 0；重复 group 行不再通知 |
-| A4 | OA 待我审批入账并通知 | 通过（假 dws） | 同测试：`user_oa_approval_task_created` → `oa_approval`（pending）+ 通知（计数 4） |
-| A5 | 新邮件入账并通知 | 通过（假 dws） | 同测试：`user_mail_message_created` → `mail` + 通知（计数 5） |
-| A6 | 重复推送不重复入账、不重复通知 | 通过 | 集成：唯一 `(source, external_id)`，重复 `m-1` group 后 unread 仍 1、通知仍 1；store 测试重复 `INSERT IGNORE` created=false |
-| A7 | 通知失败不影响入账、详情可见原因 | 通过 | store：`MarkNotifyFailed` → `failed` + `notify_error`；gateway 测试与页面读 `notify_state/notify_error` |
+| A1 | 私聊消息实时入账且不推送 | 通过（假 dws + live 真实） | `TestServiceDwsFlowIntegration`：`o2o_all` 行 → `im_private`，`NotifyState=NotifyNotSent`；live 真实私聊（段海生、钟守敏）入账；0.13.7 起不再产生新的 `sent` |
+| A2 | 群里 @我 入账且不推送 | 通过（假 dws） | 同测试：at-me 先到 → `m-2` 记 `im_group_at`，未发送；at-me 后到升级已有 `im_group` 同样不推送 |
+| A3 | 群里没 @我 只入账 | 通过（假 dws + live 真实） | 同测试：group 先到 → `im_group`；live 真实群告警 37 条均为 `im_group`、`not_sent` |
+| A4 | OA 待我审批入账且不推送 | 通过（假 dws） | 同测试：`user_oa_approval_task_created` → `oa_approval`（pending），未发送；live 真实 OA 待审批创建事件仍待实测（当前只收到 2 条办结事件） |
+| A5 | 新邮件入账且不推送 | 通过（假 dws） | 同测试：`user_mail_message_created` → `mail`，未发送；live 真实新邮件仍待实测 |
+| A6 | 重复推送不重复入账 | 通过 | 集成：唯一 `(source, external_id)`，重复 `m-1` group 后 unread 仍 1；store 测试重复 `INSERT IGNORE` created=false |
+| A7 | 本人发出的消息（含回声）不入账 | 通过（假 dws + live） | 集成：`sender_open_dingtalk_id=open-self` 的私聊消息不入账、不通知；live：部署 0.13.7 后以本人身份给本人发消息，8 秒后账本无新增 |
 | A8 | 列表倒序、来源 / 类型筛选、关键字搜索 | 通过 | `TestStoreEventsIntegration`：顺序 `mail-1,t-1,p-1,m-1`、`source/kind/status/q` 过滤、`limit=2` 两页游标无重叠 |
 | A9 | 已读 / 取消已读、忽略 / 取消忽略 | 通过（接口） | store：`SetStatus` 三态迁移与非法值拒绝；页面按钮走同一 `POST …/status`（浏览器未逐项点，见「未做」） |
 | A10 | 暂停 / 恢复来源，暂停期间不入账、不补拉 | 通过 | 集成：`SetPaused` 持久化 `paused`、恢复后新起 3 个 IM 监听；live：`POST …/im/pause` → `state=paused`、`…/resume` → `disconnected`（重新尝试拉起 dws） |
 | A11 | dws 未安装 / 未登录 / 断开提示 | 未安装：live 实测；未登录：仅代码路径 | live：三源 `disconnected` + 原因 `启动 dws 失败：exec: "dws": executable file not found in $PATH`（mail 另报无法取 UID）；页面顶部提示条 + 来源卡原因。`waiting_login` 由 stderr 的未登录关键字与 30s 重试实现，真实 dws 未登录未实测 |
-| A12 | OA 办结后事件标已办、不另通知 | 通过（假 dws） | 集成：`task_finished` → `oa_state=done`、通知计数不变（仍 4）；store：`MarkOADoneByTask` / `MarkOADoneByInstance` |
-| A13 | 只积累不回应 | 通过 | 唯一对外写命令是 `notify.go` 的 `dws chat +messages-send --as user --open-dingtalk-id <self> --text … --yes`（`TestDwsNotifierSendsToSelf` 断言参数）；无回复会话 / 群消息的代码路径 |
-| A14 | 重启 gateway 后账本仍在、监听恢复、已通知不重复通知 | 部分实测 | live：`make update-local` 重启 gateway（pid 51117 → 62030）后 `/api/events/sources` 200，`paused` 状态跨重启保留（0034 表已应用）；「已通知不重复通知」由唯一索引 + `MarkNotified` 仅 `not_sent` CAS 保证（集成测试第二次 `MarkNotified` 不改 `notified_at`）；真实 dws 重放未测 |
+| A12 | OA 办结后事件标已办、不另产生事件 | 通过（假 dws） | 集成：`task_finished` → `oa_state=done`；store：`MarkOADoneByTask` / `MarkOADoneByInstance`；旧版通知失败状态的历史记录仍可读 |
+| A13 | 只积累不回应 | 通过 | 0.13.7 起没有任何 dws 写命令（`notify.go` 已删除，dws 只用于长连接监听）；无回复会话 / 群 / 本人消息的代码路径 |
+| A14 | 重启 gateway 后账本仍在、监听恢复、不产生重复事件 | 通过（live） | live：多次 `make update-local` 重启后账本仍在、五个监听恢复 connected；唯一索引保证不因重放产生重复事件（集成测试覆盖 `INSERT IGNORE` 去重） |
 | A15 | 事件页空态 | 通过（live UI） | Playwright 截图：三张来源卡（已断开）+ dws 提示条 + 空态「还没有事件」+ 工具条 + 未选中详情空态 |
 
 ## live 走查（2027-01-01 12:2x UTC+8）
@@ -113,8 +113,19 @@
 - **修正**：`internal/events/notify.go` 的发送命令追加 `--yes`（单测断言同步）；`docs/spec/events/events.md` 的「发给本人」命令更新。
 - **实测**：`dws chat +messages-send --as user --open-dingtalk-id <self> --text … --dry-run --yes` 退出 0（`executed:false`，计划 `send_personal_message`）；去 `--dry-run` 的真实发送返回 `ok: true`、`success: true`（`send_personal_message`），本人钉钉收到测试消息；同参数的旧命令（无 `--yes`）exit 3。
 
+## 0.13.7 只入账不逐条推送 + 回声过滤（2027-01-01 15:4x–16:0x UTC+8）
+
+用户在真实使用中发现「每一件事情都会通知我一次，我收到任何消息都是收到了两次」。核对账本与真实事件后确认两层问题，均已修复并部署：
+
+- **逐条推送本身重复**：0.13.6 修好 `--yes` 后，每条 `im_private`（以及 @我 / OA / 新邮件）都会给本人再发一条钉钉单聊；原消息已经在钉钉里，等于每件事收到两遍。按用户反馈（2027-01-01 15:39）改为只入账不推送：`Service.afterInsert` 不再调用通知，`internal/events/notify.go`（`Notifier` / `dwsNotifier` / `notifyText`）删除，dws 只用于长连接监听，不再有任何写命令。
+- **通知回声自循环**：通知以本人身份发给本人 → IM all-direct 监听把这条消息当作新的 `im_private` 收入账本（`sender_id` = 本人 openDingTalkId）→ 再次推送 → 再回声。账本里 19 条 `sender_id` = 本人 ID 的记录（`【私聊消息】胡毅` 套娃、`【测试】silphium 通知通道验证…`、以及本人给自己发的消息）就是回声，其中一段在 1 秒内连续套娃 5 层。修复：`ingestIM` 丢弃发送人 openDingTalkId 等于本人的 IM 事件（不入账、不通知）；本人 ID 来自 `[events].self_open_dingtalk_id` 或 `dws contact user get-self`。
+- **清理**：`DELETE event_item WHERE source='im' AND sender_id=<本人>` 删掉 19 条回声记录；账本剩 47 条（37 条 `im_group` + 10 条他人真实 `im_private`，其中 7 条旧版已发送、3 条旧版失败，通知状态只作历史保留）。
+- **live 验证**：部署 0.13.7 后，`dws chat +messages-send --as user --open-dingtalk-id <self> --text 【测试】… --yes` 返回 `ok: true / success: true`，等 8 秒后 `GET /api/events/items` 最新仍是部署前的旧记录、总数不变——自己发的消息不再入账；五个监听仍 connected。
+- **测试**：`TestServiceDwsFlowIntegration` 改为断言所有事件 `NotifyState == NotifyNotSent`、无通知发生，并新增 self-sender 消息被忽略的用例；删除 `TestNotifyText` / `TestNotifyRequiresSelfID` / `TestDwsNotifierSendsToSelf` 与 `fakeNotifier`。`go test ./internal/events/ -count=1` 与 `SILPHIUM_TEST_ENDPOINT=ws://127.0.0.1:20180 go test ./internal/events/ -count=1 -run Integration` PASS。
+- **仍待实测**：真实 @我、OA 待审批创建、新邮件事件入账（OA 监听当前只收到 2 条办结事件、无对应待审批，被记为丢弃：`last_drop = OA 办结事件未找到对应待审批事件`）。
+
 ## 未做 / 待实测
 
-- **真实 dws 端到端**：本机装 `dws`（`dingtalk-workspace-cli`）并 `dws auth login` 后，按 A1–A15 逐项跑真实钉钉事件；据实样校正 `internal/events/normalize.go` 里的字段候选与 `listener.go` 的命令参数（`+listen-im` / `event consume` / `+messages-send` / `contact user get-self` / `mail mailbox list`）。
+- **真实 dws 事件**：已实测 `im_group` / `im_private` 入账与本人消息回声过滤；仍待真实 @我、OA 待审批创建、新邮件事件入账并据实样复核 `internal/events/normalize.go` 字段候选。dws 通知已按用户反馈停用（0.13.7），不再验证发送。
 - **页面交互逐项点验**：标已读 / 取消已读 / 忽略 / 取消忽略 / 加载更多 / 窄窗（≤960px）单列滚动，本次只做了接口测试与静态页面检查（live 账本为空，没有可点的事件）。
-- 侧栏未读角标、批量已读、「通知规则配置」均为「不做」项，未实现。
+- 侧栏未读角标、批量已读、逐条推送 / 通知规则配置均为「不做」项，未实现。

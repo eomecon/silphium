@@ -19,7 +19,7 @@ A single-user personal agent on your machine: chat in the terminal, content land
 - **Tools**: model calls `exec_task` in chat, executed by an external executor (heron) as a subtask, confirmed once at dispatch
 - **Sessions**: on exit, gives a copyable resume command; `silphium sessions` lists recent sessions; sessions untouched for 7 days auto-recycle on startup—export original text first, then keep a summary and a few long-term candidates, replace body with placeholder
 - **Observable**: `task_run` records execution final state, `run_event` records event stream by seq, `conversation_summary` records each compression's range and focus
-- **Event inbox**: DingTalk private and group messages (including @me), OA approvals waiting for me and new mail are recorded into an event ledger through `dws`; view them on the Events page (`/ui/events`) and matching kinds notify me via dws (accumulate only, no replies)
+- **Event inbox**: DingTalk private and group messages (including @me), OA approvals waiting for me and new mail are recorded into an event ledger through `dws`; view them on the Events page (`/ui/events`) — ledger only, no per-event DingTalk push, no replies
 - **Platform integrations**: Settings → Integrations (`/ui/settings/integrations`) probes the local dws CLI and DingTalk login state from the web page and offers buttons to download (global npm install of `dingtalk-workspace-cli`) and log in (DingTalk authorization link, cancellable, timeout notice); the home page shows a step-by-step guide while dws is missing or not logged in
 - **CMDB**: configuration-item ledger for services, hosts, databases and k8s objects: typed relations, links to access targets and kb docs (no credentials in CIs, events or MCP), append-only event history, a one-call context pack for AI sessions, idempotent seed from access targets; `silphium cmdb …` for writes and `silphium mcp cmdb` for read-only AI queries; secret values are sealed separately in `cmdb_secret` (written with `silphium cmdb secret set`, which shows two plaintext entries that must match) and referenced only as `cmdb://<ci-key>/<name>`, resolved at connect time for access targets linked to that CI
 
@@ -400,11 +400,11 @@ Sessions and audit reuse the access ledger (`access_session` / `access_event` / 
 
 ### Event inbox (events)
 
-The gateway can ingest DingTalk events in real time through the external `dws` CLI (`dingtalk-workspace-cli`) long-lived listeners: private and group IM messages (including @me), OA approvals waiting for me, and new mail. The three sources are normalized, deduplicated and stored in the event ledger (`event_item`), shown newest first on the Events page (`/ui/events`, sidebar "事件"); events matching the default notify rule (private message, @me, waiting approval, new mail) are pushed to the user as a DingTalk direct message via `dws chat +messages-send`. This page only accumulates — it never replies to anyone and calls no model.
+The gateway can ingest DingTalk events in real time through the external `dws` CLI (`dingtalk-workspace-cli`) long-lived listeners: private and group IM messages (including @me), OA approvals waiting for me, and new mail. The three sources are normalized, deduplicated and stored in the event ledger (`event_item`), shown newest first on the Events page (`/ui/events`, sidebar "事件"). Events are **ledger only and are not pushed to DingTalk**: the original message is already there, so pushing a copy for every event would deliver everything twice. This page only accumulates — it never replies to anyone and calls no model.
 
 - Prerequisite: install and log in to `dws` — use "Download dws" and "Log in with DingTalk" on the Settings → Integrations page, or run `npm i -g dingtalk-workspace-cli` then `dws auth login` in a terminal; the gateway starts five listener children on boot (IM all-direct, all-group, at-me + OA approvals + new mail), stops them with SIGTERM on exit and restarts with backoff when one dies.
-- Events page: three source cards on top (connected / waiting login / disconnected + reason, pause / resume); a toolbar (status: all / unread / read / ignored, source, kind, keyword search) and the event list (unread marker, cursor "load more"); a detail card on the right (body, sender, conversation, event time, notify state, approval state) with "mark read / unread" and "ignore / unignore".
-- Unique on (source, external event id); group messages that do not @me are stored without notification; when the @me copy of an already stored group message arrives it is promoted to `im_group_at` and notified then; a failed notification never blocks storage and its reason shows in the detail card.
+- Events page: three source cards on top (connected / waiting login / disconnected + reason, pause / resume); a toolbar (status: all / unread / read / ignored, source, kind, keyword search) and the event list (unread marker, cursor "load more"); a detail card on the right (body, sender, conversation, event time, push state, approval state) with "mark read / unread" and "ignore / unignore".
+- Unique on (source, external event id); group messages are stored as `im_group` and promoted to `im_group_at` when the @me copy arrives; messages sent by the logged-in user themselves (sender openDingTalkId equals self, including self chat) are ignored so an echo can never feed back as a new event; "sent / failed" states in the detail card are history left by the former per-event push.
 - API: `GET /api/events/items`, `GET /api/events/items/{id}`, `POST /api/events/items/{id}/status`, `GET /api/events/sources`, `POST /api/events/sources/{source}/pause|resume`.
 
 Configuration (`~/.silphium/config.toml`, defaults work out of the box):
@@ -414,7 +414,7 @@ Configuration (`~/.silphium/config.toml`, defaults work out of the box):
 enabled = true
 dws_bin = "dws"                     # dws executable (PATH name or absolute path)
 mail_email_uid = ""                 # empty: resolved via `dws mail mailbox list` at startup
-self_open_dingtalk_id = ""          # notify target; empty: resolved via `dws contact user get-self`
+self_open_dingtalk_id = ""          # own openDingTalkId (used to ignore own messages); empty: resolved via `dws contact user get-self`
 ```
 
 Product spec and design: `docs/spec/events/events.md`; page layers: `docs/spec/events/events.page.md`.

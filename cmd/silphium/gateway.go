@@ -409,7 +409,6 @@ func attachEvents(srv *gateway.Server, db *store.Store, cfg *service.Config) *ev
 	svc := events.NewService(events.Options{
 		Store:        events.NewStore(db),
 		Bin:          integrations.ResolveDWS(cfg.Events.DwsBin),
-		BaseURL:      cfg.Gateway.BaseURL(),
 		MailEmailUID: cfg.Events.MailEmailUID,
 		SelfOpenID:   cfg.Events.SelfOpenDingTalkID,
 	})

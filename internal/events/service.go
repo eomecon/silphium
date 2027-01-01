@@ -16,14 +16,13 @@ type Options struct {
 	Store *Store
 	// Bin is the dws executable (default "dws").
 	Bin string
-	// BaseURL is the gateway base URL used for the "查看：" link in
-	// notifications (e.g. http://127.0.0.1:20188).
-	BaseURL string
 	// MailEmailUID pins the mailbox account UID for the new-mail listener;
 	// empty resolves it via `dws mail mailbox list --format json`.
 	MailEmailUID string
-	// SelfOpenID is the openDingTalkId that receives notifications; empty
-	// resolves it via `dws contact user get-self --format json`.
+	// SelfOpenID is the logged-in user's own openDingTalkId. IM messages sent
+	// by this ID are ignored — they are one's own messages (including echoes of
+	// things this service sent earlier), not something someone sent to me.
+	// Empty resolves it via `dws contact user get-self --format json`.
 	SelfOpenID string
 	// Start / Run / Now are test seams.
 	Start startFn
@@ -59,19 +58,18 @@ func (rt *sourceRuntime) setAll(state, detail string) {
 	}
 }
 
-// Service supervises the dws listeners, turns lines into events, stores them
-// and notifies the user. One Service lives inside the gateway process.
+// Service supervises the dws listeners, turns lines into events and stores
+// them in the ledger. It only accumulates: nothing is pushed back to DingTalk
+// (the messages are already there) and nobody is ever replied to. One Service
+// lives inside the gateway process.
 type Service struct {
 	st      *Store
 	bin     string
-	baseURL string
 	selfID  string
 	mailUID string
 	start   startFn
 	run     runFn
 	now     func() time.Time
-
-	notifier Notifier
 
 	rt map[string]*sourceRuntime
 
@@ -101,24 +99,11 @@ func NewService(opts Options) *Service {
 		now = func() time.Time { return time.Now().UTC() }
 	}
 	s := &Service{
-		st: opts.Store, bin: bin, baseURL: strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/"),
+		st: opts.Store, bin: bin,
 		selfID: strings.TrimSpace(opts.SelfOpenID), mailUID: strings.TrimSpace(opts.MailEmailUID),
 		start: start, run: run, now: now,
 		rt: make(map[string]*sourceRuntime, len(Sources)),
 	}
-	pageURL := ""
-	if s.baseURL != "" {
-		pageURL = s.baseURL + "/ui/events"
-	}
-	s.notifier = &dwsNotifier{bin: bin, getBin: func() string {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.bin
-	}, getSelfID: func() string {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.selfID
-	}, baseURL: pageURL, run: run}
 	for _, src := range Sources {
 		r := &sourceRuntime{source: src}
 		for _, kind := range listenerKinds(src) {
@@ -270,7 +255,7 @@ func (s *Service) SetPaused(ctx context.Context, source string, paused bool) (So
 	return s.Source(source), nil
 }
 
-// SetBin points the listeners and notifier at a new dws executable (for
+// SetBin points the listeners at a new dws executable (for
 // example after the platform integration installed dws). It does not restart
 // listeners; call Reconnect for that.
 func (s *Service) SetBin(bin string) {
@@ -584,7 +569,7 @@ func (s *Service) handleLine(ctx context.Context, rt *sourceRuntime, spec listen
 		action, ev := normalizeOA(raw, now)
 		switch action {
 		case oaActionNewApproval:
-			s.ingest(ctx, rt, ev, true)
+			s.ingest(ctx, rt, ev)
 		case oaActionTaskFinished:
 			n, err := s.st.MarkOADoneByTask(ctx, ev.ExternalID)
 			if err != nil {
@@ -615,16 +600,22 @@ func (s *Service) handleLine(ctx context.Context, rt *sourceRuntime, spec listen
 			s.recordDrop(rt, "邮件事件缺少 message_id")
 			return
 		}
-		s.ingest(ctx, rt, ev, true)
+		s.ingest(ctx, rt, ev)
 	}
 }
 
-// ingestIM handles the dual-listener IM flow: all-group lands im_group (no
-// notify); the at-me listener either inserts im_group_at directly or promotes
-// the existing im_group and notifies then (R4 / R6).
+// ingestIM handles the dual-listener IM flow: all-group lands im_group; the
+// at-me listener either inserts im_group_at directly or promotes the existing
+// im_group (R4). IM messages sent by the logged-in user themselves are ignored:
+// they are one's own messages (echoes of things sent as user, including our
+// former self notifications), not messages someone sent to me, and keeping
+// them would loop.
 func (s *Service) ingestIM(ctx context.Context, rt *sourceRuntime, ev Event) {
+	if s.isSelfSender(ev) {
+		return
+	}
 	if ev.Kind != KindIMGroupAt {
-		s.ingest(ctx, rt, ev, ev.Kind == KindIMPrivate)
+		s.ingest(ctx, rt, ev)
 		return
 	}
 	stored, created, err := s.st.InsertEvent(ctx, ev)
@@ -633,7 +624,7 @@ func (s *Service) ingestIM(ctx context.Context, rt *sourceRuntime, ev Event) {
 		return
 	}
 	if created {
-		s.afterInsert(rt, stored, true)
+		s.afterInsert(rt, stored)
 		return
 	}
 	up, ok, err := s.st.UpgradeIMGroupToMention(ctx, SourceIM, ev.ExternalID)
@@ -642,11 +633,23 @@ func (s *Service) ingestIM(ctx context.Context, rt *sourceRuntime, ev Event) {
 		return
 	}
 	if ok {
-		s.afterInsert(rt, up, true)
+		s.afterInsert(rt, up)
 	}
 }
 
-func (s *Service) ingest(ctx context.Context, rt *sourceRuntime, ev Event, notify bool) {
+// isSelfSender reports whether ev is an IM message sent by the logged-in user
+// (sender openDingTalkId equals the self openDingTalkId).
+func (s *Service) isSelfSender(ev Event) bool {
+	if ev.Source != SourceIM || ev.SenderID == "" {
+		return false
+	}
+	s.mu.Lock()
+	self := s.selfID
+	s.mu.Unlock()
+	return self != "" && ev.SenderID == self
+}
+
+func (s *Service) ingest(ctx context.Context, rt *sourceRuntime, ev Event) {
 	stored, created, err := s.st.InsertEvent(ctx, ev)
 	if err != nil {
 		fmt.Printf("events: 写入 %s 事件失败: %v\n", ev.Source, err)
@@ -655,12 +658,13 @@ func (s *Service) ingest(ctx context.Context, rt *sourceRuntime, ev Event, notif
 	if !created {
 		return
 	}
-	s.afterInsert(rt, stored, notify)
+	s.afterInsert(rt, stored)
 }
 
-// afterInsert updates the source bookkeeping and, when the kind is in the
-// default notify rule, sends the self notification.
-func (s *Service) afterInsert(rt *sourceRuntime, ev Event, notify bool) {
+// afterInsert updates the source bookkeeping. Events are only accumulated and
+// never pushed back to DingTalk: the user already received the original message
+// there, so a second DM about it is duplicate noise.
+func (s *Service) afterInsert(rt *sourceRuntime, ev Event) {
 	bg, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	rt.mu.Lock()
@@ -671,18 +675,6 @@ func (s *Service) afterInsert(rt *sourceRuntime, ev Event, notify bool) {
 	rt.mu.Unlock()
 	if err := s.st.TouchSourceEvent(bg, ev.Source, ev.OccurredAt); err != nil {
 		fmt.Printf("events: 更新来源最近事件时间失败: %v\n", err)
-	}
-	if !notify || !notifyKinds[ev.Kind] {
-		return
-	}
-	if err := s.notifier.Notify(bg, ev); err != nil {
-		if merr := s.st.MarkNotifyFailed(bg, ev.ID, err.Error()); merr != nil {
-			fmt.Printf("events: 记录通知失败状态失败: %v\n", merr)
-		}
-		return
-	}
-	if err := s.st.MarkNotified(bg, ev.ID, s.now()); err != nil {
-		fmt.Printf("events: 记录通知成功状态失败: %v\n", err)
 	}
 }
 

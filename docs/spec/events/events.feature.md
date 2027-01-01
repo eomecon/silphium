@@ -11,57 +11,54 @@ flowchart TD
   A3["OA 审批 · 待我处理"] --> B
   A4["新邮件"] --> B
   B --> C["归一成事件"]
-  C --> D{"同一来源事件已入账?"}
-  D -->|是| D1["丢弃：不重复入账，也不重复通知"]
+  C --> S{"发送人是本人 openDingTalkId?"}
+  S -->|是| S1["忽略：不入账（自己的回声不形成循环）"]
+  S -->|否| D{"同一来源事件已入账?"}
+  D -->|是| D1["丢弃：不重复入账"]
   D -->|否| E["记入事件账本"]
-  E --> F["WebUI /ui/events 展示"]
-  E --> G{"命中通知规则?"}
-  G -->|"私聊 / @我 / 待我审批 / 新邮件"| H["dws 发钉钉单聊消息给本人"]
-  G -->|"群里没 @我"| G1["只入账，不通知"]
-  H -->|"发送失败"| H1["记下通知失败原因，事件仍在账本"]
+  E --> F["WebUI /ui/events 展示（只积累，不推送钉钉）"]
 ```
 
 ## 场景
 
 ### 接入与入账
 
-  Scenario: 私聊消息实时入账并通知
+  Scenario: 私聊消息实时入账且不推送
     Given gateway 运行中且 dws 已登录，IM 监听已连接
     When 有人在钉钉上私聊我一条消息
     Then 事件账本里多一条来源 im、类型 im_private 的事件，带发送人、会话、正文与事件时间
     And /ui/events 列表里出现这条事件
-    And 我的钉钉收到一条 dws 通知
-    And 这条事件的通知状态记为已发送
+    And 不向钉钉发送任何通知，通知状态保持未发送
 
-  Scenario: 群里 @我 的消息入账并通知
+  Scenario: 群里 @我 的消息入账且不推送
     Given IM 监听已连接
     When 有人在群里 @我 发一条消息
     Then 入账一条 im_group_at 事件
-    And 我的钉钉收到一条 dws 通知
+    And 不向钉钉发送通知
 
-  Scenario: 群里没 @我 的消息只入账不通知
+  Scenario: 群里没 @我 的消息只入账
     Given IM 监听已连接
     When 有人在群里发一条没 @我 的消息
     Then 入账一条 im_group 事件
-    And 不发送 dws 通知
+    And 不向钉钉发送通知
 
-  Scenario: OA 待我审批入账并通知
+  Scenario: OA 待我审批入账且不推送
     Given OA 审批监听已连接
     When 有一条 OA 审批任务创建或转交给我
     Then 入账一条 oa_approval 事件，审批状态为待处理
-    And 我的钉钉收到一条 dws 通知
+    And 不向钉钉发送通知
 
   Scenario: OA 审批办结后事件标为已办
     Given 账本里有一条待处理的 oa_approval 事件
     When 这条审批任务完成或审批实例终止
     Then 这条事件标为已办，不再算待处理
-    And 不为此另发一条通知
+    And 不为此另产生一条事件
 
-  Scenario: 新邮件入账并通知
+  Scenario: 新邮件入账且不推送
     Given 邮件监听已连接
     When 我的收信邮箱收到一封新邮件
     Then 入账一条 mail 事件
-    And 我的钉钉收到一条 dws 通知
+    And 不向钉钉发送通知
 
 ### 去重与失败
 
@@ -69,19 +66,18 @@ flowchart TD
     Given 账本里已有某条来源事件
     When dws 把同一来源事件 ID 再推一次
     Then 不新增事件
-    And 不再次通知
+    And 不向钉钉发送通知
 
-  Scenario: 通知失败不影响入账
-    Given dws 发送通知失败（如登录失效）
-    When 有一条命中通知规则的新事件入账
-    Then 事件仍在账本与 /ui/events 里
-    And 事件详情显示通知失败与原因
-    And 不重复发送
+  Scenario: 本人发出的消息回声不入账
+    Given IM 监听已连接且已识别本人 openDingTalkId
+    When dws 监听到一条发送人 openDingTalkId 等于本人的消息（例如本人给自己发的消息）
+    Then 不新增事件
+    And 不向钉钉发送通知，不形成自己触发自己的循环
 
   Scenario: 来源事件缺少来源事件 ID
     Given dws 推来一条没有来源事件 ID 的事件
     When gateway 收到它
-    Then 不入账也不通知
+    Then 不入账
     And 接入日志里记下这次丢弃
 
 ### 查看、筛选与分拣
@@ -111,7 +107,7 @@ flowchart TD
   Scenario: 忽略与取消忽略
     Given 有一条未读事件
     When 我把它标为忽略
-    Then 它从默认列表隐藏，不再通知
+    Then 它从默认列表隐藏
     And 在「已忽略」里能看到它并取消忽略，取消后回到默认列表
 
   Scenario: 事件页空态
@@ -138,7 +134,7 @@ flowchart TD
     When 鼠标悬停或键盘聚焦页头标题旁的问号按钮
     Then 弹出 tooltip 显示页面用途说明，页头本身不常驻这段文字
     And 按 Esc 后 tooltip 消失
-    And 聚焦或悬停「尚未通知」与来源状态徽标时，tooltip 说明它的含义
+    And 聚焦或悬停详情里的推送状态与来源状态徽标时，tooltip 说明它的含义
 
 ### 来源状态与暂停
 
@@ -149,8 +145,8 @@ flowchart TD
   Scenario: 暂停某来源后不再入账，恢复后继续
     Given IM 监听已连接
     When 我把 im 来源暂停
-    Then 状态显示已暂停，期间的新 IM 消息不入账也不通知
-    And 恢复后新 IM 消息重新入账并通知
+    Then 状态显示已暂停，期间的新 IM 消息不入账
+    And 恢复后新 IM 消息重新入账
     And 暂停期间的历史消息不补拉
 
   Scenario: dws 未登录或断开时给出提示
@@ -165,17 +161,16 @@ flowchart TD
   Scenario: 只积累不回应
     Given 账本里已有几条来自私聊与群聊的事件
     When gateway 处理完这些事件
-    Then 钉钉里没有任何由 silphium 发给他人或群的回复
-    And 唯一的对外消息是发给本人的 dws 通知
+    Then 钉钉里没有任何由 silphium 发出的消息（不回复他人或群，也不给自己发通知）
 
   Scenario: 重启 gateway 后账本与监听恢复
-    Given 账本里有事件，且有的已通知过
+    Given 账本里有事件，且有的带着旧版推送留下的已发送状态
     When gateway 重启
     Then 账本里的事件都还在，三个监听自动恢复
-    And 已通知过的事件不重复通知
+    And 不因重启产生重复事件
 
   Scenario: 事件只存本机，本期不调用模型
-    Given 新事件入账并发出通知
+    Given 新事件入账
     When 查看这次处理的对外请求
     Then 事件正文只写进了本机 silphium 数据库，没有发给任何模型或外部服务
-    And 对外只有发给本人的 dws 通知
+    And 不向钉钉发送任何消息，也没有其他对外请求

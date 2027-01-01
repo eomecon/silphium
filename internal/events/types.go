@@ -1,11 +1,13 @@
 // Package events is the 事件收件箱 (events inbox): DingTalk events — IM private
 // and group messages (including @me), OA approvals waiting for the user, and new
 // mail — are ingested through long-lived `dws` listeners, normalized into one
-// Event model, stored in SurrealDB, and optionally pushed back to the user as a
-// DingTalk direct message.
+// Event model and stored in SurrealDB.
 //
-// This package never replies to anyone: the only outbound DingTalk message is
-// the self notification built in notify.go.
+// This package only accumulates: it never sends a DingTalk message. Per-event
+// self notifications were removed in 0.13.7 — the user already received the
+// original message in DingTalk, so pushing a copy for every event was duplicate
+// noise (and the notification itself was echoed back by the listeners as a new
+// private message).
 package events
 
 import "time"
@@ -59,16 +61,7 @@ const (
 	StatePaused       = "paused"
 )
 
-// notifyKinds is the fixed default notification rule (R6): these kinds notify
-// the user; im_group only lands in the ledger.
-var notifyKinds = map[string]bool{
-	KindIMPrivate:  true,
-	KindIMGroupAt:  true,
-	KindOAApproval: true,
-	KindMail:       true,
-}
-
-// KindLabels are the user-facing names shown in notifications and the page.
+// KindLabels are the user-facing names shown on the page.
 var KindLabels = map[string]string{
 	KindIMPrivate:  "私聊消息",
 	KindIMGroupAt:  "群聊 @我",

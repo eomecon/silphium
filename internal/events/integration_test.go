@@ -358,28 +358,6 @@ func (p *fakeProcess) ready() {
 	_, _ = fmt.Fprintln(p.stderrW, "[event] ready event_key=test")
 }
 
-type fakeNotifier struct {
-	mu     sync.Mutex
-	events []Event
-	fail   error
-}
-
-func (f *fakeNotifier) Notify(_ context.Context, ev Event) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.fail != nil {
-		return f.fail
-	}
-	f.events = append(f.events, ev)
-	return nil
-}
-
-func (f *fakeNotifier) count() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.events)
-}
-
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -433,13 +411,11 @@ func TestServiceDwsFlowIntegration(t *testing.T) {
 		return procs[id]
 	}
 	svc := NewService(Options{
-		Store: st, Bin: "dws", BaseURL: "http://127.0.0.1:20188",
+		Store: st, Bin: "dws",
 		MailEmailUID: "box-1", SelfOpenID: "open-self",
 		Start: start,
 		Run:   func(context.Context, string, ...string) (string, error) { return "{}", nil },
 	})
-	notif := &fakeNotifier{}
-	svc.notifier = notif
 
 	ctx, cancel := context.WithCancel(context.Background())
 	runDone := make(chan struct{})
@@ -469,41 +445,32 @@ func TestServiceDwsFlowIntegration(t *testing.T) {
 
 	const base = `"conversation_id":"g-1","conversation_title":"运维群","sender":"张三","sender_open_dingtalk_id":"open-1","create_time":1798776000000`
 
-	// 1) all-group first: im_group lands, no notification.
+	// 1) all-group first: im_group lands in the ledger, nothing is pushed.
 	proc("group").emit(`{"type":"user_im_message_receive_group_all","message_id":"m-1",` + base + `,"content":"数据库连接地址？"}`)
 	waitFor(t, "im_group m-1", func() bool {
 		res, _ := st.ListEvents(context.Background(), ListFilter{Kind: KindIMGroup})
-		return len(res.Items) == 1 && res.Items[0].ExternalID == "m-1"
+		return len(res.Items) == 1 && res.Items[0].ExternalID == "m-1" && res.Items[0].NotifyState == NotifyNotSent
 	})
-	if notif.count() != 0 {
-		t.Fatalf("im_group must not notify, got %d", notif.count())
-	}
 
-	// 2) at-me for the same message: promote to im_group_at and notify once.
+	// 2) at-me for the same message: promote to im_group_at (R4), still only stored.
 	proc("atme").emit(`{"type":"user_im_message_receive_at","message_id":"m-1",` + base + `,"content":"数据库连接地址？"}`)
 	waitFor(t, "im_group_at m-1", func() bool {
 		res, _ := st.ListEvents(context.Background(), ListFilter{Kind: KindIMGroupAt})
-		return len(res.Items) == 1 && res.Items[0].ExternalID == "m-1" && res.Items[0].NotifyState == NotifySent
+		return len(res.Items) == 1 && res.Items[0].ExternalID == "m-1" && res.Items[0].NotifyState == NotifyNotSent
 	})
-	if notif.count() != 1 || notif.events[0].Kind != KindIMGroupAt {
-		t.Fatalf("expected one im_group_at notification, got %+v", notif.events)
-	}
-	// The duplicate all-group line must not create a second row or notification.
+	// The duplicate all-group line must not create a second row.
 	proc("group").emit(`{"type":"user_im_message_receive_group_all","message_id":"m-1",` + base + `,"content":"数据库连接地址？"}`)
 	time.Sleep(80 * time.Millisecond)
 	if n, _ := st.UnreadCount(context.Background()); n != 1 {
 		t.Fatalf("unread after duplicate = %d, want 1", n)
 	}
-	if notif.count() != 1 {
-		t.Fatalf("duplicate must not notify again, got %d", notif.count())
-	}
 
-	// 3) at-me first, then all-group for a new message: one event, one notify.
+	// 3) at-me first, then all-group for a new message: one event, stays im_group_at.
 	proc("atme").emit(`{"type":"user_im_message_receive_at","message_id":"m-2",` + base + `,"content":"发布怎么走？"}`)
 	waitFor(t, "m-2 stored", func() bool {
 		res, _ := st.ListEvents(context.Background(), ListFilter{Kind: KindIMGroupAt})
 		for _, it := range res.Items {
-			if it.ExternalID == "m-2" && it.NotifyState == NotifySent {
+			if it.ExternalID == "m-2" && it.NotifyState == NotifyNotSent {
 				return true
 			}
 		}
@@ -511,47 +478,43 @@ func TestServiceDwsFlowIntegration(t *testing.T) {
 	})
 	proc("group").emit(`{"type":"user_im_message_receive_group_all","message_id":"m-2",` + base + `,"content":"发布怎么走？"}`)
 	time.Sleep(80 * time.Millisecond)
-	if notif.count() != 2 {
-		t.Fatalf("notify count after m-2 group dup = %d, want 2", notif.count())
+	if res, _ := st.ListEvents(context.Background(), ListFilter{Kind: KindIMGroupAt}); len(res.Items) != 2 {
+		t.Fatalf("im_group_at after m-2 group dup = %d, want 2", len(res.Items))
 	}
 
-	// 4) private message → im_private + notify.
+	// 4) private message → im_private, ledger only (no DingTalk push).
 	proc("direct").emit(`{"type":"user_im_message_receive_o2o_all","message_id":"p-1","conversation_id":"d-1","sender":"李四","content":"在吗","create_time":1798776060000}`)
 	waitFor(t, "im_private p-1", func() bool {
 		res, _ := st.ListEvents(context.Background(), ListFilter{Kind: KindIMPrivate})
-		return len(res.Items) == 1 && res.Items[0].NotifyState == NotifySent
+		return len(res.Items) == 1 && res.Items[0].NotifyState == NotifyNotSent
 	})
-	if notif.count() != 3 {
-		t.Fatalf("notify count after private = %d, want 3", notif.count())
+
+	// 4b) A message sent by the logged-in user themselves (self openDingTalkId)
+	// is ignored: keeping it would echo our own sends back as new events.
+	proc("direct").emit(`{"type":"user_im_message_receive_o2o_all","message_id":"p-self","conversation_id":"d-self","sender":"我自己","sender_open_dingtalk_id":"open-self","content":"【私聊消息】李四","create_time":1798776061000}`)
+	time.Sleep(120 * time.Millisecond)
+	if res, _ := st.ListEvents(context.Background(), ListFilter{Kind: KindIMPrivate}); len(res.Items) != 1 {
+		t.Fatalf("self-sent message must be ignored, got %d im_private rows", len(res.Items))
 	}
 
-	// 5) OA task created → oa_approval pending + notify; task finished → done, no new notify.
+	// 5) OA task created → oa_approval pending; task finished → done.
 	proc("oa").emit(`{"type":"user_oa_approval_task_created","taskId":"t-1","processInstanceId":"inst-1","title":"请假审批","originatorUserId":"u-9","originatorName":"王五"}`)
 	waitFor(t, "oa approval", func() bool {
 		res, _ := st.ListEvents(context.Background(), ListFilter{Kind: KindOAApproval})
-		return len(res.Items) == 1 && res.Items[0].NotifyState == NotifySent
+		return len(res.Items) == 1 && res.Items[0].NotifyState == NotifyNotSent
 	})
-	if notif.count() != 4 {
-		t.Fatalf("notify count after oa = %d, want 4", notif.count())
-	}
 	proc("oa").emit(`{"type":"user_oa_approval_task_finished","taskId":"t-1","processInstanceId":"inst-1"}`)
 	waitFor(t, "oa done", func() bool {
 		res, _ := st.ListEvents(context.Background(), ListFilter{Kind: KindOAApproval})
 		return len(res.Items) == 1 && res.Items[0].OAState == OAStateDone
 	})
-	if notif.count() != 4 {
-		t.Fatalf("finishing an approval must not notify, got %d", notif.count())
-	}
 
-	// 6) New mail → mail event + notify.
+	// 6) New mail → mail event, ledger only.
 	proc("mail").emit(`{"type":"user_mail_message_created","message_id":"mail-1","subject":"发布通知","from":"ci@example.com","email":"me@example.com","summary":"今晚八点发布","create_time":"2027-01-01T04:00:00Z"}`)
 	waitFor(t, "mail stored", func() bool {
 		res, _ := st.ListEvents(context.Background(), ListFilter{Kind: KindMail})
-		return len(res.Items) == 1 && res.Items[0].NotifyState == NotifySent
+		return len(res.Items) == 1 && res.Items[0].NotifyState == NotifyNotSent
 	})
-	if notif.count() != 5 {
-		t.Fatalf("notify count after mail = %d, want 5", notif.count())
-	}
 
 	// 7) A payload without ids is dropped and counted, not stored.
 	before, _ := st.UnreadCount(context.Background())

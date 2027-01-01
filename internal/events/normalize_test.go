@@ -174,60 +174,6 @@ func TestNormalizeMail(t *testing.T) {
 	}
 }
 
-func TestNotifyText(t *testing.T) {
-	ev := Event{
-		Kind: KindIMGroupAt, SenderName: "张三", ConversationName: "运维群",
-		Body: "数据库连接地址是多少？",
-	}
-	text := notifyText(ev, "http://127.0.0.1:20188/ui/events")
-	if !strings.HasPrefix(text, "【群聊 @我】运维群 · 张三") {
-		t.Fatalf("unexpected head: %q", text)
-	}
-	if !strings.Contains(text, "数据库连接地址是多少？") || !strings.Contains(text, "查看：http://127.0.0.1:20188/ui/events") {
-		t.Fatalf("unexpected notify text: %q", text)
-	}
-	long := Event{Kind: KindMail, SenderName: "ci", Body: strings.Repeat("长", 300)}
-	got := notifyText(long, "")
-	if !strings.Contains(got, "…") {
-		t.Fatalf("long body should be shortened: %q", got)
-	}
-	if strings.Contains(got, "查看：") {
-		t.Fatalf("empty url must not add 查看 line: %q", got)
-	}
-}
-
-func TestNotifyRequiresSelfID(t *testing.T) {
-	n := &dwsNotifier{bin: "dws", getSelfID: func() string { return "" }, run: func(context.Context, string, ...string) (string, error) {
-		t.Fatal("run must not be called without a target")
-		return "", nil
-	}}
-	err := n.Notify(context.Background(), Event{Kind: KindMail})
-	if err == nil || !strings.Contains(err.Error(), "self_open_dingtalk_id") {
-		t.Fatalf("expected missing target error, got %v", err)
-	}
-}
-
-func TestDwsNotifierSendsToSelf(t *testing.T) {
-	var got []string
-	n := &dwsNotifier{
-		bin: "dws", getSelfID: func() string { return "open-self" }, baseURL: "http://127.0.0.1:20188/ui/events",
-		run: func(_ context.Context, name string, args ...string) (string, error) {
-			got = append([]string{name}, args...)
-			return "{}", nil
-		},
-	}
-	err := n.Notify(context.Background(), Event{Kind: KindOAApproval, Title: "请假审批", Body: "张三提交了请假审批"})
-	if err != nil {
-		t.Fatalf("Notify: %v", err)
-	}
-	joined := strings.Join(got, " ")
-	for _, want := range []string{"dws chat +messages-send --as user --open-dingtalk-id open-self --text", "--yes", "【待我审批】"} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("command %q missing %q", joined, want)
-		}
-	}
-}
-
 func TestFindJSONString(t *testing.T) {
 	var doc any
 	if err := json.Unmarshal([]byte(`{"result":{"orgEmployeeModel":{"orgUserName":"张三","openDingTalkId":"open-9"}}}`), &doc); err != nil {
