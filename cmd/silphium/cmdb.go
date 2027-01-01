@@ -59,6 +59,8 @@ func runCMDB(args []string) error {
 		return runCMDBSeed(args[1:])
 	case "export":
 		return runCMDBExport(args[1:])
+	case "secret":
+		return runCMDBSecret(args[1:])
 	default:
 		return fmt.Errorf("未知 cmdb 子命令: %s", args[0])
 	}
@@ -83,6 +85,8 @@ func cmdbUsage() {
   neighbors <key> [--depth 1|2] [--rel <rel>] [--limit <n>] [--json]
   context   <key> [--json]
   events    <key> [--limit 20] [--json]
+  secret    set <ci-key> <name> [--kind password|token|ssh_key|kubeconfig] [--from-stdin]
+            ls <ci-key> | rm <ci-key> <name>
   seed      [--apply] [--json]
   export    [--format json]
 

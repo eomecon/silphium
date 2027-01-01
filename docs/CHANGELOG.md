@@ -2,7 +2,10 @@
 
 ## 0.10.0 - 2027-01-01
 
-这一版新增 Web「项目」页（只读）：把已经在 Silphium 里的项目目录放到一张列表里，并展示每个项目的 repo-map 覆盖、地图与符号预览和近 7 天调用情况。
+这一版新增 Web「项目」页（只读），以及 CMDB 密钥封存：密钥值不进提示词和日志，只以 `cmdb://<ci-key>/<name>` 引用被绑定到该 CI 的 access target 在连接时解析。
+
+**项目页**
+
 
 - **`internal/repomap`**：新增 `Summarize`——只统计不渲染（文件数、定义数、语言分布、跳过数、耗时、截断标记），复用同一套根解析、忽略规则、敏感文件规则与标签缓存。
 - **`internal/projects`**：新纯函数包——五类来源（KB 项目记录、工作区、会话绑定、工作项工作区、本机扫描）按规范化路径（展开 `~`、解析符号链接）合并去重，名称优先级「项目记录 > 工作区 > 目录名」；本机扫描找 git 目录（深度默认 2、上限 4；上限 500 个、2 秒预算；跳过隐藏目录 / `node_modules` / `vendor` / 符号链接）；repo-map 工具调用按会话绑定目录归属到项目，归不到的项目记「未归属」。
@@ -11,6 +14,15 @@
 - **配置**：新增 `[repo]` 节——`scan_roots`（最多 10 个、每项非空，默认空 = 不扫描本机）、`scan_depth`（默认 2，范围 1–4）；改后重启 gateway 生效。
 - **Web「项目」页**：`/ui/projects`（侧栏「项目」、标题「项目 · Silphium Gateway」）——本地过滤、来源标签、目录不存在标记、内置接入 chip 与「复制外部接入命令」、repo-map 摘要、地图预览（tokens / focus）、符号搜索、近 7 天调用统计与未归属调用计数。
 - **文档与验收**：调研 / PRD / 技术设计见 `docs/spec/projects/`，走查证据见 `docs/projects/acceptance.md`；README 中英文同步。
+
+**CMDB 密钥（`cmdb_secret`）**
+
+- **`schema/0032_cmdb_secret.surql`**：新表 `cmdb_secret`（`ci_key / name / kind / sealed / fingerprint / rev`，`(ci_key, name)` 唯一）。
+- **`internal/cmdb`**：AES-256-GCM 封存——加密子钥由 access 主密钥经 HKDF 派生，AAD 绑定 `(ci_key, name)`，HMAC 指纹用于核对轮换；事件只记 `name / kind / fingerprint / rev`（`secret_added / secret_rotated / secret_deleted / secret_used`）。`ResolveSecretForTarget` 只在 CI 与该 access target 有 `cmdb_link` 时解密，否则 `ErrSecretUnavailable`；gateway 将其映射为 503 `secret_unavailable`。
+- **Gateway API**（只回元数据）：`GET/POST /api/cmdb/cis/{key}/secrets`、`DELETE /api/cmdb/cis/{key}/secrets/{name}`；无 MCP 工具。
+- **CLI**：`silphium cmdb secret set <ci-key> <name> [--kind password|token|ssh_key|kubeconfig] [--from-stdin]`（TTY 隐藏输入两次；没有 `--value`）、`secret ls`、`secret rm`。
+- **access 引用**：account / gateway 的 `secret_ref` 新增 `cmdb://<ci-key>/<name>`；`SecretProvider.ResolveForTarget` 按本次访问的 target 解析，跳板机密钥也按目标 target 判定绑定；gateway 启动时把 `cmdb.Service.ResolveSecretForTarget` 注入 access。
+- **文档与验收**：PRD G5 / 非目标 / R11 / R13 / F14 / A10–A11 与技术设计第十四节已修订，走查证据见 `docs/cmdb/acceptance-0.10.0.md`；未做 `reveal` 明文回显、Web 表单与 ops profile 引用。
 
 ## 0.9.0 - 2027-01-01
 

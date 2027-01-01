@@ -109,7 +109,7 @@ func applyTestSQL(ctx context.Context, db *store.Store, src string) error {
 }
 
 func wipeCMDBTestTables(ctx context.Context, db *store.Store) error {
-	for _, table := range []string{"cmdb_event", "cmdb_link", "cmdb_rel", "cmdb_ci"} {
+	for _, table := range []string{"cmdb_event", "cmdb_link", "cmdb_rel", "cmdb_secret", "cmdb_ci"} {
 		qs := []surrealdb.QueryStmt{{SQL: "DELETE " + table + ";"}}
 		if err := store.QueryRaw(ctx, db, &qs); err != nil {
 			return fmt.Errorf("清理 %s: %w", table, err)
@@ -148,7 +148,7 @@ func openCMDBIntegration(t *testing.T) *cmdbTestEnv {
 	}
 	// T1: the cmdb migration must be idempotent (apply a second time).
 	for _, m := range migrations {
-		if strings.Contains(m.Name, "0031_cmdb") {
+		if strings.Contains(m.Name, "0031_cmdb") || strings.Contains(m.Name, "0032_cmdb_secret") {
 			for pass := 2; pass <= 3; pass++ {
 				if err := applyTestSQL(ctx, db, m.SQL); err != nil {
 					t.Fatalf("第 %d 遍应用 %s 失败: %v", pass, m.Name, err)
@@ -169,7 +169,7 @@ func openCMDBIntegration(t *testing.T) *cmdbTestEnv {
 	docs := &fakeDocs{infos: map[string]DocInfo{}}
 	clock := &testClock{t: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)}
 	st := NewStore(db)
-	svc := NewService(st, Options{Targets: targets, Docs: docs, Now: clock.now})
+	svc := NewService(st, Options{Targets: targets, Docs: docs, SecretKey: testMasterKey(), Now: clock.now})
 	return &cmdbTestEnv{ctx: ctx, db: db, store: st, svc: svc, targets: targets, docs: docs, clock: clock}
 }
 

@@ -177,3 +177,21 @@ func TestAccessCLIErrorFormatIncludesSessionHint(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateAccessSecretRefAcceptsCMDB(t *testing.T) {
+	for _, ref := range []string{
+		"env://DB_PASSWORD",
+		"keychain://svc/acct",
+		"encrypted-file:///abs/path",
+		"cmdb://service:order-api/db_password",
+	} {
+		if err := validateAccessSecretRef(ref); err != nil {
+			t.Errorf("validateAccessSecretRef(%q) = %v", ref, err)
+		}
+	}
+	for _, ref := range []string{"", "cmdb://", "vault://x/y", "plain"} {
+		if err := validateAccessSecretRef(ref); err == nil {
+			t.Errorf("validateAccessSecretRef(%q) accepted", ref)
+		}
+	}
+}

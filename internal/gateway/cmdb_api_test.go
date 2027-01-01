@@ -39,6 +39,13 @@ type stubCMDBService struct {
 	seed       cmdb.SeedResult
 	export     cmdb.Export
 
+	// cmdb_secret (pilot)
+	secrets         []cmdb.SecretMeta
+	secretErr       error
+	lastSecretCI    string
+	lastSecretActor string
+	lastSecret      cmdb.SecretInput
+
 	// per-method hooks for behaviour tests
 	getCIErr   error
 	addLinkErr error

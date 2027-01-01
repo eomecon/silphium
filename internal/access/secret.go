@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 const (
@@ -27,6 +28,24 @@ const (
 )
 
 var envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// cmdbSecretRefScheme marks a secret_ref owned by a CMDB configuration item:
+// cmdb://<ci-key>/<name>. The value itself lives sealed in cmdb_secret and is
+// only handed to an access target linked to that CI (see ResolveForTarget).
+const cmdbSecretRefScheme = "cmdb://"
+
+var cmdbSecretNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,47}$`)
+
+// IsCMDBSecretRef reports whether ref uses the cmdb:// scheme.
+func IsCMDBSecretRef(ref string) bool {
+	return strings.HasPrefix(strings.TrimSpace(ref), cmdbSecretRefScheme)
+}
+
+// CMDBSecretResolver fetches the plaintext behind cmdb://<ci-key>/<name> for
+// one access target. The target key is passed so the implementation can
+// refuse CIs that are not linked to that target; it must never log the
+// returned value.
+type CMDBSecretResolver func(ctx context.Context, ciKey, name, targetKey string) (string, error)
 
 type SecretMaterial struct {
 	Password   string
@@ -140,6 +159,17 @@ type SecretProvider struct {
 	masterKey []byte
 	getenv    func(string) (string, bool)
 	run       func(context.Context, string, ...string) ([]byte, error)
+
+	mu     sync.RWMutex
+	cmdbFn CMDBSecretResolver
+}
+
+// SetCMDBResolver installs the cmdb:// backend. Without it (or for an empty
+// target key) cmdb:// references fail closed with ErrSecretUnavailable.
+func (p *SecretProvider) SetCMDBResolver(fn CMDBSecretResolver) {
+	p.mu.Lock()
+	p.cmdbFn = fn
+	p.mu.Unlock()
 }
 
 func NewSecretProvider(masterKey []byte) *SecretProvider {
@@ -152,7 +182,20 @@ func NewSecretProvider(masterKey []byte) *SecretProvider {
 	}
 }
 
+// Resolve resolves a secret_ref without a target binding. cmdb:// references
+// need one and are rejected here; use ResolveForTarget for those.
 func (p *SecretProvider) Resolve(ctx context.Context, ref string) (SecretMaterial, error) {
+	return p.resolve(ctx, ref, "")
+}
+
+// ResolveForTarget resolves a secret_ref used on behalf of one access target.
+// cmdb://<ci-key>/<name> is only resolved through the CMDB resolver, which
+// enforces that the target is linked to that CI.
+func (p *SecretProvider) ResolveForTarget(ctx context.Context, ref, targetKey string) (SecretMaterial, error) {
+	return p.resolve(ctx, ref, targetKey)
+}
+
+func (p *SecretProvider) resolve(ctx context.Context, ref, targetKey string) (SecretMaterial, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return SecretMaterial{}, fmt.Errorf("%w: secret_ref 为空", ErrSecretUnavailable)
@@ -172,9 +215,36 @@ func (p *SecretProvider) Resolve(ctx context.Context, ref string) (SecretMateria
 		return p.resolveKeychain(ctx, ref)
 	case strings.HasPrefix(ref, "encrypted-file://"):
 		return p.resolveEncryptedFile(ref)
+	case strings.HasPrefix(ref, cmdbSecretRefScheme):
+		return p.resolveCMDB(ctx, ref, targetKey)
 	default:
 		return SecretMaterial{}, fmt.Errorf("%w: 不支持的 secret_ref 方案", ErrSecretUnavailable)
 	}
+}
+
+func (p *SecretProvider) resolveCMDB(ctx context.Context, ref, targetKey string) (SecretMaterial, error) {
+	rest := strings.TrimPrefix(ref, cmdbSecretRefScheme)
+	ciKey, name, ok := strings.Cut(rest, "/")
+	if !ok || ciKey == "" || !cmdbSecretNamePattern.MatchString(name) {
+		return SecretMaterial{}, fmt.Errorf("%w: cmdb secret_ref 需形如 cmdb://<ci-key>/<name>", ErrSecretUnavailable)
+	}
+	if targetKey == "" {
+		return SecretMaterial{}, fmt.Errorf("%w: cmdb secret_ref 只能在 access target 上解析", ErrSecretUnavailable)
+	}
+	p.mu.RLock()
+	fn := p.cmdbFn
+	p.mu.RUnlock()
+	if fn == nil {
+		return SecretMaterial{}, fmt.Errorf("%w: 未接入 CMDB 密钥解析", ErrSecretUnavailable)
+	}
+	value, err := fn(ctx, ciKey, name, targetKey)
+	if err != nil {
+		return SecretMaterial{}, fmt.Errorf("%w: cmdb 密钥无法解析: %v", ErrSecretUnavailable, err)
+	}
+	if strings.TrimSpace(value) == "" {
+		return SecretMaterial{}, fmt.Errorf("%w: cmdb 密钥为空", ErrSecretUnavailable)
+	}
+	return parseSecretMaterial([]byte(value))
 }
 
 func (p *SecretProvider) resolveKeychain(ctx context.Context, ref string) (SecretMaterial, error) {

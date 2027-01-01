@@ -206,7 +206,13 @@ func runGatewayServer(args []string) error {
 		if accessSvc != nil {
 			defer accessSvc.Shutdown()
 		}
-		attachCMDB(srv, db, accessSvc)
+		if cmdbSvc := attachCMDB(srv, db, accessSvc); cmdbSvc != nil && accessSvc != nil {
+			// cmdb://<ci-key>/<name> secret_ref values resolve at execution time
+			// only for access targets linked to that CI.
+			accessSvc.SetCMDBSecretResolver(func(ctx context.Context, ciKey, name, targetKey string) (string, error) {
+				return cmdbSvc.ResolveSecretForTarget(ctx, ciKey, name, targetKey)
+			})
+		}
 		srv.SetRepoProjects(db, cfg.Repo)
 		defer func() {
 			cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -381,6 +387,15 @@ func attachCMDB(srv *gateway.Server, db *store.Store, accessSvc *access.Service)
 	opts := cmdb.Options{Docs: cmdbDocLookup{db: db}}
 	if accessSvc != nil {
 		opts.Targets = cmdbTargetSource{svc: accessSvc}
+	}
+	// cmdb_secret is sealed under a subkey of the same access master key that
+	// protects access recordings / encrypted-file secrets. A missing or broken
+	// key only disables secret writes (503 secret_unavailable); the rest of
+	// CMDB keeps working.
+	if key, err := access.LoadMasterKey(filepath.Join(service.HomeDir(), ".silphium", "access")); err != nil {
+		fmt.Printf("gateway: cmdb secrets disabled (master key: %v)\n", err)
+	} else {
+		opts.SecretKey = key
 	}
 	svc := cmdb.NewService(cmdb.NewStore(db), opts)
 	srv.SetCMDB(svc)

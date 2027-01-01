@@ -195,7 +195,7 @@ func accessUsage() {
   trust <session_key>
   mcp
 
-secret_ref 仅保存引用：env://NAME、keychain://service/account、encrypted-file:///abs/path。
+secret_ref 仅保存引用：env://NAME、keychain://service/account、encrypted-file:///abs/path、cmdb://<ci-key>/<name>。
 密钥值不会通过命令行参数传入，也不会出现在事件或录像中。
 首次连接的主机密钥默认拒绝：先 "silphium access show <session_key>" 核对指纹，再 "silphium access trust <session_key>" 后重试。
 需要审批的命令会等待人工处理：另开终端执行 "silphium access sessions --status waiting_approval" 后 "approve" 或 "reject"。
@@ -213,12 +213,12 @@ func (a *accessStringList) Set(v string) error {
 
 func validateAccessSecretRef(ref string) error {
 	ref = strings.TrimSpace(ref)
-	for _, prefix := range []string{"env://", "keychain://", "encrypted-file://"} {
+	for _, prefix := range []string{"env://", "keychain://", "encrypted-file://", "cmdb://"} {
 		if strings.HasPrefix(ref, prefix) && len(ref) > len(prefix) {
 			return nil
 		}
 	}
-	return fmt.Errorf("--secret-ref 必须使用 env://、keychain:// 或 encrypted-file://")
+	return fmt.Errorf("--secret-ref 必须使用 env://、keychain://、encrypted-file:// 或 cmdb://")
 }
 
 func printAccessJSON(v any) error {
@@ -454,7 +454,7 @@ func runAccessAccount(args []string) error {
 		target := fs.String("target", "", "target key")
 		authType := fs.String("auth", "password", "password|ssh_key|db_password|db_token|kubeconfig")
 		username := fs.String("username", "", "username (not required for kubeconfig)")
-		secretRef := fs.String("secret-ref", "", "env://, keychain:// or encrypted-file:// ref")
+		secretRef := fs.String("secret-ref", "", "env://, keychain://, encrypted-file:// or cmdb:// ref")
 		isDefault := fs.Bool("default", false, "default account for target")
 		enabled := fs.Bool("enabled", true, "enabled")
 		jsonOut := fs.Bool("json", false, "输出 JSON")

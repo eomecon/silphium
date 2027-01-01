@@ -32,6 +32,9 @@ type CMDBService interface {
 	Events(ctx context.Context, key string, limit int) ([]cmdb.Event, error)
 	Seed(ctx context.Context, actor string, apply bool) (cmdb.SeedResult, error)
 	Export(ctx context.Context) (cmdb.Export, error)
+	SetSecret(ctx context.Context, actor, ciKey, name, kind, value string) (cmdb.SecretMeta, error)
+	ListSecrets(ctx context.Context, ciKey string) ([]cmdb.SecretMeta, error)
+	DeleteSecret(ctx context.Context, actor, ciKey, name string) error
 }
 
 // SetCMDB attaches the configuration-item ledger service.
@@ -79,6 +82,8 @@ func cmdbHTTPStatus(err error) int {
 		return http.StatusConflict
 	case errors.Is(err, cmdb.ErrConflict):
 		return http.StatusConflict
+	case errors.Is(err, cmdb.ErrSecretUnavailable):
+		return http.StatusServiceUnavailable
 	default:
 		return http.StatusInternalServerError
 	}
@@ -101,6 +106,8 @@ func writeCMDBError(w http.ResponseWriter, err error) {
 		body["kind"] = "rev_conflict"
 	case errors.Is(err, cmdb.ErrConflict):
 		body["kind"] = "conflict"
+	case errors.Is(err, cmdb.ErrSecretUnavailable):
+		body["kind"] = "secret_unavailable"
 	}
 	writeAPIJSON(w, status, body)
 }

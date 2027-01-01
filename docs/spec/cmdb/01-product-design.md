@@ -24,13 +24,13 @@
 - **G2 挂得上**：文档（runbook、复盘）可以绑定到 CI；access target 可以声明自己通向哪个 CI。
 - **G3 看得见关系**：CI 之间的"运行在 / 连接 / 依赖 / 属于 / 暴露"关系可登记、可按跳数查看，为影响面与后续排查提供拓扑。
 - **G4 留得下痕迹**：CI、关系、绑定的每次变更都写事件，带操作者与版本号。
-- **G5 不添乱**：凭据、账号、授权、策略、会话仍全部留在 access；不等同于第二套权限系统。
+- **G5 不添乱**：账号、授权、策略、会话仍全部留在 access；密钥值只封存在 CMDB 的独立小表 `cmdb_secret`，运行时只能由绑定到该 CI 的 access target 解析；CMDB 不是第二套权限系统（R13）。
 
 ### 非目标（明确不做）
 
 - 不做 IPAM、机架、机房、许可、成本等资产 / 财务建模。
 - 不做自动变更、自动修复；CMDB 本身不执行任何对目标的操作。
-- 不存凭据、`secret_ref`、账号名、授权策略；不做第二套授权模型。
+- CI、`attrs`、关系、事件、MCP 与导出不存凭据、`secret_ref`、账号名、授权策略；不做第二套授权模型。密钥值只封存进独立的 `cmdb_secret` 表（R13、F14），不进 CI 字段。
 - 不替代 `ops_playbook`（剧本仍在 ops）；不替代 `kb_doc`（文档正文仍在 kb）。
 - 不引入图数据库；SurrealDB 的记录与关系表足够。
 - M1 不做自动发现（M2）、不做根因排查流程（M3）、不做 Web 管理页（P1，可随 0.8.x 补）。
@@ -105,6 +105,10 @@ CI 与外部系统对象之间的关联。Link 归 CMDB 所有，被绑定的系
 
 给 AI 或排查者的一次性只读摘要：一个 CI + 一跳邻居 + 绑定的 access target 摘要（key / kind / address / port / engine / database / enabled）+ 绑定的文档（doc id / 标题 / role）+ 最近若干条事件。**明确不含**：凭据、`secret_ref`、账号、授权规则。
 
+### 4.6 密钥 Secret（`cmdb_secret`）
+
+挂在 CI 下的封存密钥，独立成表，不属于 CI 的字段：`ci_key`、`name`、`kind`（`password` / `token` / `ssh_key` / `kubeconfig`）、`sealed`（AES-256-GCM 密文）、`fingerprint`（16 位十六进制指纹，用于核对是否轮换）、`rev` 与时间戳。`(ci_key, name)` 唯一。对外只暴露元数据；明文只在 access 为绑定到该 CI 的 target 解析 `secret_ref` 时短暂出现于内存。
+
 ## 五、行为规则
 
 | 编号 | 规则 |
@@ -121,6 +125,7 @@ CI 与外部系统对象之间的关联。Link 归 CMDB 所有，被绑定的系
 | R10 | **只读 MCP**：`silphium mcp cmdb` 仅提供查询工具（`cmdb_search`、`cmdb_get`、`cmdb_neighbors`、`cmdb_context`）。 |
 | R11 | **敏感信息**：CMDB 任何 API、MCP 返回、事件 `detail` 中不得出现凭据、`secret_ref`、账号、授权规则、会话内容。address/port 属于 access 目标列表本就可见的信息，可以出现。 |
 | R12 | **返回上限**：搜索默认 20、最大 100；邻居 `depth` 取 1 或 2，节点上限 200、边上限 500，超出以 `truncated: true` 标注；context 包默认取 1 跳，事件最近 10 条。 |
+| R13 | **密钥封存**：`name` 为 `^[a-z][a-z0-9_]{0,47}$`；值不超过 64 KiB；只能经 `silphium cmdb secret set`（TTY 隐藏输入两次，或 `--from-stdin` 从管道读）写入，没有 `--value` 参数、没有模型可达的写入工具。密文用 access 主密钥经 HKDF 派生的子钥加密，AAD 绑定 `(ci_key, name)`（密文行被搬移即无法解开）。任何 API / MCP / 事件 / 导出只出现 `name / kind / fingerprint / rev`，绝不返回 `sealed` 或明文。`secret_ref` 写作 `cmdb://<ci-key>/<name>`；只在 access 为绑定到该 CI 的 target（`cmdb_link` 的 `access_target`）解析账号或跳板机密钥时解密，每次成功解析记一条 `secret_used` 事件（仅元数据与 target）；未绑定、无主密钥或条目不存在一律返回 `secret_unavailable`。本期不提供明文回显（`reveal`）、Web 表单与 ops profile 引用。 |
 
 ## 六、功能需求（M1）
 
@@ -141,6 +146,7 @@ CI 与外部系统对象之间的关联。Link 归 CMDB 所有，被绑定的系
 | F11 | 事件查询 | P0 | `GET /api/cmdb/cis/{key}/events?limit=` 与 CLI `silphium cmdb events <key>`；所有写操作（F1–F3、F8 的 `--apply`）产生事件。 |
 | F12 | Web 管理页 | P1 | `/ui/cmdb`：列表 + 搜索 + 详情（邻居、绑定、事件）。只读即可，写仍走 CLI。 |
 | F13 | 导出 | P1 | `silphium cmdb export [--format json]`：导出全部 CI / Rel / Link，便于备份与迁移评估。 |
+| F14 | 密钥封存与引用（0.10.0 已实现） | P1 | `silphium cmdb secret set <ci-key> <name> [--kind password\|token\|ssh_key\|kubeconfig] [--from-stdin]`、`secret ls <ci-key>`、`secret rm <ci-key> <name>`；API `GET/POST /api/cmdb/cis/{key}/secrets`、`DELETE /api/cmdb/cis/{key}/secrets/{name}` 只回元数据。account / gateway 的 `secret_ref` 支持 `cmdb://<ci-key>/<name>`，由 access 按绑定的 target 解析。规则见 R13。 |
 
 ## 七、后续切片（不在本期验收）
 
@@ -152,7 +158,7 @@ CI 与外部系统对象之间的关联。Link 归 CMDB 所有，被绑定的系
 
 | 系统 | 拥有 | CMDB 只做 |
 |---|---|---|
-| access | target、account、grant、ticket、session、event、recording、gateway | 记录"这个 target 通向哪个 CI"（`cmdb_link`）；按 CI 过滤 target |
+| access | target、account、grant、ticket、session、event、recording、gateway、主密钥 | 记录"这个 target 通向哪个 CI"（`cmdb_link`）；按 CI 过滤 target；`cmdb://` 引用只在 target 绑定的 CI 上解析（`cmdb_secret` 的密文由 access 主密钥的子钥加密） |
 | ops | capability、adapter、profile、playbook / version、run / step / gate / evidence | M1 不写；预留 `ops_profile` / `ops_playbook` 绑定 |
 | kb | doc、attach、切片、检索、project | 只存 doc 引用（`cmdb_link`）；标题从 `doc` 表读取 |
 | project 表 | 项目档案（`key`、描述、`rev`） | `project` 为字符串，不建 `record<project>` 外键（Q1） |
@@ -170,6 +176,8 @@ CI 与外部系统对象之间的关联。Link 归 CMDB 所有，被绑定的系
 | A7 | 依次执行创建、更新、加关系、加绑定、退役 | `cmdb events <key>` 依次可见对应事件，含 actor 与 rev / detail |
 | A8 | 重复 `rel add` 同一三元组；`link add` 把同一 `access_target` 绑到第二个 CI；`rel add` 指向不存在的 CI | 分别返回冲突、冲突、不存在错误；数据不变 |
 | A9 | `silphium mcp cmdb` 启动并调用 4 个工具；尝试调用任何写工具名 | 4 个只读工具正常返回；写工具不存在（返回 unknown tool） |
+| A10 | `cmdb secret set service:payment-api db_password --from-stdin` 写入，再轮换一次；随后 `cmdb secret ls`、`cmdb show / context / export / events` 与 MCP 查询 | 回执只有 name / kind / fingerprint / rev（轮换后 rev +1、指纹变化）；各处均无明文、无 `sealed`；数据库 `cmdb_secret` 行只有密文与指纹 |
+| A11 | `access account add --target web-01 --secret-ref cmdb://service:payment-api/db_password`（web-01 已绑定该 CI），再用同一引用配到一个未绑定的 target | 绑定的 target 连接时解析成功并新增一条 `secret_used` 事件（只含元数据）；未绑定的 target 解析失败（`secret_unavailable`），且与“密钥名不存在”不可区分；解绑后再次失败 |
 
 ## 十、度量（观察项，不进 0.8 验收）
 

@@ -55,6 +55,16 @@ type approvalDecision struct {
 	comment  string
 }
 
+// SetCMDBSecretResolver installs the cmdb:// backend on the service's secret
+// provider. Call it once after wiring the CMDB service; without it cmdb://
+// secret_ref values fail closed.
+func (s *Service) SetCMDBSecretResolver(fn CMDBSecretResolver) {
+	if s == nil || s.secrets == nil {
+		return
+	}
+	s.secrets.SetCMDBResolver(fn)
+}
+
 func NewService(st *Store, opts ServiceOptions) (*Service, error) {
 	if st == nil {
 		return nil, fmt.Errorf("%w: access store 为空", ErrValidation)
@@ -545,7 +555,7 @@ func (s *Service) Exec(ctx context.Context, trace TraceContext, req ExecRequest)
 			}
 			return ExecResult{Session: failed}, safeErr
 		}
-		gm, rerr := s.secrets.Resolve(ctx, gw.SecretRef)
+		gm, rerr := s.secrets.ResolveForTarget(ctx, gw.SecretRef, target.Key)
 		if rerr != nil {
 			safeErr := fmt.Errorf("%w: 无法解析跳板机密钥", ErrSecretUnavailable)
 			failed, ferr := s.failActive(current.Key, FailUpdate{
@@ -571,7 +581,7 @@ func (s *Service) Exec(ctx context.Context, trace TraceContext, req ExecRequest)
 		redactionValues = append(redactionValues, gm.RedactionValues()...)
 	}
 
-	material, err := s.secrets.Resolve(ctx, account.SecretRef)
+	material, err := s.secrets.ResolveForTarget(ctx, account.SecretRef, target.Key)
 	if err != nil {
 		safeErr := fmt.Errorf("%w: 无法解析账号密钥", ErrSecretUnavailable)
 		failed, ferr := s.failActive(current.Key, FailUpdate{

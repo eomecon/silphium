@@ -6,13 +6,15 @@ import (
 )
 
 // Sentinel errors. The gateway maps them to HTTP statuses:
-// ErrValidation → 400, ErrNotFound → 404, ErrRetired → 409, ErrRevConflict → 409, ErrConflict → 409.
+// ErrValidation → 400, ErrNotFound → 404, ErrRetired → 409, ErrRevConflict → 409, ErrConflict → 409,
+// ErrSecretUnavailable → 503.
 var (
-	ErrValidation  = errors.New("cmdb: validation failed")
-	ErrNotFound    = errors.New("cmdb: not found")
-	ErrConflict    = errors.New("cmdb: conflict")
-	ErrRevConflict = errors.New("cmdb: revision conflict")
-	ErrRetired     = errors.New("cmdb: configuration item is retired")
+	ErrValidation        = errors.New("cmdb: validation failed")
+	ErrNotFound          = errors.New("cmdb: not found")
+	ErrConflict          = errors.New("cmdb: conflict")
+	ErrRevConflict       = errors.New("cmdb: revision conflict")
+	ErrRetired           = errors.New("cmdb: configuration item is retired")
+	ErrSecretUnavailable = errors.New("cmdb: secret unavailable")
 )
 
 // revConflictError carries the current revision so the API can return it.

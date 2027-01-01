@@ -204,9 +204,10 @@ func validateGateway(g Gateway) error {
 	switch {
 	case strings.HasPrefix(g.SecretRef, "env://"),
 		strings.HasPrefix(g.SecretRef, "keychain://"),
-		strings.HasPrefix(g.SecretRef, "encrypted-file://"):
+		strings.HasPrefix(g.SecretRef, "encrypted-file://"),
+		IsCMDBSecretRef(g.SecretRef):
 	default:
-		return fmt.Errorf("%w: gateway secret_ref 必须使用 env://、keychain:// 或 encrypted-file://", ErrValidation)
+		return fmt.Errorf("%w: gateway secret_ref 必须使用 env://、keychain://、encrypted-file:// 或 cmdb://", ErrValidation)
 	}
 	return nil
 }
@@ -653,9 +654,10 @@ func validateAccount(a Account) error {
 	switch {
 	case strings.HasPrefix(a.SecretRef, "env://"),
 		strings.HasPrefix(a.SecretRef, "keychain://"),
-		strings.HasPrefix(a.SecretRef, "encrypted-file://"):
+		strings.HasPrefix(a.SecretRef, "encrypted-file://"),
+		IsCMDBSecretRef(a.SecretRef):
 	default:
-		return fmt.Errorf("%w: secret_ref 必须使用 env://、keychain:// 或 encrypted-file://", ErrValidation)
+		return fmt.Errorf("%w: secret_ref 必须使用 env://、keychain://、encrypted-file:// 或 cmdb://", ErrValidation)
 	}
 	return nil
 }

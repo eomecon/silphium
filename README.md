@@ -19,7 +19,7 @@ A single-user personal agent on your machine: chat in the terminal, content land
 - **Tools**: model calls `exec_task` in chat, executed by an external executor (heron) as a subtask, confirmed once at dispatch
 - **Sessions**: on exit, gives a copyable resume command; `silphium sessions` lists recent sessions; sessions untouched for 7 days auto-recycle on startup—export original text first, then keep a summary and a few long-term candidates, replace body with placeholder
 - **Observable**: `task_run` records execution final state, `run_event` records event stream by seq, `conversation_summary` records each compression's range and focus
-- **CMDB**: configuration-item ledger for services, hosts, databases and k8s objects: typed relations, links to access targets and kb docs (credential-free), append-only event history, a one-call context pack for AI sessions, idempotent seed from access targets; `silphium cmdb …` for writes and `silphium mcp cmdb` for read-only AI queries
+- **CMDB**: configuration-item ledger for services, hosts, databases and k8s objects: typed relations, links to access targets and kb docs (no credentials in CIs, events or MCP), append-only event history, a one-call context pack for AI sessions, idempotent seed from access targets; `silphium cmdb …` for writes and `silphium mcp cmdb` for read-only AI queries; secret values are sealed separately in `cmdb_secret` (written via hidden input with `silphium cmdb secret set`) and referenced only as `cmdb://<ci-key>/<name>`, resolved at connect time for access targets linked to that CI
 
 ## Install
 

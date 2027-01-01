@@ -131,3 +131,81 @@ func TestLoadMasterKeyEnvAndFile(t *testing.T) {
 		t.Fatalf("over-permissive key err = %v", err)
 	}
 }
+
+func TestSecretProviderCMDBRef(t *testing.T) {
+	ctx := context.Background()
+	p := NewSecretProvider(testMasterKey(t))
+
+	// Without a resolver or a target binding, cmdb:// fails closed.
+	for _, tc := range []struct {
+		ref string
+		key string
+	}{
+		{"cmdb://service:order-api/db_password", ""},
+		{"cmdb://service:order-api/db_password", "web-01"},
+		{"cmdb://service:order-api", "web-01"},
+		{"cmdb://service:order-api/BAD", "web-01"},
+		{"cmdb://service:order-api/", "web-01"},
+		{"cmdb:///db_password", "web-01"},
+	} {
+		if _, err := p.ResolveForTarget(ctx, tc.ref, tc.key); !errors.Is(err, ErrSecretUnavailable) {
+			t.Fatalf("ResolveForTarget(%q, %q) err = %v", tc.ref, tc.key, err)
+		}
+	}
+
+	var gotCI, gotName, gotTarget string
+	p.SetCMDBResolver(func(_ context.Context, ciKey, name, targetKey string) (string, error) {
+		gotCI, gotName, gotTarget = ciKey, name, targetKey
+		return "s3cret-value", nil
+	})
+	m, err := p.ResolveForTarget(ctx, "cmdb://service:order-api/db_password", "web-01")
+	if err != nil {
+		t.Fatalf("ResolveForTarget: %v", err)
+	}
+	if m.Password != "s3cret-value" || gotCI != "service:order-api" || gotName != "db_password" || gotTarget != "web-01" {
+		t.Fatalf("material = %+v, args = %s/%s/%s", m, gotCI, gotName, gotTarget)
+	}
+	if s := m.String(); s != "[REDACTED]" {
+		t.Fatalf("material String() = %q", s)
+	}
+	// Plain Resolve never forwards a cmdb ref to the resolver.
+	if _, err := p.Resolve(ctx, "cmdb://service:order-api/db_password"); !errors.Is(err, ErrSecretUnavailable) {
+		t.Fatalf("Resolve(cmdb) err = %v", err)
+	}
+
+	// PEM values come back as a private key, like other schemes.
+	p.SetCMDBResolver(func(context.Context, string, string, string) (string, error) {
+		return "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----", nil
+	})
+	m, err = p.ResolveForTarget(ctx, "cmdb://service:order-api/deploy_key", "web-01")
+	if err != nil || len(m.PrivateKey) == 0 || m.Password != "" {
+		t.Fatalf("pem material = %+v, %v", m, err)
+	}
+
+	// Resolver errors and blank values map to ErrSecretUnavailable.
+	p.SetCMDBResolver(func(context.Context, string, string, string) (string, error) {
+		return "", errors.New("ci 未与 target 绑定")
+	})
+	if _, err := p.ResolveForTarget(ctx, "cmdb://service:order-api/db_password", "web-01"); !errors.Is(err, ErrSecretUnavailable) {
+		t.Fatalf("resolver error wrapped as %v", err)
+	}
+	p.SetCMDBResolver(func(context.Context, string, string, string) (string, error) { return "   ", nil })
+	if _, err := p.ResolveForTarget(ctx, "cmdb://service:order-api/db_password", "web-01"); !errors.Is(err, ErrSecretUnavailable) {
+		t.Fatalf("blank value err = %v", err)
+	}
+}
+
+func TestCMDBSecretRefAcceptedByValidation(t *testing.T) {
+	if err := validateAccount(Account{Key: "a", TargetKey: "web-01", AuthType: AuthPassword, Username: "u", SecretRef: "cmdb://service:order-api/db_password"}); err != nil {
+		t.Fatalf("validateAccount cmdb ref: %v", err)
+	}
+	if err := validateGateway(Gateway{Key: "g", Address: "10.0.0.9", Port: 22, AuthType: AuthPassword, Username: "u", SecretRef: "cmdb://service:order-api/jump_password"}); err != nil {
+		t.Fatalf("validateGateway cmdb ref: %v", err)
+	}
+	if err := validateAccount(Account{Key: "a", TargetKey: "web-01", AuthType: AuthPassword, Username: "u", SecretRef: "vault://x"}); !errors.Is(err, ErrValidation) {
+		t.Fatalf("validateAccount vault ref err = %v", err)
+	}
+	if !IsCMDBSecretRef("cmdb://service:order-api/db_password") {
+		t.Fatal("IsCMDBSecretRef = false")
+	}
+}

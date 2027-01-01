@@ -16,10 +16,11 @@ import (
 
 // Options wires the cross-domain adapters and test seams into a Service.
 type Options struct {
-	Targets TargetSource                     // may be nil; Seed / link check / context.targets need it
-	Docs    DocLookup                        // may be nil; doc titles in Context degrade to Missing
-	Now     func() time.Time                 // defaults to time.Now().UTC
-	Logf    func(format string, args ...any) // defaults to log.Printf
+	Targets   TargetSource                     // may be nil; Seed / link check / context.targets need it
+	Docs      DocLookup                        // may be nil; doc titles in Context degrade to Missing
+	SecretKey []byte                           // 32-byte access master key for cmdb_secret sealing; nil disables secrets
+	Now       func() time.Time                 // defaults to time.Now().UTC
+	Logf      func(format string, args ...any) // defaults to log.Printf
 }
 
 // Service implements the cmdb business rules: validation, CAS, events, the

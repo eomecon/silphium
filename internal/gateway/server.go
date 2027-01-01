@@ -788,6 +788,13 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/cmdb/cis/{key}/neighbors", s.handleCMDBNeighbors)
 	mux.HandleFunc("GET /api/cmdb/cis/{key}/context", s.handleCMDBContext)
 	mux.HandleFunc("GET /api/cmdb/cis/{key}/events", s.handleCMDBEvents)
+	// Sealed secrets (pilot): HTTP-only, local CLI writes via hidden prompt or
+	// stdin; responses carry metadata only. No MCP tool touches these routes.
+	mux.HandleFunc("GET /api/cmdb/cis/{key}/secrets", s.handleCMDBListSecrets)
+	mux.HandleFunc("POST /api/cmdb/cis/{key}/secrets", s.handleCMDBSetSecret)
+	mux.HandleFunc("DELETE /api/cmdb/cis/{key}/secrets/{name}", s.handleCMDBDeleteSecret)
+	mux.HandleFunc("/api/cmdb/cis/{key}/secrets", handleCMDBSecretMethodNotAllowed)
+	mux.HandleFunc("/api/cmdb/cis/{key}/secrets/{name}", handleCMDBSecretMethodNotAllowed)
 	mux.HandleFunc("GET /api/cmdb/rels", s.handleCMDBListRels)
 	mux.HandleFunc("POST /api/cmdb/rels", s.handleCMDBAddRel)
 	mux.HandleFunc("DELETE /api/cmdb/rels", s.handleCMDBRemoveRel)
