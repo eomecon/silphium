@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -12,40 +13,78 @@ import (
 
 // jobProcess is one running install / login child process.
 type jobProcess interface {
-	Stdout() io.ReadCloser
-	Stderr() io.ReadCloser
+	Stdout() io.Reader
+	Stderr() io.Reader
 	Wait() error
+	// ClosePipes closes the read ends of stdout / stderr, unblocking readers
+	// that are still waiting on a pipe some lingering grandchild holds open.
+	ClosePipes()
 }
 
 type execJob struct {
 	cmd    *exec.Cmd
-	stdout io.ReadCloser
-	stderr io.ReadCloser
+	stdout *os.File
+	stderr *os.File
 }
 
-func (j *execJob) Stdout() io.ReadCloser { return j.stdout }
-func (j *execJob) Stderr() io.ReadCloser { return j.stderr }
-func (j *execJob) Wait() error           { return j.cmd.Wait() }
+func (j *execJob) Stdout() io.Reader { return j.stdout }
+func (j *execJob) Stderr() io.Reader { return j.stderr }
+func (j *execJob) Wait() error       { return j.cmd.Wait() }
+func (j *execJob) ClosePipes() {
+	_ = j.stdout.Close()
+	_ = j.stderr.Close()
+}
 
-// startJob launches `name args...` in its own process group. Cancelling ctx
-// asks the process group to terminate; WaitDelay bounds how long Wait may wait
-// for inherited pipes after the process exits.
+// startJob launches `name args...` in its own process group with plain
+// os.Pipe read ends instead of StdoutPipe / StderrPipe: cmd.Wait must not
+// close the pipes under the readers (it would drop buffered output), so the
+// readers own the read ends and see EOF only once every writer is gone.
+// Cancelling ctx asks the process group to terminate; WaitDelay bounds how
+// long Wait waits for a stuck child after that.
 func startJob(ctx context.Context, name string, args ...string) (jobProcess, error) {
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	stderrR, stderrW, err := os.Pipe()
+	if err != nil {
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
+		return nil, err
+	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	configureJobCmd(cmd)
 	cmd.WaitDelay = 2 * time.Second
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
+	cmd.Stdout = stdoutW
+	cmd.Stderr = stderrW
 	if err := cmd.Start(); err != nil {
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
+		_ = stderrR.Close()
+		_ = stderrW.Close()
 		return nil, err
 	}
-	return &execJob{cmd: cmd, stdout: stdout, stderr: stderr}, nil
+	// The child owns the write ends now; close ours so readers see EOF when it exits.
+	_ = stdoutW.Close()
+	_ = stderrW.Close()
+	return &execJob{cmd: cmd, stdout: stdoutR, stderr: stderrR}, nil
+}
+
+// drainScanners waits for the output scanners to reach EOF after the child
+// exited. If a lingering descendant keeps a pipe open, it closes the read ends
+// after 2 seconds instead of hanging the job.
+func drainScanners(rwg *sync.WaitGroup, proc jobProcess) {
+	done := make(chan struct{})
+	go func() {
+		rwg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		proc.ClosePipes()
+		<-done
+	}
 }
 
 // tailBuffer keeps the last max bytes written to it.
@@ -114,7 +153,7 @@ func (s *Service) runInstall(ctx context.Context, npmPath string) {
 	go scan(proc.Stdout())
 	go scan(proc.Stderr())
 	waitErr := proc.Wait()
-	rwg.Wait()
+	drainScanners(&rwg, proc)
 	out := log.String()
 	if ctx.Err() == context.DeadlineExceeded {
 		s.finishInstall(JobFailed, "下载超时（10 分钟），请检查网络后重试", out)
@@ -132,13 +171,15 @@ func (s *Service) runInstall(ctx context.Context, npmPath string) {
 		s.finishInstall(JobFailed, msg, out)
 		return
 	}
-	s.finishInstall(JobSucceeded, "", out)
+	// Resolve the new dws path and notify before publishing the terminal state,
+	// so callers that observe succeeded already see the callback's effect.
 	pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	path := s.findDWS(pctx, npmPath)
 	cancel()
 	if path != "" && s.onDWSReady != nil {
 		s.onDWSReady(path)
 	}
+	s.finishInstall(JobSucceeded, "", out)
 }
 
 func (s *Service) setLoginLink(seq uint64, url, code string) {
@@ -208,7 +249,7 @@ func (s *Service) runLogin(ctx context.Context, seq uint64, dwsPath string) {
 	go scan(proc.Stdout())
 	go scan(proc.Stderr())
 	waitErr := proc.Wait()
-	rwg.Wait()
+	drainScanners(&rwg, proc)
 	out := log.String()
 	if ctx.Err() == context.DeadlineExceeded {
 		s.finishLogin(seq, LoginTimeout, "授权链接已过期，请重新发起登录")
@@ -223,10 +264,12 @@ func (s *Service) runLogin(ctx context.Context, seq uint64, dwsPath string) {
 	pr := s.doProbe(pctx)
 	cancel()
 	if pr.loggedIn {
-		s.finishLogin(seq, LoginAuthorized, "")
+		// Notify before publishing authorized so callers observing the terminal
+		// state already see the reconnected listeners.
 		if s.onAuthorized != nil {
 			s.onAuthorized()
 		}
+		s.finishLogin(seq, LoginAuthorized, "")
 		return
 	}
 	if waitErr == nil {
