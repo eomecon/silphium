@@ -199,7 +199,7 @@ flowchart TD
   - IM 消息：`dws event +listen-im` 长连接；EventKey 有 `user_im_message_receive_o2o_all`（全部单聊）、`user_im_message_receive_group_all`（全部群消息）、`user_im_message_receive_at`（被 @ 消息）；`-f ndjson` 输出（dws v1.0.74 实测：`+listen-im` 不接受 `--flatten`），stdout 每行一个事件，stderr 为生命周期（有 `[event] ready ...` 行）；SIGTERM 干净退出并自动取消本次新订阅；常见字段 `event_id` / `message_id` / `conversation_id` / `sender` / `sender_open_dingtalk_id` / `content` / `create_time` / `event_time` / `quoted_message` 等。
   - OA 审批：`dws event consume user_oa_approval_task_created|task_redirected|task_finished ... --flatten -f ndjson` 长连接；用当前用户 OAuth 登录态；范围是该 OAuth 用户相关的全部 OA 事件（不需要审批人参数）；另有 `instance_started/cc/terminated/finished`。
   - 新邮件：`dws event consume user_mail_message_created --email-uid <emailUid> --flatten -f ndjson`；`emailUid` 从 `dws mail mailbox list --format json` 取；同一事件里 `email` 是收信地址、`message_id` 是邮件稳定 ID。
-  - 发给本人：`dws chat +messages-send --as user --open-dingtalk-id <本人 openDingTalkId> --text ...`（身份矩阵：`user` 身份可发 `direct-open-dingtalk-id`，支持 text / markdown）；能否直接发给本人待实测。
+  - 发给本人：`dws chat +messages-send --as user --open-dingtalk-id <本人 openDingTalkId> --text ... --yes`（身份矩阵：`user` 身份可发 `direct-open-dingtalk-id`，支持 text / markdown）；非交互环境必须带 `--yes`，否则 dws 以 exit 3 要求确认（2027-01-01 真实私聊事件实测）。
   - skill 约定：仅要求监听、记录、分析时，不向事件来源自动发送回复或占位卡（与 R7 一致）。
 - **待实测**：dws 安装与登录；`+listen-im` 能否在同一进程订阅 o2o_all + group_all + at 三类；OA / 邮件事件在本账号能否订阅；给自己发通知的确切参数；三类事件的实际字段样例。
 

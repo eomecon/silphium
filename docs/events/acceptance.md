@@ -33,7 +33,7 @@
 | A10 | 暂停 / 恢复来源，暂停期间不入账、不补拉 | 通过 | 集成：`SetPaused` 持久化 `paused`、恢复后新起 3 个 IM 监听；live：`POST …/im/pause` → `state=paused`、`…/resume` → `disconnected`（重新尝试拉起 dws） |
 | A11 | dws 未安装 / 未登录 / 断开提示 | 未安装：live 实测；未登录：仅代码路径 | live：三源 `disconnected` + 原因 `启动 dws 失败：exec: "dws": executable file not found in $PATH`（mail 另报无法取 UID）；页面顶部提示条 + 来源卡原因。`waiting_login` 由 stderr 的未登录关键字与 30s 重试实现，真实 dws 未登录未实测 |
 | A12 | OA 办结后事件标已办、不另通知 | 通过（假 dws） | 集成：`task_finished` → `oa_state=done`、通知计数不变（仍 4）；store：`MarkOADoneByTask` / `MarkOADoneByInstance` |
-| A13 | 只积累不回应 | 通过 | 唯一对外写命令是 `notify.go` 的 `dws chat +messages-send --as user --open-dingtalk-id <self> --text …`（`TestDwsNotifierSendsToSelf` 断言参数）；无回复会话 / 群消息的代码路径 |
+| A13 | 只积累不回应 | 通过 | 唯一对外写命令是 `notify.go` 的 `dws chat +messages-send --as user --open-dingtalk-id <self> --text … --yes`（`TestDwsNotifierSendsToSelf` 断言参数）；无回复会话 / 群消息的代码路径 |
 | A14 | 重启 gateway 后账本仍在、监听恢复、已通知不重复通知 | 部分实测 | live：`make update-local` 重启 gateway（pid 51117 → 62030）后 `/api/events/sources` 200，`paused` 状态跨重启保留（0034 表已应用）；「已通知不重复通知」由唯一索引 + `MarkNotified` 仅 `not_sent` CAS 保证（集成测试第二次 `MarkNotified` 不改 `notified_at`）；真实 dws 重放未测 |
 | A15 | 事件页空态 | 通过（live UI） | Playwright 截图：三张来源卡（已断开）+ dws 提示条 + 空态「还没有事件」+ 工具条 + 未选中详情空态 |
 
@@ -104,6 +104,14 @@
 - 知识库：记忆卡指标实测只显示有值的 `注入 8 12/30 06:16`，五个 0 计数不再占位。
 - 六页可见「。；」整句扫描：清理后只剩数据与空态短句（`本次会话没有生成录像。`、`没有绑定 access 目标。`、`这个范围内没有登记关系。`）与工具描述（数据）。
 - 门禁：`python3 scripts/check_page_layout.py` → `OK: 页面外壳符合布局约定`；`check_frontend_bdd.py` → `OK: 前端 BDD 断言可判定`；`npm --prefix web run build` 通过。
+
+## 0.13.6 真实私聊入账与通知修正（2027-01-01 14:5x UTC+8）
+
+第一条真实私聊事件到来（`event_item:yz46mhm29s4fk75exgd8`）：`kind=im_private`、发送人「段海生」、标题与正文「你能看到cdn 那边的日志吗？」、`occurred_at` 2027-01-01T06:54:32.232Z —— `normalize.go` 对真实私聊 NDJSON 的发送人 / 会话 / 正文 / 时间字段解析正确，入账无改动；同批真实群消息（未 @我）仍为 `not_sent`。
+
+- **发现**：该条 `notify_state=failed`，`notify_error` 为 dws `validation` 错误：`dws chat +messages-send 需要用户确认，当前环境无法交互…以相同参数追加 --yes 执行`（exit 3）。原命令在非交互环境缺少 `--yes`。
+- **修正**：`internal/events/notify.go` 的发送命令追加 `--yes`（单测断言同步）；`docs/spec/events/events.md` 的「发给本人」命令更新。
+- **实测**：`dws chat +messages-send --as user --open-dingtalk-id <self> --text … --dry-run --yes` 退出 0（`executed:false`，计划 `send_personal_message`）；去 `--dry-run` 的真实发送返回 `ok: true`、`success: true`（`send_personal_message`），本人钉钉收到测试消息；同参数的旧命令（无 `--yes`）exit 3。
 
 ## 未做 / 待实测
 

@@ -221,7 +221,7 @@ func TestDwsNotifierSendsToSelf(t *testing.T) {
 		t.Fatalf("Notify: %v", err)
 	}
 	joined := strings.Join(got, " ")
-	for _, want := range []string{"dws chat +messages-send --as user --open-dingtalk-id open-self --text", "【待我审批】"} {
+	for _, want := range []string{"dws chat +messages-send --as user --open-dingtalk-id open-self --text", "--yes", "【待我审批】"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("command %q missing %q", joined, want)
 		}

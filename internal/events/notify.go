@@ -80,8 +80,10 @@ func (n *dwsNotifier) Notify(ctx context.Context, ev Event) error {
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	// dws 把无终端的调用视为非交互环境，写命令必须带 --yes，否则 exit 3
+	// 要求交互确认（2027-01-01 真实私聊事件触发通知时实测）。
 	if _, err := n.run(callCtx, bin, "chat", "+messages-send", "--as", "user",
-		"--open-dingtalk-id", self, "--text", text); err != nil {
+		"--open-dingtalk-id", self, "--text", text, "--yes"); err != nil {
 		return fmt.Errorf("dws 发送通知失败: %w", err)
 	}
 	return nil

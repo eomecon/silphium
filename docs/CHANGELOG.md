@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.6 - 2027-01-01
+
+按真实私聊事件校正钉钉通知发送（补丁，随下一版发布）。
+
+- 事件通知：`dws chat +messages-send` 在非交互环境必须带 `--yes`（否则 dws 以 exit 3 要求交互确认，真实私聊事件首条通知失败即因此）；`internal/events/notify.go` 追加 `--yes`，单测与 `docs/spec/events/events.md` 同步。
+- 验收记录：`docs/events/acceptance.md` 记下真实 `im_private` 事件入账字段解析结果与通知修复。
+
 ## 0.13.5 - 2027-01-01
 
 本版汇总 0.13.1–0.13.5 五个补丁：按真实 dws 输出校正平台集成账号解析、事件标题与正文按 Markdown 渲染、/ui 页面外壳铺满主区并改为单行页头、六页与侧栏统一 tooltip，以及「只展示真正需要的内容」清理常驻说明与零值噪音。
