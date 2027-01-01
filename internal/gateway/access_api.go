@@ -490,6 +490,25 @@ func (s *Server) handleAccessExec(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "请求体无效: "+err.Error())
 		return
 	}
+	if ciKey := strings.TrimSpace(req.CI); ciKey != "" {
+		if strings.TrimSpace(req.TargetKey) != "" {
+			writeDBInputError(w, dbInputErr(http.StatusBadRequest, "validation", "ci 与 target 不能同时给出"))
+			return
+		}
+		if s.cmdb == nil {
+			writeAPIError(w, http.StatusServiceUnavailable, "CMDB 服务未启用")
+			return
+		}
+		if _, err := s.ensureDerivedDBTarget(r.Context(), ciKey); err != nil {
+			if writeDBInputError(w, err) {
+				return
+			}
+			writeAccessError(w, err)
+			return
+		}
+		req.TargetKey = ciKey
+		req.CI = ""
+	}
 	result, err := s.access.Exec(r.Context(), accessTraceFromRequest(r), req)
 	if err != nil {
 		writeAccessExecError(w, result, err)
@@ -695,6 +714,39 @@ func (s *Server) handleAccessSessionTrustHostKey(w http.ResponseWriter, r *http.
 		return
 	}
 	writeAPIJSON(w, http.StatusOK, hk)
+}
+
+// handleAccessDatabases serves GET /api/access/databases: the CMDB database
+// CIs with their normalized engine, target, secret availability and readiness.
+func (s *Server) handleAccessDatabases(w http.ResponseWriter, r *http.Request) {
+	if s.access == nil || s.cmdb == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "访问代理服务或 CMDB 服务未启用")
+		return
+	}
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		writeAPIError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	query := r.URL.Query()
+	limit := databasesDefaultLimit
+	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			writeDBInputError(w, dbInputErr(http.StatusBadRequest, "validation", "limit 必须是正整数"))
+			return
+		}
+		limit = n
+	}
+	res, err := s.listDatabases(r.Context(), query.Get("q"), query.Get("status"), limit)
+	if err != nil {
+		if writeDBInputError(w, err) {
+			return
+		}
+		writeAccessError(w, err)
+		return
+	}
+	writeAPIJSON(w, http.StatusOK, res)
 }
 
 func writeAccessError(w http.ResponseWriter, err error) {

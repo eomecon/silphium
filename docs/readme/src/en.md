@@ -372,6 +372,27 @@ scan_roots = ["~/code/github/eomecon"]
 scan_depth = 2
 ```
 
+### Database queries (db)
+
+`silphium tool db list|query` and `silphium mcp db` query business databases on top of the access broker by CMDB `database` configuration items: engine, address, port, database, username and TLS all come from the CI attrs, the password is sealed in the CI's `cmdb_secret` and referenced as `cmdb://<ci-key>/<name>`, and the gateway derives the access target, account and default grants before every execution. Eight engines are supported: mysql, postgres, clickhouse, mssql, sqlite, surrealdb, trino, redis (via mink drivers).
+
+- `silphium tool db list`: list the CMDB `database` CIs (engine, target, database, username, whether a password secret is configured, readiness).
+- `silphium tool db query <ci-key> --sql '<SQL>' [--timeout-sec N] [--json]`: run one statement; read-only statements run directly, while writes, destructive statements and anything unclassifiable enter `waiting_approval` and need a human to approve at `/ui/access` or with `silphium access approve <session_key>` (up to 5 minutes). Multiple statements and unparseable SQL are denied.
+- `silphium mcp db`: stdio MCP server `silphium-db` exposing `db_list` and `db_query` (no approve/reject tool). The gateway registers the `silphium-db` MCP row and skill on startup, so Silphium's own chat and SDLC agents pick it up with no configuration.
+
+Register a database CI:
+
+```bash
+silphium cmdb ci add --type database --key db:orders-prod --name Orders \
+  --attr engine=postgres --attr address=10.0.0.5 --attr port=5432 \
+  --attr database=orders --attr username=app
+silphium cmdb secret set db:orders-prod password --kind password
+silphium tool db list
+silphium tool db query db:orders-prod --sql "select 1"
+```
+
+Sessions and audit reuse the access ledger (`access_session` / `access_event` / `access_recording`, redacted and encrypted); `/ui/access` shows and approves them. Parameters and per-engine attr values are documented in `docs/spec/db-tool/db-tool.md`.
+
 ## Current Status
 
 M0–M8 completed: skeleton, model integration, memory extraction and CRUD, resident channel, tidy merge, context compression, `search_turns` tool and pre-compression memory persistence, TUI main interface (inline mode + layout flip + command completion + IME cursor fix), session lifecycle (resume by id, list, 7-day auto-recycle). From 0.2.1 every turn records which memories entered its prompt (`turn.memories` / `task_run.memories`), so the evaluation can tell "never recalled", "recalled but unused" and "used" apart.

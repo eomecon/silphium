@@ -822,6 +822,7 @@ func (s *Server) routes() *http.ServeMux {
 	}
 
 	// Access broker API.
+	mux.HandleFunc("GET /api/access/databases", s.handleAccessDatabases)
 	mux.HandleFunc("GET /api/access/targets", s.handleAccessTargets)
 	mux.HandleFunc("POST /api/access/targets", s.handleAccessTargets)
 	mux.HandleFunc("GET /api/access/gateways", s.handleAccessGateways)

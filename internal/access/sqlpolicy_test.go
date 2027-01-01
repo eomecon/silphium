@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/eomecon/silphium/internal/sqlpolicy"
 )
 
 func TestAnalyzeSQLClassification(t *testing.T) {
@@ -111,8 +113,8 @@ func TestAnalyzeSQLClassification(t *testing.T) {
 			query: "SELECT 'abc", wantErr: true,
 		},
 		{
-			name: "unknown statement rejected", engine: EnginePostgres,
-			query: "FOO BAR", wantErr: true,
+			name: "unknown statement is destructive (fail-closed)", engine: EnginePostgres,
+			query: "FOO BAR", effect: EffectDestructive,
 		},
 		{
 			name: "empty query rejected", engine: EnginePostgres,
@@ -184,8 +186,8 @@ func TestSQLPolicyPatterns(t *testing.T) {
 	if _, err := compileSQLPolicyPattern(`(`); err == nil {
 		t.Fatal("invalid regex should fail")
 	}
-	if !matchSQLPatterns([]string{`^select`, `^show`}, "show tables") {
-		t.Fatal("matchSQLPatterns should match second pattern")
+	if !sqlpolicy.MatchPatterns([]string{`^select`, `^show`}, "show tables") {
+		t.Fatal("MatchPatterns should match second pattern")
 	}
 }
 
@@ -225,10 +227,41 @@ func TestTargetAndAccountValidationDB(t *testing.T) {
 	if err := validateTarget(valid); err != nil {
 		t.Fatalf("valid DB target rejected: %v", err)
 	}
+	// Non-sqlite engines may omit database (the driver picks its default).
 	missingDB := valid
 	missingDB.Database = ""
-	if err := validateTarget(missingDB); !errors.Is(err, ErrValidation) {
-		t.Fatalf("missing database err = %v, want ErrValidation", err)
+	if err := validateTarget(missingDB); err != nil {
+		t.Fatalf("non-sqlite target without database rejected: %v", err)
+	}
+	// sqlite needs a database file path and no address/port.
+	sqlite := Target{Key: "lite", Kind: TargetKindDB, Engine: EngineSQLite, Database: "/tmp/app.db"}
+	if err := validateTarget(sqlite); err != nil {
+		t.Fatalf("valid sqlite target rejected: %v", err)
+	}
+	sqliteNoDB := sqlite
+	sqliteNoDB.Database = ""
+	if err := validateTarget(sqliteNoDB); !errors.Is(err, ErrValidation) {
+		t.Fatalf("sqlite without database err = %v, want ErrValidation", err)
+	}
+	badTLS := valid
+	badTLS.TLSMode = "bogus"
+	if err := validateTarget(badTLS); !errors.Is(err, ErrValidation) {
+		t.Fatalf("bad tls_mode err = %v, want ErrValidation", err)
+	}
+	allEngines := []string{EngineMySQL, EnginePostgres, EngineClickHouse, EngineMSSQL, EngineSQLite, EngineSurrealDB, EngineTrino, EngineRedis}
+	for _, engine := range allEngines {
+		tgt := Target{Key: "db:" + engine, Kind: TargetKindDB, Engine: engine, Address: "10.0.0.1", Port: 5432, Database: "app"}
+		if engine == EngineSQLite {
+			tgt = Target{Key: "db:sqlite", Kind: TargetKindDB, Engine: engine, Database: "/tmp/app.db"}
+		}
+		if err := validateTarget(tgt); err != nil {
+			t.Fatalf("engine %s target rejected: %v", engine, err)
+		}
+	}
+	for _, alias := range []string{"pg", "postgresql", "mariadb", "sqlserver", "sqlite3"} {
+		if normalizeDBEngine(alias) == "" {
+			t.Fatalf("alias %q not normalized", alias)
+		}
 	}
 	badEngine := valid
 	badEngine.Engine = "oracle"

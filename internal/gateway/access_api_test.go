@@ -23,6 +23,12 @@ type stubAccessService struct {
 	lastFilter  access.SessionFilter
 	execResult  access.ExecResult
 	execErr     error
+
+	// recording fields for the CMDB-derived target tests
+	grants      []access.Grant
+	putTargets  []access.Target
+	putAccounts []access.Account
+	putGrants   []access.Grant
 }
 
 func (s *stubAccessService) Targets(context.Context) ([]access.Target, error) {
@@ -33,6 +39,7 @@ func (s *stubAccessService) Targets(context.Context) ([]access.Target, error) {
 }
 func (s *stubAccessService) PutTarget(_ context.Context, target access.Target, actor string) (access.Target, error) {
 	s.lastTarget, s.lastActor = target, actor
+	s.putTargets = append(s.putTargets, target)
 	return target, nil
 }
 func (s *stubAccessService) Gateways(context.Context) ([]access.Gateway, error) {
@@ -47,11 +54,15 @@ func (s *stubAccessService) Accounts(context.Context, string) ([]access.Account,
 }
 func (s *stubAccessService) PutAccount(_ context.Context, account access.Account, actor string) (access.Account, error) {
 	s.lastActor = actor
+	s.putAccounts = append(s.putAccounts, account)
 	return account, nil
 }
-func (s *stubAccessService) Grants(context.Context, string) ([]access.Grant, error) { return nil, nil }
+func (s *stubAccessService) Grants(context.Context, string) ([]access.Grant, error) {
+	return s.grants, nil
+}
 func (s *stubAccessService) PutGrant(_ context.Context, grant access.Grant, actor string) (access.Grant, error) {
 	s.lastGrant, s.lastActor = grant, actor
+	s.putGrants = append(s.putGrants, grant)
 	return grant, nil
 }
 func (s *stubAccessService) Exec(_ context.Context, trace access.TraceContext, req access.ExecRequest) (access.ExecResult, error) {

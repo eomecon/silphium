@@ -14,6 +14,7 @@ import (
 
 	"github.com/eomecon/silphium/internal/access"
 	"github.com/eomecon/silphium/internal/cmdb"
+	"github.com/eomecon/silphium/internal/dbtool"
 	"github.com/eomecon/silphium/internal/debuglog"
 	"github.com/eomecon/silphium/internal/driver"
 	"github.com/eomecon/silphium/internal/driver/qodercn"
@@ -183,6 +184,14 @@ func runGatewayServer(args []string) error {
 			fmt.Printf("gateway: silphium-repo skill files skipped (%v)\n", err)
 		} else if err := db.EnsureBuiltinRepoSkill(ctx, skillDir); err != nil {
 			fmt.Printf("gateway: silphium-repo skill registration skipped (%v)\n", err)
+		}
+		if err := db.EnsureBuiltinDBMCPServer(ctx, kbMCPCommand()); err != nil {
+			fmt.Printf("gateway: silphium-db MCP server registration skipped (%v)\n", err)
+		}
+		if skillDir, err := dbtool.BuiltinSkillDir(filepath.Join(service.HomeDir(), ".silphium", "skills")); err != nil {
+			fmt.Printf("gateway: silphium-db skill files skipped (%v)\n", err)
+		} else if err := db.EnsureBuiltinDBSkill(ctx, skillDir); err != nil {
+			fmt.Printf("gateway: silphium-db skill registration skipped (%v)\n", err)
 		}
 		if engine := attachSDLC(ctx, srv, db); engine != nil {
 			defer func() {
@@ -358,7 +367,7 @@ func (a cmdbTargetSource) ListTargets(ctx context.Context) ([]cmdb.TargetInfo, e
 		out = append(out, cmdb.TargetInfo{
 			Key: t.Key, Kind: t.Kind, Name: t.Name, Project: t.Project, Env: t.Env,
 			Address: t.Address, Port: t.Port, Engine: t.Engine, Database: t.Database,
-			KubeContext: t.KubeContext, Enabled: t.Enabled,
+			KubeContext: t.KubeContext, Enabled: t.Enabled, Labels: t.Labels,
 		})
 	}
 	return out, nil

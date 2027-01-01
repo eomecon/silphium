@@ -179,7 +179,7 @@ func runAccess(args []string) error {
 func accessUsage() {
 	_, _ = fmt.Fprint(os.Stderr, `silphium access 用法:
 
-  target   list [--ci <cmdb ci key>] [--project <p>] [--env <e>] [--kind ssh|db|k8s] [--q <text>] [--json] | add --key <key> [--kind ssh|db|k8s] [--address <host>] [--port <port>] [--engine postgres|mysql --database <name>] [--kube-context <ctx>] [--tls] [--gateway-key <gateway>] [--ci <cmdb ci key>]
+  target   list [--ci <cmdb ci key>] [--project <p>] [--env <e>] [--kind ssh|db|k8s] [--q <text>] [--json] | add --key <key> [--kind ssh|db|k8s] [--address <host>] [--port <port>] [--engine mysql|postgres|clickhouse|mssql|sqlite|surrealdb|trino|redis --database <name>] [--kube-context <ctx>] [--tls] [--gateway-key <gateway>] [--ci <cmdb ci key>]
   gateway  list | add --key <key> --address <host> [--port 22] --username <user> --auth-type ssh_key|password --secret-ref <ref>
   account  list [--target <target>] | add --key <key> --target <target> --auth password|ssh_key|db_password|db_token|kubeconfig [--username <user>] --secret-ref <ref>
   grant    list [--target <target>] | add --key <key> --target <target> --effect read|write|destructive [--argv-allow '["cmd","arg"]'] [--allow-shell] [--allow-pty] [--allow-sftp] [--query-allow <regex>] [--query-deny <regex>] [--kube-namespaces ns1,ns2|*] [--kube-resources pods,deployments] [--kube-verbs get,list] [--kube-deny <regex>] [--require-approval]
@@ -365,7 +365,7 @@ func runAccessTarget(args []string) error {
 		envName := fs.String("env", "", "environment")
 		address := fs.String("address", "", "hostname or IP (optional for k8s, overrides kubeconfig server)")
 		port := fs.Int("port", 0, "port (default 22/5432/3306 by kind/engine)")
-		engine := fs.String("engine", "", "DB engine (postgres|mysql)")
+		engine := fs.String("engine", "", "DB engine (mysql|postgres|clickhouse|mssql|sqlite|surrealdb|trino|redis)")
 		database := fs.String("database", "", "DB name")
 		kubeContext := fs.String("kube-context", "", "kubeconfig context name (default kubeconfig current-context)")
 		tls := fs.Bool("tls", false, "require TLS to DB")

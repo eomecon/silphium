@@ -220,17 +220,18 @@ type Graph struct {
 // TargetInfo is the cmdb-side projection of an access target: no gateway key,
 // accounts or secret refs (R11).
 type TargetInfo struct {
-	Key         string `json:"key"`
-	Kind        string `json:"kind"`
-	Name        string `json:"name,omitempty"`
-	Project     string `json:"project,omitempty"`
-	Env         string `json:"env,omitempty"`
-	Address     string `json:"address,omitempty"`
-	Port        int    `json:"port,omitempty"`
-	Engine      string `json:"engine,omitempty"`
-	Database    string `json:"database,omitempty"`
-	KubeContext string `json:"kube_context,omitempty"`
-	Enabled     bool   `json:"enabled"`
+	Key         string            `json:"key"`
+	Kind        string            `json:"kind"`
+	Name        string            `json:"name,omitempty"`
+	Project     string            `json:"project,omitempty"`
+	Env         string            `json:"env,omitempty"`
+	Address     string            `json:"address,omitempty"`
+	Port        int               `json:"port,omitempty"`
+	Engine      string            `json:"engine,omitempty"`
+	Database    string            `json:"database,omitempty"`
+	KubeContext string            `json:"kube_context,omitempty"`
+	Enabled     bool              `json:"enabled"`
+	Labels      map[string]string `json:"labels,omitempty"`
 }
 
 // TargetRef is a target summary inside a ContextPack.

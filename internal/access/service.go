@@ -350,19 +350,26 @@ func (s *Service) Exec(ctx context.Context, trace TraceContext, req ExecRequest)
 			return ExecResult{}, fmt.Errorf("%w: query 模式不接受 argv、shell、sftp 或交互参数", ErrValidation)
 		}
 		analysis, aerr := analyzeSQL(target.Engine, req.Query)
-		if aerr != nil {
-			return ExecResult{}, fmt.Errorf("%w: %s", ErrValidation, aerr.Error())
-		}
 		mode = ModeQuery
-		normalizedQuery = analysis.Normalized
+		protocol = dbProtocol(target.Engine)
 		effect = strings.ToLower(strings.TrimSpace(req.Effect))
-		if effect == "" {
-			effect = analysis.Effect
+		if aerr != nil {
+			// A multi-statement or unparseable query is a policy denial
+			// (Check reports "SQL 无法识别或包含多条语句"); the denied session
+			// below records it rather than rejecting before a session exists.
+			normalizedQuery = ""
+			if effect == "" {
+				effect = EffectRead
+			}
+		} else {
+			normalizedQuery = analysis.Normalized
+			if effect == "" {
+				effect = analysis.Effect
+			}
 		}
 		if !validEffect(effect) {
 			return ExecResult{}, fmt.Errorf("%w: effect 无效", ErrValidation)
 		}
-		protocol = dbProtocol(target.Engine)
 	case TargetKindSSH:
 		if req.Query != "" {
 			return ExecResult{}, fmt.Errorf("%w: SSH 目标不支持 query", ErrValidation)
@@ -581,26 +588,15 @@ func (s *Service) Exec(ctx context.Context, trace TraceContext, req ExecRequest)
 		redactionValues = append(redactionValues, gm.RedactionValues()...)
 	}
 
-	material, err := s.secrets.ResolveForTarget(ctx, account.SecretRef, target.Key)
-	if err != nil {
-		safeErr := fmt.Errorf("%w: 无法解析账号密钥", ErrSecretUnavailable)
-		failed, ferr := s.failActive(current.Key, FailUpdate{
-			ErrorKind: ErrorKind(safeErr), Error: safeErr.Error(),
-		}, nil, trace.Actor)
-		if ferr != nil {
-			return ExecResult{Session: current}, safeErr
-		}
-		return ExecResult{Session: failed}, safeErr
-	}
-	redactionValues = append(redactionValues, material.RedactionValues()...)
-	redactor := NewRedactor(redactionValues...)
-
-	dbPassword := ""
-	var kubeConn *KubeConnection
-	if target.Kind == TargetKindDB {
-		pw, perr := dbAuthPassword(account.AuthType, material)
-		if perr != nil {
-			safeErr := fmt.Errorf("%w: 数据库认证材料不可用", ErrSecretUnavailable)
+	// An empty secret_ref on a DB account means "connect with an empty
+	// password" (sqlite, passwordless redis, trust-auth databases); no secret
+	// is resolved or required.
+	emptyDBPassword := target.Kind == TargetKindDB && strings.TrimSpace(account.SecretRef) == ""
+	var material SecretMaterial
+	if !emptyDBPassword {
+		material, err = s.secrets.ResolveForTarget(ctx, account.SecretRef, target.Key)
+		if err != nil {
+			safeErr := fmt.Errorf("%w: 无法解析账号密钥", ErrSecretUnavailable)
 			failed, ferr := s.failActive(current.Key, FailUpdate{
 				ErrorKind: ErrorKind(safeErr), Error: safeErr.Error(),
 			}, nil, trace.Actor)
@@ -609,7 +605,27 @@ func (s *Service) Exec(ctx context.Context, trace TraceContext, req ExecRequest)
 			}
 			return ExecResult{Session: failed}, safeErr
 		}
-		dbPassword = pw
+		redactionValues = append(redactionValues, material.RedactionValues()...)
+	}
+	redactor := NewRedactor(redactionValues...)
+
+	dbPassword := ""
+	var kubeConn *KubeConnection
+	if target.Kind == TargetKindDB {
+		if !emptyDBPassword {
+			pw, perr := dbAuthPassword(account.AuthType, material)
+			if perr != nil {
+				safeErr := fmt.Errorf("%w: 数据库认证材料不可用", ErrSecretUnavailable)
+				failed, ferr := s.failActive(current.Key, FailUpdate{
+					ErrorKind: ErrorKind(safeErr), Error: safeErr.Error(),
+				}, nil, trace.Actor)
+				if ferr != nil {
+					return ExecResult{Session: current}, safeErr
+				}
+				return ExecResult{Session: failed}, safeErr
+			}
+			dbPassword = pw
+		}
 	} else if target.Kind == TargetKindK8s {
 		kc, kerr := parseKubeConnection(target, material)
 		if kerr != nil {
@@ -715,7 +731,7 @@ func (s *Service) Exec(ctx context.Context, trace TraceContext, req ExecRequest)
 	connectCtx, cancelConnect := context.WithTimeout(runCtx, s.connectTimeout)
 	var (
 		client      *ssh.Client
-		dbSess      dbSession
+		dbRun       *minkRun
 		kubeClient  *KubeHTTPClient
 		fingerprint string
 		cleanup     func()
@@ -745,34 +761,20 @@ func (s *Service) Exec(ctx context.Context, trace TraceContext, req ExecRequest)
 			cleanup = func() { kubeClient.Close() }
 		}
 	} else if target.Kind == TargetKindDB {
-		var conn net.Conn
+		var dial minkDialFunc
 		if gateway != nil {
 			gatewayAddress := net.JoinHostPort(gateway.Address, strconv.Itoa(gateway.Port))
-			gatewayVerifier := newHostKeyVerifier(connectCtx, s.store, gatewayAddress)
-			var tunnelCleanup func()
-			conn, tunnelCleanup, err = dialDBThroughGateway(connectCtx, *gateway, gatewayMaterial,
-				gatewayVerifier, address, s.connectTimeout)
-			if err == nil {
-				dbSess, err = openDBSession(connectCtx, target, account.Username, dbPassword, conn, s.connectTimeout)
-				if err != nil {
-					tunnelCleanup()
-				} else {
-					cleanup = func() {
-						_ = dbSess.Close()
-						tunnelCleanup()
-					}
-				}
+			gw := *gateway
+			gm := gatewayMaterial
+			dial = func(dctx context.Context, addr string) (net.Conn, func(), error) {
+				gatewayVerifier := newHostKeyVerifier(dctx, s.store, gatewayAddress)
+				return dialDBThroughGateway(dctx, gw, gm, gatewayVerifier, addr, s.connectTimeout)
 			}
-		} else {
-			conn, err = dialDBTCP(connectCtx, address, s.connectTimeout)
-			if err == nil {
-				dbSess, err = openDBSession(connectCtx, target, account.Username, dbPassword, conn, s.connectTimeout)
-				if err != nil {
-					_ = conn.Close()
-				} else {
-					cleanup = func() { _ = dbSess.Close() }
-				}
-			}
+		}
+		dbRun, err = openMinkRun(connectCtx, target, account.Username, dbPassword, dial, s.connectTimeout)
+		if err == nil {
+			run := dbRun
+			cleanup = func() { run.Close() }
 		}
 	} else if gateway != nil {
 		gatewayAddress := net.JoinHostPort(gateway.Address, strconv.Itoa(gateway.Port))
@@ -884,7 +886,7 @@ func (s *Service) Exec(ctx context.Context, trace TraceContext, req ExecRequest)
 		if s.recordingLimit > 0 {
 			limits.MaxBytes = max(1024, s.recordingLimit*3/4)
 		}
-		result, qerr := runDBQuery(execCtx, dbSess, req.Query, limits)
+		result, qerr := dbRun.query(execCtx, req.Query, limits)
 		redactDBResult(&result, redactor)
 		bytesIn = len(req.Query)
 		if qerr != nil {

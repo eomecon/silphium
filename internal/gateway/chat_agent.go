@@ -151,7 +151,7 @@ type chatToolStore interface {
 }
 
 // chatAgentTools returns the enabled MCP servers plus the built-in
-// silphium-kb and silphium-repo skills when they are installed. Web chat uses the same tools as SDLC bots so KB
+// silphium-kb, silphium-repo and silphium-db skills when they are installed. Web chat uses the same tools as SDLC bots so KB
 // governance does not depend on which front end started the turn.
 func (s *Server) chatAgentTools(ctx context.Context) ([]driver.Skill, []driver.MCP, error) {
 	src, ok := s.store.(chatToolStore)
@@ -159,7 +159,7 @@ func (s *Server) chatAgentTools(ctx context.Context) ([]driver.Skill, []driver.M
 		return nil, nil, nil
 	}
 	var skills []driver.Skill
-	for _, key := range []string{driver.SilphiumKBSkillKey, driver.SilphiumRepoSkillKey} {
+	for _, key := range []string{driver.SilphiumKBSkillKey, driver.SilphiumRepoSkillKey, driver.SilphiumDBSkillKey} {
 		sk, err := src.SDLCSkill(ctx, key)
 		switch {
 		case err == nil:

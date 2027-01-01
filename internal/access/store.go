@@ -43,6 +43,8 @@ type targetRow struct {
 	KubeContext string            `json:"kube_context"`
 	GatewayKey  string            `json:"gateway_key"`
 	TLS         bool              `json:"tls"`
+	TLSMode     string            `json:"tls_mode"`
+	TLSName     string            `json:"tls_name"`
 	Labels      map[string]string `json:"labels"`
 	Enabled     bool              `json:"enabled"`
 	CreatedAt   time.Time         `json:"created_at"`
@@ -59,7 +61,8 @@ func (r targetRow) target() Target {
 	return Target{
 		ID: recordID(r.ID), Key: r.Key, Kind: r.Kind, Name: r.Name, Project: r.Project,
 		Env: r.Env, Address: r.Address, Port: r.Port, Engine: r.Engine, Database: r.Database,
-		KubeContext: r.KubeContext, GatewayKey: r.GatewayKey, TLS: r.TLS, Labels: labels, Enabled: r.Enabled,
+		KubeContext: r.KubeContext, GatewayKey: r.GatewayKey, TLS: r.TLS, TLSMode: r.TLSMode,
+		TLSName: r.TLSName, Labels: labels, Enabled: r.Enabled,
 		CreatedAt: r.CreatedAt, CreatedBy: r.CreatedBy, UpdatedAt: r.UpdatedAt, UpdatedBy: r.UpdatedBy,
 	}
 }
@@ -405,6 +408,8 @@ func (s *Store) PutTarget(ctx context.Context, t Target, actor string) (Target, 
 	t.Kind = strings.ToLower(strings.TrimSpace(t.Kind))
 	t.GatewayKey = strings.TrimSpace(t.GatewayKey)
 	t.KubeContext = strings.TrimSpace(t.KubeContext)
+	t.TLSName = strings.TrimSpace(t.TLSName)
+	t.TLSMode = strings.ToLower(strings.TrimSpace(t.TLSMode))
 	t.Engine = strings.ToLower(strings.TrimSpace(t.Engine))
 	if t.Name == "" {
 		t.Name = t.Key
@@ -436,13 +441,15 @@ func (s *Store) PutTarget(ctx context.Context, t Target, actor string) (Target, 
 			"key": t.Key, "kind": t.Kind, "name": t.Name, "project": t.Project, "env": t.Env,
 			"address": t.Address, "port": t.Port, "engine": t.Engine, "database": t.Database,
 			"kubeContext": t.KubeContext, "gatewayKey": t.GatewayKey, "tls": t.TLS,
+			"tlsMode": t.TLSMode, "tlsName": t.TLSName,
 			"labels": t.Labels, "enabled": t.Enabled, "updatedAt": now, "updatedBy": actor,
 		}
 		queries := []surrealdb.QueryStmt{
 			{SQL: `BEGIN TRANSACTION;`, Vars: vars},
 			{SQL: `LET $row = (UPDATE access_target SET kind = $kind, name = $name, project = $project,
 				env = $env, address = $address, port = $port, engine = $engine, database = $database,
-				kube_context = $kubeContext, gateway_key = $gatewayKey, tls = $tls, labels = $labels,
+				kube_context = $kubeContext, gateway_key = $gatewayKey, tls = $tls,
+				tls_mode = $tlsMode, tls_name = $tlsName, labels = $labels,
 				enabled = $enabled, updated_at = $updatedAt, updated_by = $updatedBy
 				WHERE key = $key RETURN AFTER);`, Vars: vars},
 			{SQL: `IF array::len($row) = 0 { THROW '` + markerNotFound + `' };`, Vars: vars},
@@ -466,6 +473,7 @@ func (s *Store) PutTarget(ctx context.Context, t Target, actor string) (Target, 
 		"key": t.Key, "kind": t.Kind, "name": t.Name, "project": t.Project, "env": t.Env,
 		"address": t.Address, "port": t.Port, "engine": t.Engine, "database": t.Database,
 		"kubeContext": t.KubeContext, "gatewayKey": t.GatewayKey, "tls": t.TLS,
+		"tlsMode": t.TLSMode, "tlsName": t.TLSName,
 		"labels": t.Labels, "enabled": t.Enabled, "createdAt": now, "createdBy": actor,
 		"updatedAt": now, "updatedBy": actor,
 	}
@@ -474,7 +482,8 @@ func (s *Store) PutTarget(ctx context.Context, t Target, actor string) (Target, 
 		{SQL: `LET $row = (CREATE access_target SET key = $key, kind = $kind, name = $name,
 			project = $project, env = $env, address = $address, port = $port, engine = $engine,
 			database = $database, kube_context = $kubeContext, gateway_key = $gatewayKey,
-			tls = $tls, labels = $labels, enabled = $enabled, created_at = $createdAt,
+			tls = $tls, tls_mode = $tlsMode, tls_name = $tlsName, labels = $labels,
+			enabled = $enabled, created_at = $createdAt,
 			created_by = $createdBy, updated_at = $updatedAt, updated_by = $updatedBy RETURN AFTER);`, Vars: vars},
 		{SQL: `COMMIT TRANSACTION;`, Vars: vars},
 		{SQL: `RETURN $row;`, Vars: vars},
@@ -505,17 +514,30 @@ func validateTarget(t Target) error {
 			return fmt.Errorf("%w: SSH target 端口无效", ErrValidation)
 		}
 	case TargetKindDB:
-		if normalizeDBEngine(t.Engine) == "" {
-			return fmt.Errorf("%w: DB target engine 仅支持 postgres/mysql", ErrValidation)
+		engine := normalizeDBEngine(t.Engine)
+		if engine == "" {
+			return fmt.Errorf("%w: DB target engine 仅支持 mysql/postgres/clickhouse/mssql/sqlite/surrealdb/trino/redis", ErrValidation)
 		}
-		if strings.TrimSpace(t.Address) == "" {
+		if engine != EngineSQLite && strings.TrimSpace(t.Address) == "" {
 			return fmt.Errorf("%w: DB target 缺少 address", ErrValidation)
 		}
-		if t.Port <= 0 || t.Port > 65535 {
+		if engine == EngineSQLite {
+			if t.Port < 0 || t.Port > 65535 {
+				return fmt.Errorf("%w: DB target 端口无效", ErrValidation)
+			}
+		} else if t.Port <= 0 || t.Port > 65535 {
 			return fmt.Errorf("%w: DB target 端口无效", ErrValidation)
 		}
-		if strings.TrimSpace(t.Database) == "" {
-			return fmt.Errorf("%w: DB target 缺少 database", ErrValidation)
+		if engine == EngineSQLite && strings.TrimSpace(t.Database) == "" {
+			return fmt.Errorf("%w: DB target 缺少 database（sqlite 文件路径）", ErrValidation)
+		}
+		switch t.TLSMode {
+		case "", "disable", "skip-verify", "preferred", "verify-full":
+		default:
+			return fmt.Errorf("%w: DB target tls_mode 无效", ErrValidation)
+		}
+		if len(t.TLSName) > 253 || strings.ContainsAny(t.TLSName, " \t\r\n/") {
+			return fmt.Errorf("%w: DB target tls_name 无效", ErrValidation)
 		}
 	case TargetKindK8s:
 		if t.TLS {
@@ -643,13 +665,18 @@ func validateAccount(a Account) error {
 		return fmt.Errorf("%w: account 缺少 target_key", ErrValidation)
 	}
 	switch a.AuthType {
-	case AuthPassword, AuthSSHKey, AuthDBPassword, AuthDBToken:
+	case AuthPassword, AuthSSHKey:
 		if a.Username == "" {
 			return fmt.Errorf("%w: 账号缺少 username", ErrValidation)
 		}
+	case AuthDBPassword, AuthDBToken:
+		// DB accounts may omit username (redis, sqlite) and secret_ref (empty password).
 	case AuthKubeconfig:
 	default:
 		return fmt.Errorf("%w: account auth_type 无效", ErrValidation)
+	}
+	if (a.AuthType == AuthDBPassword || a.AuthType == AuthDBToken) && a.SecretRef == "" {
+		return nil
 	}
 	switch {
 	case strings.HasPrefix(a.SecretRef, "env://"),

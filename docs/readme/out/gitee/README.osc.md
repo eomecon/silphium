@@ -392,6 +392,27 @@ scan_roots = ["~/code/github/eomecon"]
 scan_depth = 2
 ```
 
+### 数据库查询（db）
+
+`silphium tool db list|query` 与 `silphium mcp db` 在「访问」（access）之上按 CMDB 的 `database` 配置项查询业务数据库：连接信息（引擎、地址、端口、库名、用户名、TLS）全部来自该 CI 的 attrs，密码封存在同 CI 的 `cmdb_secret` 里并以 `cmdb://<ci-key>/<name>` 引用，每次执行前由 gateway 派生 access target / 账号 / 默认授权。支持 8 种引擎：mysql、postgres、clickhouse、mssql、sqlite、surrealdb、trino、redis（由 mink 驱动）。
+
+- `silphium tool db list`：列出 CMDB 里的 `database` CI（引擎、目标、库名、用户名、是否配了密钥、是否就绪）。
+- `silphium tool db query <ci-key> --sql '<SQL>' [--timeout-sec N] [--json]`：执行单条语句；只读直通，写与破坏语句（以及判定不出的语句）进入 `waiting_approval`，需在 `/ui/access` 或 `silphium access approve <session_key>` 人工批准（最长 5 分钟）。多语句与解析失败直接拒绝。
+- `silphium mcp db`：stdio MCP 服务 `silphium-db`，工具 `db_list` / `db_query`（不暴露 approve/reject）；gateway 启动时自动注册 `silphium-db` MCP 行与同名技能，自家 chat 与 SDLC agent 免配置可用。
+
+登记示例：
+
+```bash
+silphium cmdb ci add --type database --key db:orders-prod --name 订单库 \
+  --attr engine=postgres --attr address=10.0.0.5 --attr port=5432 \
+  --attr database=orders --attr username=app
+silphium cmdb secret set db:orders-prod password --kind password
+silphium tool db list
+silphium tool db query db:orders-prod --sql "select 1"
+```
+
+审计与会话复用「访问」的 `access_session` / `access_event` / `access_recording`（脱敏、加密），`/ui/access` 可查看与审批。参数与引擎取值见 `docs/spec/db-tool/db-tool.md`。
+
 ## 当前状态
 
 M0–M8 已完成：骨架、模型接入、记忆抽取与增删改查、常驻通道、整理合并、上下文压缩、`search_turns` 工具与压缩前记忆沉淀、TUI 主界面（inline 模式 + 布局翻转 + 命令补全 + 输入法光标修复）、会话生命周期（按 id 恢复、列表、7 天自动回收）。0.2.1 起每轮记录注入了哪些记忆（`turn.memories` / `task_run.memories`），评估据此分出「没召回到」「召回了没用上」「用上了」三类。

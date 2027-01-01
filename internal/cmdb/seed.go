@@ -28,6 +28,12 @@ func proposeSeed(targets []TargetInfo) ([]seedProposal, []string) {
 	proposals := make([]seedProposal, 0, len(sorted))
 	skipped := make([]string, 0)
 	for _, t := range sorted {
+		if t.Labels["cmdb_derived"] == "1" {
+			// Targets derived from a CMDB database CI must not be seeded back
+			// as a second CMDB CI.
+			skipped = append(skipped, t.Key+": derived from cmdb")
+			continue
+		}
 		var ciType, prefix string
 		switch t.Kind {
 		case "ssh":

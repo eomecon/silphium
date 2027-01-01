@@ -346,6 +346,27 @@ func (s *Store) EnsureBuiltinRepoSkill(ctx context.Context, dir string) error {
 	return err
 }
 
+// EnsureBuiltinDBSkill registers the packaged silphium-db skill when no row
+// with that key exists. Existing rows are preserved so local edits survive.
+func (s *Store) EnsureBuiltinDBSkill(ctx context.Context, dir string) error {
+	rows, err := list[sdlcSkillRow](ctx, s.db, `SELECT id FROM skill WHERE key = $key LIMIT 1;`, map[string]any{"key": "silphium-db"})
+	if err != nil {
+		return fmt.Errorf("查询技能失败: %w", err)
+	}
+	if len(rows) > 0 {
+		return nil
+	}
+	_, err = s.UpsertSkill(ctx, sdlc.Skill{
+		Key:         "silphium-db",
+		Name:        "Silphium DB",
+		Description: "按 CMDB database CI 查询业务数据库（db_list / db_query；写与破坏需人工审批）",
+		Path:        dir,
+		Source:      "builtin",
+		SourcePath:  "builtin:silphium-db",
+	})
+	return err
+}
+
 func (s *Store) DeleteSkill(ctx context.Context, key string) error {
 	rows, err := list[sdlcSkillRow](ctx, s.db, `SELECT id FROM skill WHERE key = $key LIMIT 1;`, map[string]any{"key": key})
 	if err != nil {
@@ -443,6 +464,39 @@ func (s *Store) EnsureBuiltinRepoMCPServer(ctx context.Context, command string) 
 			"key": "silphium-repo", "name": "Silphium Repo Map",
 			"description": "Silphium 内置仓库地图与符号查询（只读）：repo_map / repo_outline / repo_search_symbol",
 			"transport":   "stdio", "command": command, "args": []string{"mcp", "repo"},
+			"url": "", "env": map[string]string{}, "headers": map[string]string{},
+			"enabled": true, "now": now,
+		})
+	if err != nil {
+		return fmt.Errorf("注册内置 MCP 服务失败: %w", err)
+	}
+	if len(rows) == 0 {
+		return fmt.Errorf("注册内置 MCP 服务没有返回记录")
+	}
+	return nil
+}
+
+// EnsureBuiltinDBMCPServer registers the built-in silphium-db MCP server
+// (CMDB database listing and single-statement query) when no row with that
+// key exists. Existing rows are left untouched.
+func (s *Store) EnsureBuiltinDBMCPServer(ctx context.Context, command string) error {
+	rows, err := list[sdlcMCPServerRow](ctx, s.db, `SELECT id FROM mcp_server WHERE key = $key LIMIT 1;`, map[string]any{"key": "silphium-db"})
+	if err != nil {
+		return fmt.Errorf("查询 MCP 服务失败: %w", err)
+	}
+	if len(rows) > 0 {
+		return nil
+	}
+	now := time.Now().UTC()
+	rows, err = list[sdlcMCPServerRow](ctx, s.db, `
+		CREATE mcp_server SET key = $key, name = $name, description = $description,
+			transport = $transport, command = $command, args = $args, url = $url,
+			env = $env, headers = $headers, enabled = $enabled,
+			created_at = $now, updated_at = $now;`,
+		map[string]any{
+			"key": "silphium-db", "name": "Silphium DB",
+			"description": "Silphium 内置数据库查询：按 CMDB database CI 列出目标并执行单条语句（db_list / db_query）",
+			"transport":   "stdio", "command": command, "args": []string{"mcp", "db"},
 			"url": "", "env": map[string]string{}, "headers": map[string]string{},
 			"enabled": true, "now": now,
 		})

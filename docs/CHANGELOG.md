@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.11.0 - 2027-01-01
+
+这一版新增数据库查询工具（`db`）：把 [mink](https://github.com/eomecon/mink)（8 种引擎的 Go 库）接进已有的「访问」（access）通道，数据库地址、库名、用户名等连接信息以 CMDB 的 `database` 配置项为源，密码封存在同一 CI 的 `cmdb_secret` 里；只读语句直通，写与破坏语句需人工审批。
+
+**数据库工具（`db`）**
+
+- **`internal/sqlpolicy`**：从 `internal/access` 抽出的共享语句分类器，覆盖 8 种引擎——SQL 方言（mysql / postgres / clickhouse / mssql / sqlite / trino）、surrealdb 与 redis；白名单读 → `read`，明确写 → `write`，判不出 → `destructive`（fail-closed，走审批）；空语句、多语句、无法解析 → 错误（策略直接拒绝）。`query_allow` / `query_deny` 正则规则与 access 共用 `CompilePattern`。
+- **`internal/access`**：引擎从 mysql/postgres 扩到 mysql/postgres/clickhouse/mssql/sqlite/surrealdb/trino/redis（含 `pg`/`postgresql`/`mariadb`/`sqlserver`/`sqlite3` 别名与各引擎默认端口）；手写 MySQL/PG 协议（`mysql.go`/`postgres.go`）由 `minkrun.go` 取代——`mink.Open` → `Conn.Exec`（一次一条 Stmt，不重试）→ `Batch` 映射回既有 `DBResult`（行数上限 1000、单格 64 KiB、结果 JSON 截断、脱敏、错误归一为 `connect_failed`/`exec_failed`）；网关跳板经本地 loopback 转发 + `DialAddr`，TLS 校验仍用真实主机名；`DBResult` 保持原契约，受影响语句 `CommandTag="OK"`；新增 `tls_mode`（`disable`/`skip-verify`/`preferred`/`verify-full`，旧 `tls=true` 等价 `verify-full`）与 `tls_name`（`schema/0033_access_db_mink.surql`，带 `MIGRATE EXISTING ROWS` 回填空串）；DB 账号允许空 `username` 与空 `secret_ref`（空密码账号，sqlite / 无密码 Redis / trust 认证）；sqlite 目标免 `address`、`database` 为文件路径、其它引擎 `database` 可空；多语句/解析失败在 `Exec` 里落一条 `denied` 会话（403 `denied`）。
+- **`internal/gateway/db_derived.go`**：按 CMDB `database` CI 派生 access target/账号/授权——`parseDatabaseCI` 校验引擎、端口（缺省或 0 用默认表）、`tls`、`tls_name`、`password_secret`（必须是 `cmdb://<本 CI>/<name>`）等 attrs，错误带 `kind`（`not_found`/`not_database`/`retired`/`unsupported_engine`/`invalid_attr`）；`ensureDerivedDBTarget` 每次执行前现读 CI、upsert target（key = CI key、`labels["cmdb_derived"]="1"`）与默认账号 `<ci>:default`（`secret_ref=cmdb://<ci>/<name>`，无 `password_secret` 时用名为 `password` 的密钥，都没有则空密码）、按 key 补缺三条默认 grant（`read` 直通、`write`/`destructive` `require_approval=true`，已有 grant 不覆盖）、补 `cmdb_link`；同 key 已有非派生 target 时 409 `target_conflict`。
+- **Gateway API**：`GET /api/access/databases`（`q`/`status`/`limit`，返回 `items[]`：`ci_key/name/engine/target/database/username/secret_configured/secret_name/target_key/ready/problem` 与 `truncated`）；`POST /api/access/exec` 新增 `ci` 字段（与 `target` 互斥），给 `ci` 时先派生再以 `target=ci` 执行；派生/列表错误体带 `error` + `kind`。
+- **`internal/cmdb`**：`seed` 跳过 `labels["cmdb_derived"]=="1"` 的 access target（记入 `skipped`，原因 `derived from cmdb`），不把派生 target 回填成重复 CI；`TargetInfo` 增加 `labels` 投影。
+- **CLI / 内置工具**：新增 `silphium tool db list [--q X] [--status active|retired|all] [--limit N] [--json]` 与 `silphium tool db query <ci-key> --sql '<SQL>' [--timeout-sec N] [--json]`（内置工具 `db`，`silphium tool list` 可见；表格渲染行列 / 影响行数 / 耗时 / session key，失败打印 `error` 与 `kind` 并返回非零；HTTP 客户端无总超时以承受 ≤5 分钟审批等待）。
+- **MCP**：新增 `silphium mcp db`（stdio MCP 服务 `silphium-db`，工具 `db_list` / `db_query`，不暴露 approve/reject；等待审批时提示用 `/ui/access` 或 `silphium access approve <session_key>` 并提醒不要重复调用）；gateway 启动时自动注册 `mcp_server` 行 `silphium-db` 与同名技能 `silphium-db`，自家 web chat 与 SDLC 各阶段自动带上该技能。
+- **文档与验收**：规格见 `docs/spec/db-tool/db-tool.md`（含 M0 六平台编译与体积实测），走查证据见 `docs/db-tool/acceptance.md`；README 中英文同步。
+
 ## 0.10.0 - 2027-01-01
 
 这一版新增 Web「项目」页（只读），以及 CMDB 密钥封存：密钥值不进提示词和日志，只以 `cmdb://<ci-key>/<name>` 引用被绑定到该 CI 的 access target 在连接时解析。

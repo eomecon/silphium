@@ -1075,6 +1075,12 @@ func (e *Engine) appendBuiltinKBSkill(ctx context.Context, keys []string, skills
 
 // appendBuiltinRepoSkill gives every SDLC stage the built-in repo-map skill
 // when it is registered, unless the bot already bound that key.
+// appendBuiltinDBSkill gives every SDLC stage the built-in database skill
+// when it is installed, so agents see the db tools alongside KB and repo-map.
+func (e *Engine) appendBuiltinDBSkill(ctx context.Context, keys []string, skills []driver.Skill, refs []prompt.SkillRef) ([]driver.Skill, []prompt.SkillRef) {
+	return e.appendBuiltinSkill(ctx, driver.SilphiumDBSkillKey, keys, skills, refs)
+}
+
 func (e *Engine) appendBuiltinRepoSkill(ctx context.Context, keys []string, skills []driver.Skill, refs []prompt.SkillRef) ([]driver.Skill, []prompt.SkillRef) {
 	return e.appendBuiltinSkill(ctx, driver.SilphiumRepoSkillKey, keys, skills, refs)
 }
@@ -1299,6 +1305,7 @@ func (e *Engine) runStage(ctx context.Context, item sdlc.WorkItem, wf sdlc.Workf
 	}
 	skills, skillRefs = e.appendBuiltinKBSkill(pctx, b.SkillKeys, skills, skillRefs)
 	skills, skillRefs = e.appendBuiltinRepoSkill(pctx, b.SkillKeys, skills, skillRefs)
+	skills, skillRefs = e.appendBuiltinDBSkill(pctx, b.SkillKeys, skills, skillRefs)
 	mcp, err := e.resolveMCP(pctx)
 	if err != nil {
 		e.abortStage(pctx, item, sr, task, "", "解析 MCP 工具失败: "+err.Error())

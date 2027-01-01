@@ -16,6 +16,7 @@ import (
 const toolUsage = `tool 参数:
   list [--json]      列出内置工具
   ocr [参数...]      代码审查工具（delegate preview / rule）
+  db [参数...]       数据库查询工具（list / query，按 CMDB database CI）
   help               显示帮助
 
 内置工具直接运行，无需安装外部命令或手动配置。`

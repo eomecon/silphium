@@ -101,3 +101,16 @@ func TestProposeSeedStableOrder(t *testing.T) {
 		t.Errorf("unexpected order: %s, %s, %s", pa[0].CIKey, pa[1].CIKey, pa[2].CIKey)
 	}
 }
+
+func TestProposeSeedSkipsCMDBDerivedTargets(t *testing.T) {
+	derived := target("db:orders-prod", "db")
+	derived.Labels = map[string]string{"cmdb_derived": "1"}
+	manual := target("pg-main", "db")
+	proposals, skipped := proposeSeed([]TargetInfo{derived, manual})
+	if len(proposals) != 1 || proposals[0].CIKey != "db:pg-main" {
+		t.Fatalf("proposals = %+v, want only manual db:pg-main", proposals)
+	}
+	if len(skipped) != 1 || !strings.Contains(skipped[0], "db:orders-prod") || !strings.Contains(skipped[0], "derived from cmdb") {
+		t.Fatalf("skipped = %v, want db:orders-prod: derived from cmdb", skipped)
+	}
+}

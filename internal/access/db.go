@@ -3,7 +3,6 @@ package access
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -23,42 +22,76 @@ type dbResultLimits struct {
 	MaxCellBytes int
 }
 
-type dbSession interface {
-	Query(query string, limits dbResultLimits) (DBResult, error)
-	SetDeadline(t time.Time) error
-	Close() error
-}
-
+// normalizeDBEngine maps an engine name or alias to one of the eight engines
+// mink can execute. It is the single place the engine set and aliases live.
 func normalizeDBEngine(engine string) string {
 	switch strings.ToLower(strings.TrimSpace(engine)) {
 	case EnginePostgres, "postgresql", "pg":
 		return EnginePostgres
 	case EngineMySQL, "mariadb":
 		return EngineMySQL
+	case EngineClickHouse:
+		return EngineClickHouse
+	case EngineMSSQL, "sqlserver":
+		return EngineMSSQL
+	case EngineSQLite, "sqlite3":
+		return EngineSQLite
+	case EngineSurrealDB:
+		return EngineSurrealDB
+	case EngineTrino:
+		return EngineTrino
+	case EngineRedis:
+		return EngineRedis
 	default:
 		return ""
 	}
 }
 
+// NormalizeDBEngine exposes the canonical engine name so the gateway's CMDB
+// derivation uses the same engine set and aliases as access itself.
+func NormalizeDBEngine(engine string) string { return normalizeDBEngine(engine) }
+
+// DBDefaultPort exposes the per-engine default port for CMDB derivation.
+func DBDefaultPort(engine string) int { return dbDefaultPort(engine) }
+
 func dbDefaultPort(engine string) int {
 	switch normalizeDBEngine(engine) {
-	case EnginePostgres:
-		return 5432
 	case EngineMySQL:
 		return 3306
+	case EnginePostgres:
+		return 5432
+	case EngineClickHouse:
+		return 9000
+	case EngineMSSQL:
+		return 1433
+	case EngineRedis:
+		return 6379
+	case EngineSurrealDB:
+		return 8000
+	case EngineTrino:
+		return 8080
 	default:
 		return 0
 	}
 }
 
 func dbProtocol(engine string) string {
-	switch normalizeDBEngine(engine) {
-	case EnginePostgres:
-		return ProtocolPostgres
-	case EngineMySQL:
-		return ProtocolMySQL
+	return normalizeDBEngine(engine)
+}
+
+// dbTLSMode maps the target's tls_mode (or the legacy tls bool) to a mink TLS
+// mode. Unknown non-empty values fail closed to verify-full.
+func dbTLSMode(target Target) string {
+	switch strings.ToLower(strings.TrimSpace(target.TLSMode)) {
+	case "disable", "skip-verify", "preferred", "verify-full":
+		return strings.ToLower(strings.TrimSpace(target.TLSMode))
+	case "":
+		if target.TLS {
+			return "verify-full"
+		}
+		return "disable"
 	default:
-		return ""
+		return "verify-full"
 	}
 }
 
@@ -72,23 +105,8 @@ func dbAuthPassword(authType string, material SecretMaterial) (string, error) {
 		if material.Token != "" {
 			return material.Token, nil
 		}
-		if material.Password != "" {
-			return material.Password, nil
-		}
 	}
 	return "", fmt.Errorf("%w: 数据库认证材料不可用", ErrSecretUnavailable)
-}
-
-func dialDBTCP(ctx context.Context, address string, timeout time.Duration) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", address)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, fmt.Errorf("%w: %v", ErrConnectFailed, err)
-	}
-	return conn, nil
 }
 
 func dialDBThroughGateway(ctx context.Context, gateway Gateway, gatewayMaterial SecretMaterial, gatewayVerifier *hostKeyVerifier, targetAddress string, timeout time.Duration) (net.Conn, func(), error) {
@@ -134,62 +152,12 @@ func dialDBThroughGateway(ctx context.Context, gateway Gateway, gatewayMaterial 
 	}
 }
 
-func openDBSession(ctx context.Context, target Target, username, password string, conn net.Conn, timeout time.Duration) (dbSession, error) {
-	if timeout <= 0 {
-		timeout = 10 * time.Second
-	}
-	_ = conn.SetDeadline(time.Now().Add(timeout))
-	stop := context.AfterFunc(ctx, func() {
-		_ = conn.Close()
-	})
-	var (
-		sess dbSession
-		err  error
-	)
-	switch normalizeDBEngine(target.Engine) {
-	case EnginePostgres:
-		sess, err = newPostgresSession(conn, username, password, target.Database, target.Address, target.TLS)
-	case EngineMySQL:
-		sess, err = newMySQLSession(conn, username, password, target.Database, target.Address, target.TLS)
-	default:
-		err = fmt.Errorf("%w: 不支持的数据库引擎", ErrUnsupportedProtocol)
-	}
-	stop()
-	if err != nil {
-		_ = conn.Close()
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if errors.Is(err, ErrConnectFailed) || errors.Is(err, ErrSecretUnavailable) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("%w: %s", ErrConnectFailed, sanitizeDBConnectError(err))
-	}
-	_ = conn.SetDeadline(time.Time{})
-	return sess, nil
-}
-
 func sanitizeDBConnectError(err error) string {
 	msg := err.Error()
 	if len(msg) > 512 {
 		msg = msg[:512]
 	}
 	return msg
-}
-
-func runDBQuery(ctx context.Context, sess dbSession, query string, limits dbResultLimits) (DBResult, error) {
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = sess.SetDeadline(deadline)
-	}
-	stop := context.AfterFunc(ctx, func() {
-		_ = sess.Close()
-	})
-	defer stop()
-	result, err := sess.Query(query, limits)
-	if err != nil && ctx.Err() != nil {
-		return result, ctx.Err()
-	}
-	return result, err
 }
 
 func redactDBResult(res *DBResult, redactor *Redactor) {

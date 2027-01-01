@@ -16,8 +16,14 @@ const (
 )
 
 const (
-	EnginePostgres = "postgres"
-	EngineMySQL    = "mysql"
+	EnginePostgres   = "postgres"
+	EngineMySQL      = "mysql"
+	EngineClickHouse = "clickhouse"
+	EngineMSSQL      = "mssql"
+	EngineSQLite     = "sqlite"
+	EngineSurrealDB  = "surrealdb"
+	EngineTrino      = "trino"
+	EngineRedis      = "redis"
 )
 
 const (
@@ -108,6 +114,8 @@ type Target struct {
 	KubeContext string            `json:"kube_context,omitempty"`
 	GatewayKey  string            `json:"gateway_key,omitempty"`
 	TLS         bool              `json:"tls,omitempty"`
+	TLSMode     string            `json:"tls_mode,omitempty"`
+	TLSName     string            `json:"tls_name,omitempty"`
 	Labels      map[string]string `json:"labels,omitempty"`
 	Enabled     bool              `json:"enabled"`
 	CreatedAt   time.Time         `json:"created_at"`
@@ -269,6 +277,7 @@ type Gateway struct {
 
 type ExecRequest struct {
 	TargetKey    string      `json:"target"`
+	CI           string      `json:"ci,omitempty"`
 	AccountKey   string      `json:"account,omitempty"`
 	Argv         []string    `json:"argv,omitempty"`
 	Effect       string      `json:"effect,omitempty"`

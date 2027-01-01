@@ -66,7 +66,7 @@ func (r *Registry) Get(name string) (Spec, bool) {
 
 // BuiltinSpecs returns the built-in tools shipped with Silphium.
 func BuiltinSpecs() []Spec {
-	return []Spec{ocrSpec()}
+	return []Spec{ocrSpec(), dbSpec()}
 }
 
 // DefaultRegistry returns the registry of built-in tools.

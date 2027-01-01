@@ -49,6 +49,7 @@ type stubCMDBService struct {
 	// per-method hooks for behaviour tests
 	getCIErr   error
 	addLinkErr error
+	cis        map[string]cmdb.CI
 }
 
 func (s *stubCMDBService) CreateCI(_ context.Context, actor string, ci cmdb.CI) (cmdb.CI, error) {
@@ -85,6 +86,13 @@ func (s *stubCMDBService) GetCI(_ context.Context, key string) (cmdb.CI, error) 
 	}
 	if s.err != nil {
 		return cmdb.CI{}, s.err
+	}
+	if s.cis != nil {
+		ci, ok := s.cis[key]
+		if !ok {
+			return cmdb.CI{}, cmdb.ErrNotFound
+		}
+		return ci, nil
 	}
 	return s.ci, nil
 }
