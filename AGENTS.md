@@ -34,6 +34,14 @@ make test      # unit tests
 make check     # pre-commit: fmt-check + vet + test + lint
 ```
 
+## Release cadence
+
+Daily changes still land as versioned commits with a `docs/CHANGELOG.md` heading, but do not
+tag or publish every version: accumulate a few versions, then release together (or when the
+user asks explicitly). Tagging (`v<ver>`), building multi-platform artifacts, uploading to
+GitHub / Gitee / GitCode, and switching the live gateway (`make update-local`) happen only
+at that point.
+
 ## Key Design Decisions
 
 - **SurrealDB-only**: no abstraction layer; queries are SurrealQL, not SQL.
