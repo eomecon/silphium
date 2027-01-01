@@ -51,6 +51,7 @@ export function AppShell() {
   const isAccess = pathname === "/ui/access" || pathname === "/access";
   const isCMDB = pathname === "/ui/cmdb" || pathname === "/cmdb";
   const isProjects = pathname === "/ui/projects" || pathname === "/projects";
+  const isEvents = pathname === "/ui/events" || pathname === "/events";
 
   const statsQuery = useQuery({
     queryKey: ["stats"],
@@ -70,7 +71,9 @@ export function AppShell() {
   }, [expanded]);
 
   useEffect(() => {
-    document.title = isProjects
+    document.title = isEvents
+      ? "事件 · Silphium Gateway"
+      : isProjects
       ? "项目 · Silphium Gateway"
       : isObservability
       ? "观测 · Silphium Gateway"
@@ -91,7 +94,7 @@ export function AppShell() {
                     : isSettings
                       ? "模型 · Silphium Gateway"
                       : "Silphium Gateway";
-  }, [isProjects, isObservability, isDebug, isBots, isTools, isKnowledge, isAccess, isChat, isWork, isSettings]);
+  }, [isEvents, isProjects, isObservability, isDebug, isBots, isTools, isKnowledge, isAccess, isChat, isWork, isSettings]);
 
   useEffect(() => {
     const previous = previousPath.current;
@@ -286,6 +289,17 @@ export function AppShell() {
                   <path d="M5 8h6" />
                 </svg>
                 <span className="side-nav-label">项目</span>
+              </Link>
+              <Link
+                to="/events"
+                className="side-nav-item"
+                aria-current={isEvents ? "page" : undefined}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M2 3.5A1.5 1.5 0 0 1 3.5 2h9A1.5 1.5 0 0 1 14 3.5v6.2a1.5 1.5 0 0 1-1.5 1.5H7.6L4.5 14v-2.8h-1A1.5 1.5 0 0 1 2 9.7z" />
+                  <path d="M5 5.6h6M5 8h4" />
+                </svg>
+                <span className="side-nav-label">事件</span>
               </Link>
             </nav>
           )}

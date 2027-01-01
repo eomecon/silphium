@@ -33,6 +33,27 @@ type Config struct {
 
 	// Repo configures the 「项目」 page's local project discovery.
 	Repo RepoConfig `toml:"repo"`
+
+	// Events configures the 事件收件箱（events）: DingTalk events via dws.
+	Events EventsConfig `toml:"events"`
+}
+
+// EventsConfig configures the 事件收件箱（events）— DingTalk IM / OA / new-mail
+// events ingested through the external `dws` CLI (dingtalk-workspace-cli).
+// Every key has a usable default, so an existing config.toml without [events]
+// keeps working unchanged.
+type EventsConfig struct {
+	// Enabled turns the dws listeners on (default true). false leaves
+	// /api/events/* answering 503 and the page shows 「事件服务未启用」.
+	Enabled bool `toml:"enabled"`
+	// DwsBin is the dws executable (PATH name or absolute path); empty → "dws".
+	DwsBin string `toml:"dws_bin"`
+	// MailEmailUID pins the mailbox account UID for the new-mail listener;
+	// empty resolves it at startup via `dws mail mailbox list --format json`.
+	MailEmailUID string `toml:"mail_email_uid"`
+	// SelfOpenDingTalkID is the openDingTalkId that receives notifications;
+	// empty resolves it at startup via `dws contact user get-self --format json`.
+	SelfOpenDingTalkID string `toml:"self_open_dingtalk_id"`
 }
 
 // RepoConfig configures local project discovery for the 「项目」 page.
@@ -558,6 +579,7 @@ func DefaultConfig() *Config {
 		},
 		Embedding: EmbeddingConfig{Provider: "openai"},
 		Repo:      RepoConfig{ScanDepth: 2},
+		Events:    EventsConfig{Enabled: true},
 		KB: KBConfig{Maintain: KBMaintainConfig{
 			Enabled:          false,
 			Apply:            false,

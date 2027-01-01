@@ -1,0 +1,475 @@
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import {
+  getEvent,
+  listEventSources,
+  listEvents,
+  pauseEventSource,
+  resumeEventSource,
+  setEventStatus,
+  type EventItem,
+  type EventSourceStatus,
+  type EventStatus,
+} from "../api/events";
+import { useToast } from "../components/Toasts";
+import { fmtDateTime } from "../constants";
+
+const SOURCE_LABELS: Record<string, string> = { im: "钉钉 IM", oa: "OA 审批", mail: "新邮件" };
+
+const KIND_LABELS: Record<string, string> = {
+  im_private: "私聊消息",
+  im_group_at: "群聊 @我",
+  im_group: "群聊消息",
+  oa_approval: "待我审批",
+  mail: "新邮件",
+};
+
+const KIND_OPTIONS: { value: string; label: string }[] = [
+  { value: "", label: "全部类型" },
+  { value: "im_private", label: "私聊消息" },
+  { value: "im_group_at", label: "群聊 @我" },
+  { value: "im_group", label: "群聊消息" },
+  { value: "oa_approval", label: "待我审批" },
+  { value: "mail", label: "新邮件" },
+];
+
+const STATUS_TABS: { value: string; label: string }[] = [
+  { value: "active", label: "全部" },
+  { value: "unread", label: "未读" },
+  { value: "read", label: "已读" },
+  { value: "ignored", label: "已忽略" },
+];
+
+const STATE_LABELS: Record<string, string> = {
+  connected: "已连接",
+  waiting_login: "等待登录",
+  disconnected: "已断开",
+  paused: "已暂停",
+};
+
+const STATE_TONE: Record<string, string> = {
+  connected: "good",
+  waiting_login: "warn",
+  disconnected: "bad",
+  paused: "warn",
+};
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function useDebouncedValue<T>(value: T, delayMs: number): T {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebounced(value), delayMs);
+    return () => window.clearTimeout(timer);
+  }, [value, delayMs]);
+  return debounced;
+}
+
+function notifyLabel(ev: EventItem): string {
+  if (ev.notify_state === "sent") {
+    return ev.notified_at ? `已发送（${fmtDateTime(ev.notified_at)}）` : "已发送";
+  }
+  if (ev.notify_state === "failed") {
+    return `失败：${ev.notify_error || "未知原因"}`;
+  }
+  if (ev.kind === "im_group") {
+    return "未发送（群里没 @我，只入账）";
+  }
+  return "未发送";
+}
+
+export function EventsPage() {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [statusFilter, setStatusFilter] = useState("active");
+  const [sourceFilter, setSourceFilter] = useState("");
+  const [kindFilter, setKindFilter] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const q = useDebouncedValue(searchInput.trim(), 300);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [announce, setAnnounce] = useState("");
+  const detailRef = useRef<HTMLElement | null>(null);
+
+  const sourcesQuery = useQuery({
+    queryKey: ["events-sources"],
+    queryFn: listEventSources,
+    refetchInterval: 10000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+
+  const listQuery = useInfiniteQuery({
+    queryKey: ["events-items", statusFilter, sourceFilter, kindFilter, q],
+    queryFn: ({ pageParam }) =>
+      listEvents({
+        status: statusFilter,
+        source: sourceFilter,
+        kind: kindFilter,
+        q,
+        before: pageParam,
+        limit: 50,
+      }),
+    initialPageParam: "",
+    getNextPageParam: (lastPage) => lastPage.next_before || undefined,
+    refetchInterval: 10000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+
+  const detailQuery = useQuery({
+    queryKey: ["events-item", selectedId],
+    queryFn: () => getEvent(selectedId as string),
+    enabled: selectedId !== null,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+
+  const statusMutation = useMutation({
+    mutationFn: (vars: { id: string; status: EventStatus }) => setEventStatus(vars.id, vars.status),
+    onSuccess: (res, vars) => {
+      queryClient.setQueryData(["events-item", vars.id], res);
+      void queryClient.invalidateQueries({ queryKey: ["events-items"] });
+      if (vars.status === "ignored") {
+        setSelectedId(null);
+        setAnnounce("已忽略该事件");
+      } else {
+        setAnnounce(vars.status === "read" ? "已标为已读" : "已标为未读");
+      }
+    },
+    onError: (err) => toast(`更新事件失败：${errorText(err)}`, "error"),
+  });
+
+  const pauseMutation = useMutation({
+    mutationFn: async (vars: { source: string; paused: boolean }) =>
+      vars.paused ? pauseEventSource(vars.source) : resumeEventSource(vars.source),
+    onSuccess: (res) => {
+      const updated: EventSourceStatus = res.source;
+      queryClient.setQueryData<{ items: EventSourceStatus[] }>(["events-sources"], (old) => {
+        const list = old?.items ?? [];
+        return { items: list.map((s) => (s.source === updated.source ? updated : s)) };
+      });
+      const label = SOURCE_LABELS[updated.source] ?? updated.source;
+      toast(updated.paused ? `已暂停 ${label}` : `已恢复 ${label}`, "ok");
+    },
+    onError: (err) => toast(`操作来源失败：${errorText(err)}`, "error"),
+  });
+
+  const pages = listQuery.data?.pages ?? [];
+  const items = pages.flatMap((page) => page.items);
+  const unread = pages[0]?.unread ?? 0;
+  const sources = sourcesQuery.data?.items ?? [];
+  const detail: EventItem | null = detailQuery.data?.item ?? items.find((it) => it.id === selectedId) ?? null;
+  const loadError = listQuery.isError ? errorText(listQuery.error) : "";
+  const serviceDisabled = loadError.includes("事件服务未启用");
+  const needLogin = sources.some((s) => s.state === "waiting_login");
+  const needDws = sources.some(
+    (s) => s.state === "disconnected" && /dws|executable|not found|no such/i.test(s.detail),
+  );
+  const hasFilter = q !== "" || sourceFilter !== "" || kindFilter !== "" || statusFilter !== "active";
+
+  const clearFilters = () => {
+    setStatusFilter("active");
+    setSourceFilter("");
+    setKindFilter("");
+    setSearchInput("");
+  };
+
+  const selectEvent = (id: string) => {
+    setSelectedId(id);
+    if (window.matchMedia("(max-width: 960px)").matches) {
+      window.setTimeout(() => detailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
+    }
+  };
+
+  return (
+    <section className="page events-page">
+      <header className="page-head">
+        <div>
+          <div className="eyebrow">EVENTS</div>
+          <h1>事件</h1>
+          <p className="page-desc">
+            钉钉私聊、群聊（含 @我）、待我审批的 OA 与新邮件实时入账；命中通知规则的经 dws 发到你的钉钉。此页只积累，不回复任何人。
+          </p>
+        </div>
+        {unread > 0 && (
+          <div className="page-status">
+            <span className="events-unread-count">未读 {unread}</span>
+          </div>
+        )}
+      </header>
+
+      {needDws && (
+        <div className="notice" role="status">
+          未找到可用的 dws：安装 <code>dingtalk-workspace-cli</code>，并确认 <code>[events].dws_bin</code> 指向可执行文件。
+        </div>
+      )}
+      {needLogin && (
+        <div className="notice" role="status">
+          dws 等待登录：在终端运行 <code>dws auth login</code>，登录后来源会自动重连。
+        </div>
+      )}
+      {serviceDisabled && (
+        <div className="notice" role="status">
+          事件服务未启用（<code>[events].enabled = false</code>）。
+        </div>
+      )}
+      {loadError && !serviceDisabled && (
+        <div className="notice" role="alert">
+          加载事件失败：{loadError}
+        </div>
+      )}
+      {sourcesQuery.isError && (
+        <div className="notice" role="alert">
+          加载来源状态失败：{errorText(sourcesQuery.error)}
+        </div>
+      )}
+
+      {sources.length > 0 && (
+        <div className="events-sources" role="group" aria-label="来源状态">
+          {sources.map((s) => (
+            <div key={s.source} className="events-source-card">
+              <div className="events-source-head">
+                <span className="events-source-name">{SOURCE_LABELS[s.source] ?? s.source}</span>
+                <span className={`badge ${STATE_TONE[s.state] ?? ""}`}>{STATE_LABELS[s.state] ?? s.state}</span>
+              </div>
+              {s.detail && <div className="events-source-detail">{s.detail}</div>}
+              <div className="events-source-foot">
+                <span className="events-source-time">
+                  {s.last_event_at ? `最近事件 ${fmtDateTime(s.last_event_at)}` : "还没有事件"}
+                </span>
+                <button
+                  type="button"
+                  className="btn events-source-toggle"
+                  onClick={() => pauseMutation.mutate({ source: s.source, paused: !s.paused })}
+                  disabled={pauseMutation.isPending}
+                >
+                  {s.paused ? "恢复" : "暂停"}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="events-layout">
+        <div className="events-main-col">
+          <div className="events-toolbar" role="search" aria-label="筛选事件">
+            <div className="access-status-filters" role="group" aria-label="按状态筛选">
+              {STATUS_TABS.map((tab) => (
+                <button
+                  key={tab.value}
+                  type="button"
+                  className={"access-filter" + (statusFilter === tab.value ? " active" : "")}
+                  aria-pressed={statusFilter === tab.value}
+                  onClick={() => {
+                    setStatusFilter(tab.value);
+                    setSelectedId(null);
+                  }}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <select
+              className="input events-select"
+              value={sourceFilter}
+              aria-label="按来源筛选"
+              onChange={(event) => setSourceFilter(event.target.value)}
+            >
+              <option value="">全部来源</option>
+              <option value="im">钉钉 IM</option>
+              <option value="oa">OA 审批</option>
+              <option value="mail">新邮件</option>
+            </select>
+            <select
+              className="input events-select"
+              value={kindFilter}
+              aria-label="按类型筛选"
+              onChange={(event) => setKindFilter(event.target.value)}
+            >
+              {KIND_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+            <input
+              className="input events-search"
+              type="search"
+              value={searchInput}
+              placeholder="搜索标题、正文、发送人…"
+              aria-label="搜索事件"
+              onChange={(event) => setSearchInput(event.target.value)}
+            />
+          </div>
+
+          <aside className="access-list-panel events-list-panel" aria-label="事件列表">
+            <div className="access-list-head">
+              <span>事件</span>
+              <span>{listQuery.isFetching ? "刷新中…" : `${items.length} 条`}</span>
+            </div>
+            {listQuery.isLoading ? (
+              <div className="events-list-hint">加载中…</div>
+            ) : items.length === 0 ? (
+              hasFilter ? (
+                <div className="empty-state events-empty">
+                  <h3>没有符合条件的事件</h3>
+                  <button type="button" className="btn" onClick={clearFilters}>
+                    清除筛选
+                  </button>
+                </div>
+              ) : (
+                <div className="empty-state events-empty">
+                  <h3>还没有事件</h3>
+                  <p>钉钉私聊、群聊（含 @我）、待我审批的 OA 和新邮件接入后，会出现在这里。</p>
+                </div>
+              )
+            ) : (
+              <ol className="access-list events-list">
+                {items.map((ev) => {
+                  const selected = ev.id === selectedId;
+                  return (
+                    <li key={ev.id}>
+                      <button
+                        type="button"
+                        className={
+                          "access-item events-item" +
+                          (selected ? " active" : "") +
+                          (ev.status === "unread" ? " unread" : "")
+                        }
+                        aria-current={selected ? "true" : undefined}
+                        onClick={() => selectEvent(ev.id)}
+                      >
+                        <span className="access-item-head">
+                          <span className="events-item-title">
+                            {ev.status === "unread" && (
+                              <>
+                                <span className="events-unread-dot" aria-hidden="true" />
+                                <span className="sr-only">未读 </span>
+                              </>
+                            )}
+                            <span className="events-item-title-text">{ev.title || "（无标题）"}</span>
+                          </span>
+                          <span className="events-item-time">{fmtDateTime(ev.occurred_at)}</span>
+                        </span>
+                        <span className="events-item-meta">
+                          <span className="events-kind-badge">{KIND_LABELS[ev.kind] ?? ev.kind}</span>
+                          <span className="events-item-who">
+                            {ev.sender_name || "—"}
+                            {ev.conversation_name && ev.conversation_name !== ev.sender_name
+                              ? ` · ${ev.conversation_name}`
+                              : ""}
+                          </span>
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
+            {listQuery.hasNextPage && (
+              <button
+                type="button"
+                className="btn events-load-more"
+                onClick={() => void listQuery.fetchNextPage()}
+                disabled={listQuery.isFetchingNextPage}
+              >
+                {listQuery.isFetchingNextPage ? "加载中…" : "加载更多"}
+              </button>
+            )}
+            {!listQuery.hasNextPage && items.length > 0 && <div className="events-list-end">没有更多了</div>}
+          </aside>
+        </div>
+
+        <section ref={detailRef} className="access-detail-card events-detail-card" aria-label="事件详情">
+          {detail ? (
+            <>
+              <div className="access-detail-head">
+                <div className="access-detail-title-wrap">
+                  <div className="access-detail-title">
+                    <h2>{detail.title || "（无标题）"}</h2>
+                    <span className="events-kind-badge">{KIND_LABELS[detail.kind] ?? detail.kind}</span>
+                    {detail.oa_state === "pending" && <span className="badge warn">待处理</span>}
+                    {detail.oa_state === "done" && <span className="badge">已办</span>}
+                  </div>
+                  <div className="access-detail-sub">
+                    <span>{SOURCE_LABELS[detail.source] ?? detail.source}</span>
+                  </div>
+                </div>
+                <div className="access-actions">
+                  {detail.status === "read" && (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={statusMutation.isPending}
+                      onClick={() => statusMutation.mutate({ id: detail.id, status: "unread" })}
+                    >
+                      标为未读
+                    </button>
+                  )}
+                  {detail.status === "unread" && (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={statusMutation.isPending}
+                      onClick={() => statusMutation.mutate({ id: detail.id, status: "read" })}
+                    >
+                      标为已读
+                    </button>
+                  )}
+                  {detail.status === "ignored" ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={statusMutation.isPending}
+                      onClick={() => statusMutation.mutate({ id: detail.id, status: "unread" })}
+                    >
+                      取消忽略
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={statusMutation.isPending}
+                      onClick={() => statusMutation.mutate({ id: detail.id, status: "ignored" })}
+                    >
+                      忽略
+                    </button>
+                  )}
+                </div>
+              </div>
+              <dl className="events-kv">
+                <dt>发送人</dt>
+                <dd>{detail.sender_name || "—"}</dd>
+                <dt>会话</dt>
+                <dd>{detail.conversation_name || "—"}</dd>
+                <dt>事件时间</dt>
+                <dd>{fmtDateTime(detail.occurred_at)}</dd>
+                <dt>通知</dt>
+                <dd>{notifyLabel(detail)}</dd>
+                {detail.oa_state && (
+                  <>
+                    <dt>审批状态</dt>
+                    <dd>{detail.oa_state === "done" ? "已办" : "待处理"}</dd>
+                  </>
+                )}
+              </dl>
+              <div className="events-body-label">正文{detail.body_truncated ? "（内容过长，已截断）" : ""}</div>
+              <pre className="events-body">{detail.body || "（无正文）"}</pre>
+            </>
+          ) : (
+            <div className="empty-state events-detail-empty">
+              <h3>从左侧选一条事件查看详情</h3>
+            </div>
+          )}
+        </section>
+      </div>
+
+      <div className="sr-only" aria-live="polite">
+        {announce}
+      </div>
+    </section>
+  );
+}

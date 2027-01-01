@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.12.0 - 2027-01-01
+
+这一版新增「事件收件箱」（events）：经外部 `dws`（钉钉 `dingtalk-workspace-cli`）的长连接，实时接入钉钉私聊与群聊消息（含 @我）、待我处理的 OA 审批与新邮件，归一、去重后记入事件账本，在 WebUI 的「事件」页（`/ui/events`）查看；命中默认通知规则的事件用 dws 发钉钉单聊消息通知本人。本期只积累：不回复任何人、不调用模型。
+
+**事件收件箱（events）**
+
+- **`internal/events`**：`Store`（SurrealDB，单语句写入）— `event_item` / `event_source` 两表（schema `0034_events.surql`；唯一 `(source, external_id)` 去重；正文上限 16 KiB 截断打标、标题 ≤ 120 字摘要；状态 `unread/read/ignored`、通知 `not_sent/sent/failed`、审批 `pending/done`）；游标分页（`occurred_at DESC, id DESC`，`before` = `<RFC3339Nano>|<record id>`）与实时未读计数；关键字搜索（标题 / 正文 / 发送人 / 会话名，大小写无关）。
+- **dws 监听 supervisor**：随 gateway 启动 5 个监听子进程——IM `dws event +listen-im --kind all-direct|all-group|at-me`、OA `dws event consume user_oa_approval_task_created/task_redirected/task_finished/instance_terminated/instance_finished`、邮件 `dws event consume user_mail_message_created --email-uid <uid>`（`--flatten -f ndjson`）；stderr 的 `ready` 行置「已连接」，未登录识别为「等待登录」（30 秒重试），进程退出按 2s→5s→10s→30s 退避重启；gateway 退出时 SIGTERM 收尾（5 秒后强杀）；来源状态（已连接 / 等待登录 / 已断开 + 原因 + 最近事件时间）与暂停 / 恢复（`event_source.paused` 跨重启保留）。
+- **归一与规则**：私聊 `im_private`、群聊 `@我` → `im_group_at`、群聊 `im_group`、OA 待审批 `oa_approval`、新邮件 `mail`；默认通知规则：私聊、@我、待我审批、新邮件通知，群里没 @我 的只入账不通知；同一条群消息先到 `im_group`、@我 后到时升为 `im_group_at` 并补通知（只在 `notify_state='not_sent'` 时发，同一事件只通知一次）；OA 任务完成 / 实例终止 / 完成把对应待审批事件标「已办」不另通知；缺 `message_id` 的推送不入账，只计 `dropped_count` 与 `last_drop`。
+- **dws 通知**：`notify.go` 是本期唯一对外写命令——`dws chat +messages-send --as user --open-dingtalk-id <self> --text <摘要>`；通知对象取 `[events].self_open_dingtalk_id`，空则 `dws contact user get-self --format json`；通知失败只置 `notify_state='failed'` + `notify_error`，不影响入账、不重发。不回复任何人或群，不调用模型。
+- **接口**：`GET /api/events/items`（`status` 默认 `active` = 未读+已读，可 `unread/read/ignored`；`source`、`kind`、`q`、`before`、`limit` 默认 50 上限 200）、`GET /api/events/items/{id}`、`POST /api/events/items/{id}/status`、`GET /api/events/sources`、`POST /api/events/sources/{source}/pause|resume`；未启用时 503 `{"error":"事件服务未启用"}`。
+- **配置**：新增 `[events]` 节——`enabled`（默认 true）、`dws_bin`（默认 `dws`）、`mail_email_uid`（空则 `dws mail mailbox list --format json` 取第一个）、`self_open_dingtalk_id`（空则 `dws contact user get-self` 查询）。
+- **Web「事件」页**：`/ui/events`（侧栏「事件」、标题「事件 · Silphium Gateway」）——来源状态卡（已连接 / 等待登录 / 已断开 + 原因、暂停 / 恢复）、工具条（全部 / 未读 / 已读 / 已忽略 + 来源 + 类型 + 关键字搜索）、事件列表（未读点 + 类型徽标 + 标题 + 发送人 / 会话 + 时间，游标「加载更多」）、详情卡（元信息、通知状态、审批状态、正文可选中复制、标为已读 / 未读、忽略 / 取消忽略）；≤960px 单列叠放；10 秒轮询刷新；空态 / 失败态 / dws 未安装或未登录提示。
+- **前置**：本机需安装并登录 `dws`（`dingtalk-workspace-cli`）；未安装时来源显示「已断开 + 未找到 dws 可执行文件」，页面给出安装提示。
+
+**规格与文档**
+
+- 产品说明与开发设计 `docs/spec/events/events.md`、行为场景 `docs/spec/events/events.feature.md`、页面三层 `docs/spec/events/events.page.md`；README 中英文新增「事件收件箱（events）」节。
+
 ## 0.11.0 - 2027-01-01
 
 这一版新增数据库查询工具（`db`）：把 [mink](https://github.com/eomecon/mink)（8 种引擎的 Go 库）接进已有的「访问」（access）通道，数据库地址、库名、用户名等连接信息以 CMDB 的 `database` 配置项为源，密码封存在同一 CI 的 `cmdb_secret` 里；只读语句直通，写与破坏语句需人工审批。

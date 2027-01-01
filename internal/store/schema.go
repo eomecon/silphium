@@ -22,6 +22,7 @@ var requiredTables = []string{
 	"ops_run", "ops_step_run", "ops_gate", "ops_evidence", "ops_event", "ops_lock",
 	"access_target", "access_account", "access_grant", "access_ticket", "access_session",
 	"access_event", "access_recording", "access_host_key", "access_gateway",
+	"event_item", "event_source",
 }
 
 // requiredAnalyzers are the analyzers fulltext indexes depend on.
@@ -91,6 +92,9 @@ var requiredIndexes = map[string][]string{
 	"access_recording": {"access_recording_key", "access_recording_session"},
 	"access_host_key":  {"access_host_key_key", "access_host_key_address", "access_host_key_session"},
 	"access_gateway":   {"access_gateway_key"},
+	// 0034: event inbox (events).
+	"event_item":   {"event_item_source_ext", "event_item_occurred_at", "event_item_status", "event_item_kind"},
+	"event_source": {"event_source_source"},
 }
 
 // requiredFields maps a table to fields doctor expects on it. Fields added by a
@@ -218,6 +222,12 @@ var requiredFields = map[string][]string{
 		"status", "first_seen", "approved_at", "approved_by"},
 	"access_gateway": {"key", "name", "address", "port", "username", "auth_type", "secret_ref",
 		"enabled", "created_at", "updated_at"},
+	"event_item": {"source", "kind", "external_id", "title", "body", "body_truncated",
+		"sender_name", "sender_id", "conversation_name", "conversation_id", "occurred_at",
+		"received_at", "status", "notify_state", "notified_at", "notify_error", "oa_state",
+		"oa_instance_id"},
+	"event_source": {"source", "paused", "last_event_at", "dropped_count", "last_drop",
+		"last_drop_at", "updated_at"},
 }
 
 // SchemaStatus reports what the database is missing.

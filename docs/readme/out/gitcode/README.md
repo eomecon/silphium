@@ -15,6 +15,7 @@
 - **工具**：模型在对话里调用 `exec_task`，由外部执行器（heron）跑一个子任务，派发时确认一次
 - **会话**：退出时给出可复制的恢复命令；`silphium sessions` 列出最近的会话；7 天没动过的会话在启动时自动回收——先导出原文，再留一条摘要与几条长期候选，正文换成占位符
 - **可观测**：`task_run` 记执行终态，`run_event` 按 seq 记事件流，`conversation_summary` 记每次压缩的区间与焦点
+- **事件收件箱**：经 dws 把钉钉私聊 / 群聊（含 @我）、待我审批的 OA 与新邮件实时记入事件账本，在「事件」页（`/ui/events`）查看，命中的经 dws 通知本人（只积累、不回复）
 - **CMDB**：配置项台账，登记服务、主机、数据库与 k8s 对象：带类型的关系、到 access 目标与 kb 文档的绑定（CI / 事件 / MCP 不含任何凭据）、只追加的事件历史、面向 AI 会话的一站式上下文包，以及从 access 目标幂等回填；写操作走 `silphium cmdb …`，AI 只读查询走 `silphium mcp cmdb`；密钥值另行封存在 `cmdb_secret`（`silphium cmdb secret set` 在终端明文输入两次、一致才写入），只以 `cmdb://<ci-key>/<name>` 引用，供绑定到该 CI 的 access 目标在连接时解析
 
 ## 安装
@@ -411,6 +412,27 @@ silphium tool db query db:orders-prod --sql "select 1"
 ```
 
 审计与会话复用「访问」的 `access_session` / `access_event` / `access_recording`（脱敏、加密），`/ui/access` 可查看与审批。参数与引擎取值见 `docs/spec/db-tool/db-tool.md`。
+
+### 事件收件箱（events）
+
+gateway 可以经外部 `dws`（钉钉 `dingtalk-workspace-cli`）的长连接，把钉钉里来的事实时接进 silphium：私聊与群聊消息（含 @我）、待我处理的 OA 审批、新邮件。三种来源归一并去重后记入事件账本（`event_item`），在仪表盘的「事件」页（`/ui/events`，侧栏「事件」）按事件时间倒序查看；命中默认通知规则的事件（私聊、@我、待审批、新邮件）再用 `dws chat +messages-send` 发一条钉钉单聊消息给本人。此页只积累，不回复任何人，不调用模型。
+
+- 前置：本机安装并登录 `dws`（`dws auth login`）；gateway 启动时自动拉起 5 个监听子进程（IM 全部单聊、全部群聊、@我 + OA 审批 + 新邮件），退出时 SIGTERM 收尾，进程意外退出会退避重连。
+- 「事件」页：顶部三张来源卡（已连接 / 等待登录 / 已断开 + 原因，可暂停 / 恢复）；下方工具条（状态：全部 / 未读 / 已读 / 已忽略，来源、类型、关键字搜索）与事件列表（未读标记、游标「加载更多」）；右侧详情卡（原文、发送人、会话、事件时间、通知状态、审批状态）与「标为已读 / 未读」「忽略 / 取消忽略」。
+- 「来源 + 来源事件 ID」唯一去重；群里没 @我 的只入账不通知；同一条群消息先到、@我 后到时升为 `im_group_at` 并补发通知；通知失败不影响入账，详情里看得到原因。
+- 接口：`GET /api/events/items`、`GET /api/events/items/{id}`、`POST /api/events/items/{id}/status`、`GET /api/events/sources`、`POST /api/events/sources/{source}/pause|resume`。
+
+配置（`~/.silphium/config.toml`，缺省即可用）：
+
+```toml
+[events]
+enabled = true
+dws_bin = "dws"                     # dws 可执行文件（PATH 名或绝对路径）
+mail_email_uid = ""                 # 空则启动时 `dws mail mailbox list` 自动取
+self_open_dingtalk_id = ""          # 通知对象；空则 `dws contact user get-self` 查询
+```
+
+产品说明与设计见 `docs/spec/events/events.md`，页面三层见 `docs/spec/events/events.page.md`。
 
 ## 当前状态
 

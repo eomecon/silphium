@@ -1,0 +1,53 @@
+# 事件收件箱（events）验收记录
+
+日期 2027-01-01；版本 **0.12.0**；环境 macOS/arm64，Go 1.27.5，gateway `127.0.0.1:20188`（pid 62030），SurrealDB `ws://127.0.0.1:20180`（namespace `silphium`，database `main`）。
+
+**本机未安装 `dws`**（`dingtalk-workspace-cli`），所以真实钉钉事件的端到端（A1–A5、A12 的真源）没有走过。同一执行链路由「假 dws 进程 + 真 SurrealDB」的集成测试覆盖：stderr `ready` 行、stdout NDJSON 事件行、at-me 升级、通知调用次数、OA 办结、暂停 / 恢复。真实 dws 的字段名与参数以「未做 / 待实测」为准。
+
+## 自动化验证（全部 PASS）
+
+| 命令 | 结果 |
+|------|------|
+| `go test ./internal/events/ -count=1` | PASS（normalize / notify / cursor / limit 单测） |
+| `SILPHIUM_TEST_ENDPOINT=ws://127.0.0.1:20180 go test ./internal/events/ -count=1 -run Integration -v` | PASS：`TestStoreEventsIntegration`（15.5s）、`TestServiceDwsFlowIntegration`（0.9s）；在隔离 namespace `silphium_events_test` 里跑，0034 重复应用两次验证幂等 |
+| `go test ./internal/gateway/ -run TestEvents -count=1` | PASS（6 条路由 + 参数校验 + 404 / 503） |
+| `make check` | PASS（fmt-check / vet / test / lint `0 issues`） |
+| `npm --prefix web run build` | PASS（tsc + vite） |
+| `python3 /Users/hoofor/.agents/skills/ct-indie/scripts/check_design_thin.py docs/spec/events/events.md` | `OK: 开发设计非薄（1 个文件）` |
+| `python3 /Users/hoofor/.agents/skills/ct-ui/scripts/check_frontend_bdd.py docs/spec/events/events.feature.md --page docs/spec/events/events.page.md --project .` | `OK: 前端 BDD 断言可判定` |
+| `python3 scripts/readme.py --check` | `readme outputs are up to date` |
+
+## 场景对照（A1–A15）
+
+| 编号 | 场景 | 结论 | 证据 |
+|------|------|------|------|
+| A1 | 私聊消息实时入账并通知 | 通过（假 dws） | `TestServiceDwsFlowIntegration`：`o2o_all` 行 → `im_private` + `NotifySent`（通知计数 3） |
+| A2 | 群里 @我 入账并通知 | 通过（假 dws） | 同测试：at-me 先到 → `m-2` 记 `im_group_at` + 通知（计数 2） |
+| A3 | 群里没 @我 只入账不通知 | 通过（假 dws） | 同测试：group 先到 → `im_group`、通知计数 0；重复 group 行不再通知 |
+| A4 | OA 待我审批入账并通知 | 通过（假 dws） | 同测试：`user_oa_approval_task_created` → `oa_approval`（pending）+ 通知（计数 4） |
+| A5 | 新邮件入账并通知 | 通过（假 dws） | 同测试：`user_mail_message_created` → `mail` + 通知（计数 5） |
+| A6 | 重复推送不重复入账、不重复通知 | 通过 | 集成：唯一 `(source, external_id)`，重复 `m-1` group 后 unread 仍 1、通知仍 1；store 测试重复 `INSERT IGNORE` created=false |
+| A7 | 通知失败不影响入账、详情可见原因 | 通过 | store：`MarkNotifyFailed` → `failed` + `notify_error`；gateway 测试与页面读 `notify_state/notify_error` |
+| A8 | 列表倒序、来源 / 类型筛选、关键字搜索 | 通过 | `TestStoreEventsIntegration`：顺序 `mail-1,t-1,p-1,m-1`、`source/kind/status/q` 过滤、`limit=2` 两页游标无重叠 |
+| A9 | 已读 / 取消已读、忽略 / 取消忽略 | 通过（接口） | store：`SetStatus` 三态迁移与非法值拒绝；页面按钮走同一 `POST …/status`（浏览器未逐项点，见「未做」） |
+| A10 | 暂停 / 恢复来源，暂停期间不入账、不补拉 | 通过 | 集成：`SetPaused` 持久化 `paused`、恢复后新起 3 个 IM 监听；live：`POST …/im/pause` → `state=paused`、`…/resume` → `disconnected`（重新尝试拉起 dws） |
+| A11 | dws 未安装 / 未登录 / 断开提示 | 未安装：live 实测；未登录：仅代码路径 | live：三源 `disconnected` + 原因 `启动 dws 失败：exec: "dws": executable file not found in $PATH`（mail 另报无法取 UID）；页面顶部提示条 + 来源卡原因。`waiting_login` 由 stderr 的未登录关键字与 30s 重试实现，真实 dws 未登录未实测 |
+| A12 | OA 办结后事件标已办、不另通知 | 通过（假 dws） | 集成：`task_finished` → `oa_state=done`、通知计数不变（仍 4）；store：`MarkOADoneByTask` / `MarkOADoneByInstance` |
+| A13 | 只积累不回应 | 通过 | 唯一对外写命令是 `notify.go` 的 `dws chat +messages-send --as user --open-dingtalk-id <self> --text …`（`TestDwsNotifierSendsToSelf` 断言参数）；无回复会话 / 群消息的代码路径 |
+| A14 | 重启 gateway 后账本仍在、监听恢复、已通知不重复通知 | 部分实测 | live：`make update-local` 重启 gateway（pid 51117 → 62030）后 `/api/events/sources` 200，`paused` 状态跨重启保留（0034 表已应用）；「已通知不重复通知」由唯一索引 + `MarkNotified` 仅 `not_sent` CAS 保证（集成测试第二次 `MarkNotified` 不改 `notified_at`）；真实 dws 重放未测 |
+| A15 | 事件页空态 | 通过（live UI） | Playwright 截图：三张来源卡（已断开）+ dws 提示条 + 空态「还没有事件」+ 工具条 + 未选中详情空态 |
+
+## live 走查（2027-01-01 12:2x UTC+8）
+
+- `make update-local`：`build OK`、`install OK`、`restart pid 51117 -> 62030`、`health OK`、`ui 2/2 assets match`。
+- `GET /api/events/sources` → `im`（3 个 listener：all-direct / all-group / at-me）、`oa`（1 个）、`mail`（1 个）三源 `disconnected`；im / oa 原因「启动 dws 失败：exec: "dws": executable file not found in $PATH」；mail 原因「无法获取邮箱账号 UID：dws mail mailbox list 失败（可在 [events] 写 mail_email_uid）」。
+- `GET /api/events/items` → `{"items":[],"next_before":"","unread":0}`。
+- `POST /api/events/sources/im/pause` → `state=paused, paused=true`；`…/resume` → `state=disconnected, paused=false`；`…/sources/x/pause` → 400。
+- `GET /api/events/items?status=bogus` → 400 `status 只能是 active、unread、read 或 ignored`；`GET /api/events/items/event_item:nope` → 404 `事件不存在`；`POST …/status` 同 id → 404。
+- `/ui/events` → 200；Playwright（`playwright-cli`）打开：标题「事件 · Silphium Gateway」、三张来源卡、dws 提示条、空态、工具条（全部 选中 / 未读 / 已读 / 已忽略、来源下拉、类型下拉、搜索框）、未选中详情空态；点「暂停」→ 卡片变「已暂停」+ 按钮变「恢复」→ 点「恢复」→ 回「已断开」。
+
+## 未做 / 待实测
+
+- **真实 dws 端到端**：本机装 `dws`（`dingtalk-workspace-cli`）并 `dws auth login` 后，按 A1–A15 逐项跑真实钉钉事件；据实样校正 `internal/events/normalize.go` 里的字段候选与 `listener.go` 的命令参数（`+listen-im` / `event consume` / `+messages-send` / `contact user get-self` / `mail mailbox list`）。
+- **页面交互逐项点验**：标已读 / 取消已读 / 忽略 / 取消忽略 / 加载更多 / 窄窗（≤960px）单列滚动，本次只做了接口测试与静态页面检查（live 账本为空，没有可点的事件）。
+- 侧栏未读角标、批量已读、「通知规则配置」均为「不做」项，未实现。

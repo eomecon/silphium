@@ -18,6 +18,7 @@ import (
 	"github.com/eomecon/silphium/internal/debuglog"
 	"github.com/eomecon/silphium/internal/driver"
 	"github.com/eomecon/silphium/internal/driver/qodercn"
+	"github.com/eomecon/silphium/internal/events"
 	"github.com/eomecon/silphium/internal/gateway"
 	"github.com/eomecon/silphium/internal/kb"
 	"github.com/eomecon/silphium/internal/memory"
@@ -227,6 +228,9 @@ func runGatewayServer(args []string) error {
 				})
 			}
 		}
+		if cfg.Events.Enabled {
+			attachEvents(srv, db, cfg)
+		}
 		srv.SetRepoProjects(db, cfg.Repo)
 		defer func() {
 			cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -392,6 +396,22 @@ func (l cmdbDocLookup) DocTitles(ctx context.Context, ids []string) (map[string]
 		out[id] = cmdb.DocInfo{Title: doc.Title, Scope: doc.Scope}
 	}
 	return out, nil
+}
+
+// attachEvents wires the 事件收件箱（events）: dws listeners for DingTalk IM (all
+// direct + all group + @me), OA approvals and new mail. It never fails
+// startup — a missing or logged-out dws shows up as a source state on the page.
+// Listeners start in srv.Start (events.Run) and stop with the gateway context.
+func attachEvents(srv *gateway.Server, db *store.Store, cfg *service.Config) *events.Service {
+	svc := events.NewService(events.Options{
+		Store:        events.NewStore(db),
+		Bin:          cfg.Events.DwsBin,
+		BaseURL:      cfg.Gateway.BaseURL(),
+		MailEmailUID: cfg.Events.MailEmailUID,
+		SelfOpenID:   cfg.Events.SelfOpenDingTalkID,
+	})
+	srv.SetEvents(svc)
+	return svc
 }
 
 // attachCMDB wires the configuration-item ledger. It never fails startup: the

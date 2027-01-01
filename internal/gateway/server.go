@@ -95,6 +95,9 @@ type Server struct {
 	// Configuration-item ledger (CMDB).
 	cmdb CMDBService
 
+	// 事件收件箱（events）: DingTalk IM / OA / mail ingested through dws.
+	events EventsService
+
 	// 「项目」 page handler (read-only project list + repo-map previews).
 	repoProjects *repoProjectsHandler
 
@@ -808,6 +811,14 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/cmdb/seed", s.handleCMDBSeed)
 	mux.HandleFunc("GET /api/cmdb/export", s.handleCMDBExport)
 
+	// 事件收件箱（events）API：钉钉 IM / OA / 邮件经 dws 入账的事件。
+	mux.HandleFunc("GET /api/events/items", s.handleEventsItems)
+	mux.HandleFunc("GET /api/events/items/{id}", s.handleEventsItem)
+	mux.HandleFunc("POST /api/events/items/{id}/status", s.handleEventsItemStatus)
+	mux.HandleFunc("GET /api/events/sources", s.handleEventsSources)
+	mux.HandleFunc("POST /api/events/sources/{source}/pause", s.handleEventsSourcePause)
+	mux.HandleFunc("POST /api/events/sources/{source}/resume", s.handleEventsSourceResume)
+
 	// Projects (「项目」 page) API: read-only GET. The method-less patterns
 	// answer every other verb with 405 instead of falling through to "/".
 	mux.HandleFunc("GET /api/repo/projects", s.handleRepoProjects)
@@ -904,6 +915,15 @@ func (s *Server) Start(ctx context.Context) error {
 	if s.currentUsageStore() != nil || s.currentRouteEventStore() != nil || s.debugStore != nil {
 		go s.usageRetentionLoop(ctx)
 	}
+	// 事件收件箱：随 gateway 拉起 dws 监听子进程，ctx 取消时向子进程发 SIGTERM 并等待退出。
+	var eventsDone chan struct{}
+	if s.events != nil {
+		eventsDone = make(chan struct{})
+		go func() {
+			defer close(eventsDone)
+			s.events.Run(ctx)
+		}()
+	}
 
 	// Serve in the background so both a listen failure and a shutdown request
 	// can finish Start. Shutdown waits up to 5s for in-flight requests; any
@@ -927,6 +947,12 @@ func (s *Server) Start(ctx context.Context) error {
 		}
 		if err := <-errCh; err != nil && err != http.ErrServerClosed {
 			return err
+		}
+		if eventsDone != nil {
+			select {
+			case <-eventsDone:
+			case <-time.After(6 * time.Second):
+			}
 		}
 		return nil
 	}
