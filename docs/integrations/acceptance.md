@@ -1,0 +1,65 @@
+# 平台集成（integrations）验收记录
+
+日期 2027-01-01；版本 **0.13.0**；环境 macOS/arm64，Go 1.27.5，gateway `127.0.0.1:20188`（pid 74663），SurrealDB `ws://127.0.0.1:20180`。本机初始没有 `dws`，live 走查里通过新页面的「下载 dws」按钮真实安装了 `dingtalk-workspace-cli` 1.0.74（`/opt/homebrew/bin/dws`）。
+
+## 自动化验证（全部 PASS）
+
+| 命令 | 结果 |
+|------|------|
+| `go test ./internal/integrations/ -count=1` | PASS：解析单测（版本 / 授权链接 / 授权码 / 登录态 JSON / 最后非空行）+ 假 npm / 假 dws 脚本流程测试（未安装与错误映射、下载成功与幂等、下载失败、无 npm、登录授权成功并回调、等待中取消、超时、非零退出、退出 0 未登录） |
+| `SILPHIUM_TEST_ENDPOINT=ws://127.0.0.1:20180 go test ./internal/events/ -count=1 -run Integration` | PASS（0.12.0 的假 dws + 真 SurrealDB 流程仍通过；`TestSetBinAndReconnectRestartsListeners` 在普通 `go test ./internal/events/` 里 PASS：`SetBin` / `Reconnect` 换 bin 重起 5 个监听并解析 self ID / 邮箱 UID） |
+| `go test ./internal/gateway/ -run TestIntegrations -count=1` | PASS（5 条路由转发、503 未挂载、404 / 400 / 500 错误映射） |
+| `make check` | PASS（fmt-check / vet / test / lint `0 issues`） |
+| `npm --prefix web run build` | PASS（tsc + vite） |
+| `python3 /Users/hoofor/.agents/skills/ct-indie/scripts/check_design_thin.py docs/spec/integrations/integrations.md` | `OK: 开发设计非薄（1 个文件）` |
+| `python3 /Users/hoofor/.agents/skills/ct-ui/scripts/check_frontend_bdd.py docs/spec/integrations/integrations.feature.md --page docs/spec/integrations/integrations.page.md --project .` | `OK: 前端 BDD 断言可判定` |
+| `python3 scripts/readme.py --check` | `readme outputs are up to date` |
+
+## 场景对照（A1–A24）
+
+| 编号 | 场景 | 结论 | 证据 |
+|------|------|------|------|
+| A1 | 设置侧栏新增「集成」入口 | 通过（live UI） | Playwright：设置菜单第一项「集成」→ `/ui/settings/integrations`，标题「集成 · Silphium Gateway」，页头 h1「平台集成」 |
+| A2 | dws 未下载时显示未下载 | 通过（live UI + API） | `GET /api/integrations` → `installed=false, npm_path=/opt/homebrew/bin/npm, logged_in=false, install.state=idle, login.state=idle`；卡片徽标「未下载」「未登录」、主按钮「下载 dws」 |
+| A3 | dws 已下载时显示版本与路径 | 通过（live UI + API） | 下载成功后 API `installed=true, version=v1.0.74, dws_path=/opt/homebrew/bin/dws`；卡片信息行「dws 版本 v1.0.74」「dws 路径 /opt/homebrew/bin/dws」 |
+| A4 | 钉钉已登录时显示账号 | 待实测（需真实授权） | 假 dws 自动化：登录后账号解析为 张小明 · 某某科技 / open-1 / u-1；真实 `dws auth status` 已登录形状未实测（见「未做 / 待实测」） |
+| A5 | 点「下载 dws」开始安装并看到进度 | 通过（live UI） | 点击后徽标加「下载中」，状态文字「正在下载 dws，可能需要一两分钟…」，安装输出块「等待输出…」，按钮消失 |
+| A6 | 下载成功后状态变为已下载并自动重连 | 通过（live） | 真实 `npm install -g dingtalk-workspace-cli --no-audit --no-fund` 退出 0（输出 `added 9 packages in 4s`）；API `install.state=succeeded`、`installed=true`；吐司「dws 下载完成」；`/api/events/sources` 由「executable file not found」变为 IM×3 + OA 监听 `waiting_login`（`Reconnect` 生效） |
+| A7 | 下载失败时显示原因并可重试 | 通过（自动化） | `TestInstallNpmFailure`：假 npm 退出 1 → `install.state=failed`，`message` 为最后一行 `npm ERR! errno -13`，`output` 含 `npm ERR! code EACCES`；页面失败分支显示「下载失败：…」与「重试下载」（代码路径，live 未真实触发） |
+| A8 | 找不到 npm 时提示先安装 Node.js | 通过（自动化） | `TestInstallWithoutNpm`：`install.state=failed`，`message=未找到 npm：请先安装 Node.js（自带 npm）` |
+| A9 | 下载进行中重复点击不会重复安装 | 通过（自动化） | `TestInstallSuccessAndAlreadyInstalled`：已安装后再次 `StartInstall` 不调 npm（调用计数 1）；`runInstall` 作业槽互斥、运行中重复发起返回当前作业 |
+| A10 | 点「登录钉钉」生成授权链接 | 通过（live） | 真实 `dws auth login --recommend --no-browser`：API `login.state=waiting`，`login.url=https://login.dingtalk.com/oauth2/auth?…redirect_uri=http%3A%2F%2F127.0.0.1%3A54588%2Fcallback…`；页面徽标「等待授权」、状态「等待钉钉授权…」、链接按钮「打开钉钉授权页」、「取消登录」 |
+| A11 | 未生成授权链接前提示正在准备 | 通过（代码路径） | 状态 `starting` 分支渲染「正在生成授权链接…」+「取消登录」，无空链接；自动化 `TestLoginWaitingThenCancel` 观察到 `waiting` 且 URL 非空，`starting` 为瞬时中间态未单独断言 |
+| A12 | 授权完成后自动变为已登录并自动重连 | 通过（自动化，真实授权待实测） | `TestLoginAuthorized`：假 dws 打印链接 → 写登录态 → 退出 0 → `login.state=authorized`、`logged_in=true`、账号解析、`OnAuthorized` 调用 1 次；页面「钉钉已登录」吐司与已登录分支为代码路径 |
+| A13 | 取消登录终止等待 | 通过（live + 自动化） | live：点「取消登录」→ API `login.state=cancelled, message=已取消登录`，日志 `finished_at` 写入；吐司「已取消登录」；页面回到「登录钉钉」+ 状态条「已取消登录」；`pgrep -fl "auth login"` 为空（wrapper 与 vendor 进程均已退出）。自动化 `TestLoginWaitingThenCancel` 断言取消后状态不被退出回调覆盖、重复取消返回 400 |
+| A14 | 登录失败时显示原因 | 通过（自动化） | `TestLoginFailureAndNoAuthExit`：非零退出且输出 `错误: 授权被拒绝` → `failed` 且 message 含「授权被拒绝」；退出 0 仍未登录 → `failed` 且 message 含「登录未完成」 |
+| A15 | 登录超时提示重新发起 | 通过（自动化） | `TestLoginTimeout`（LoginTimeout 设为 300ms）：`login.state=timeout`，`message=授权链接已过期，请重新发起登录`；页面超时分支显示该文案与「重新登录」按钮 |
+| A16 | 未下载 dws 时不能发起登录 | 通过（自动化） | `TestGetNotInstalledAndErrors`：`StartLogin` → `ErrDWSMissing`；gateway 映射 400 `未找到 dws，请先下载` |
+| A17 | dws 未下载时首页显示下载引导 | 通过（live UI） | Playwright 首页：区域「先把钉钉接进来」，第 1 步「下载 dws」徽标「当前步骤」、第 2/3 步「未开始」，按钮「前往下载 dws」→ `/ui/settings/integrations` |
+| A18 | dws 已下载未登录时首页显示登录引导 | 通过（live UI） | 下载后回首页：第 1 步「已完成」+「已下载 v1.0.74」，第 2 步「登录钉钉」徽标「当前步骤」，按钮「前往登录钉钉」→ `/ui/settings/integrations` |
+| A19 | 已下载且已登录时首页不显示引导 | 代码路径（待真实登录） | `HomePage`：`showGuide = !!item && (!installed \|\| !logged_in)`；`logged_in=true` 时不渲染引导卡 |
+| A20 | 集成服务不可用时首页不受影响 | 通过（代码路径 + 单测 503） | 首页 query `retry: false`，错误时 `query.data` 为空 → 不渲染引导、不弹吐司；503 文案由 `TestIntegrationsRoutesDisabledWithoutService` 覆盖 |
+| A21 | 未知集成返回 404 | 通过（live + 自动化） | live：`GET /api/integrations/unknown` → 404 `{"error":"未知集成"}`；自动化覆盖 4 个入口的 404 映射 |
+| A22 | 集成服务未挂载返回 503 | 通过（自动化） | `TestIntegrationsRoutesDisabledWithoutService`：5 条路由均 503 `平台集成服务未启用` |
+| A23 | 只执行固定命令，不接受用户输入 | 通过（代码审阅） | `integrations.Service` 的 5 个方法只接收 `id`（仅用于比对 `dingtalk`），不读 `r.Body`；命令参数在 `job.go` 写死：`npm install -g --no-audit --no-fund dingtalk-workspace-cli`、`dws auth login --recommend --no-browser`；探测固定 `--version` / `auth status --readonly --format json` / `prefix -g` |
+| A24 | 页面轮询刷新状态 | 通过（代码 + live 观察） | 集成页 `refetchInterval`：任务进行中（下载 running / 登录 starting 或 waiting）2000ms，否则 10000ms；首页 15000ms；live：点击后 2 秒内看到状态变化 |
+
+## live 走查（2027-01-01 12:1x–13:1x UTC+8）
+
+- `make update-local`：`build OK`、`install OK`、`restart pid 65463 -> 73730`、`health OK`、`ui 2/2 assets match`；按实测校正 IM 监听参数后再次 `make update-local` → pid 74663。
+- `GET /api/integrations`（初始）：`installed=false, npm_path=/opt/homebrew/bin/npm, logged_in=false`，`install.state=idle`，`login.state=idle`。
+- Playwright 首页 → 引导卡（第 1 步当前，按钮「前往下载 dws」）→ 点击进集成页 → 截图：设置菜单「集成 / 模型 / 观测 / 调试」，钉钉卡「未下载 / 未登录」+「下载 dws」。
+- 点「下载 dws」→ 截图「下载中 / 正在下载 dws，可能需要一两分钟… / 安装输出：等待输出…」→ 真实 npm 全局安装成功（`added 9 packages in 4s`）→ 页面变「已下载 / 未登录」、信息行 v1.0.74 与 /opt/homebrew/bin/dws、说明「dws 已就绪…」+「登录钉钉」。
+- 事件收件箱联动：`/api/events/sources` 在安装 + `Reconnect` 后由「启动 dws 失败」变 IM×3 + OA `waiting_login`（等待登录文案已指向平台集成页）；mail 在未登录时仍为「无法获取邮箱账号 UID」（登录后可解析）。
+- 点「登录钉钉」→ 截图「等待授权 / 等待钉钉授权… / 打开钉钉授权页 / 取消登录」，API `login.url` 为真实 `https://login.dingtalk.com/oauth2/auth?...redirect_uri=http%3A%2F%2F127.0.0.1%3A54588%2Fcallback...`。
+- 点「取消登录」→ 吐司「已取消登录」、状态条「已取消登录」、按钮回「登录钉钉」；`pgrep -fl "auth login"` 为空。
+- 首页（已下载未登录）→ 第 1 步「已完成 已下载 v1.0.74」、第 2 步「当前步骤」、按钮「前往登录钉钉」。
+- 负向：`GET /api/integrations/unknown` → 404 `{"error":"未知集成"}`；`POST /api/integrations/dingtalk/login/cancel`（无等待中登录）→ 400 `{"error":"没有等待中的登录"}`；`/ui/settings/integrations` → 200。
+- 窄窗（760×900）：`window.innerWidth=760, document.documentElement.scrollWidth=760`（无横向溢出），信息行单列、登录按钮整行；截图留存会话目录 `.playwright-cli/`。
+- 事件页 `/ui/events`：来源提示条出现「前往平台集成下载」/「前往平台集成登录」链接；「未找到可用的 dws」提示在 dws 已安装、mail UID 获取失败时不再误报（本次一并修正）。
+
+## 未做 / 待实测
+
+- **真实钉钉授权确认与已登录态**：登录链接只发起到「等待授权」并取消，未在钉钉里点确认。待用户在集成页完成一次真实授权后核对：`dws auth status --readonly --format json` 已登录形状 → 校正 `parseAuthStatus` 的账号候选键；登录子进程退出 0 → `authorized` → `OnAuthorized` → 事件监听重连 → 5 个监听（含 mail，需 `dws mail mailbox list` 解析 UID）变 `connected`；首页引导消失（A4 / A19）。
+- **下载失败 / 无 npm / 登录失败 / 超时 / 幂等**：由假 npm / 假 dws 自动化覆盖，live 只走了真实下载成功与真实登录发起 / 取消。
+- 其他平台集成卡片、退出登录、卸载 / 升级 dws：本期「不做」项，未实现。

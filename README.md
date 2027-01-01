@@ -20,6 +20,7 @@ A single-user personal agent on your machine: chat in the terminal, content land
 - **Sessions**: on exit, gives a copyable resume command; `silphium sessions` lists recent sessions; sessions untouched for 7 days auto-recycle on startup—export original text first, then keep a summary and a few long-term candidates, replace body with placeholder
 - **Observable**: `task_run` records execution final state, `run_event` records event stream by seq, `conversation_summary` records each compression's range and focus
 - **Event inbox**: DingTalk private and group messages (including @me), OA approvals waiting for me and new mail are recorded into an event ledger through `dws`; view them on the Events page (`/ui/events`) and matching kinds notify me via dws (accumulate only, no replies)
+- **Platform integrations**: Settings → Integrations (`/ui/settings/integrations`) probes the local dws CLI and DingTalk login state from the web page and offers buttons to download (global npm install of `dingtalk-workspace-cli`) and log in (DingTalk authorization link, cancellable, timeout notice); the home page shows a step-by-step guide while dws is missing or not logged in
 - **CMDB**: configuration-item ledger for services, hosts, databases and k8s objects: typed relations, links to access targets and kb docs (no credentials in CIs, events or MCP), append-only event history, a one-call context pack for AI sessions, idempotent seed from access targets; `silphium cmdb …` for writes and `silphium mcp cmdb` for read-only AI queries; secret values are sealed separately in `cmdb_secret` (written with `silphium cmdb secret set`, which shows two plaintext entries that must match) and referenced only as `cmdb://<ci-key>/<name>`, resolved at connect time for access targets linked to that CI
 
 ## Install
@@ -401,7 +402,7 @@ Sessions and audit reuse the access ledger (`access_session` / `access_event` / 
 
 The gateway can ingest DingTalk events in real time through the external `dws` CLI (`dingtalk-workspace-cli`) long-lived listeners: private and group IM messages (including @me), OA approvals waiting for me, and new mail. The three sources are normalized, deduplicated and stored in the event ledger (`event_item`), shown newest first on the Events page (`/ui/events`, sidebar "事件"); events matching the default notify rule (private message, @me, waiting approval, new mail) are pushed to the user as a DingTalk direct message via `dws chat +messages-send`. This page only accumulates — it never replies to anyone and calls no model.
 
-- Prerequisite: install `dws` and log in (`dws auth login`); the gateway starts five listener children on boot (IM all-direct, all-group, at-me + OA approvals + new mail), stops them with SIGTERM on exit and restarts with backoff when one dies.
+- Prerequisite: install and log in to `dws` — use "Download dws" and "Log in with DingTalk" on the Settings → Integrations page, or run `npm i -g dingtalk-workspace-cli` then `dws auth login` in a terminal; the gateway starts five listener children on boot (IM all-direct, all-group, at-me + OA approvals + new mail), stops them with SIGTERM on exit and restarts with backoff when one dies.
 - Events page: three source cards on top (connected / waiting login / disconnected + reason, pause / resume); a toolbar (status: all / unread / read / ignored, source, kind, keyword search) and the event list (unread marker, cursor "load more"); a detail card on the right (body, sender, conversation, event time, notify state, approval state) with "mark read / unread" and "ignore / unignore".
 - Unique on (source, external event id); group messages that do not @me are stored without notification; when the @me copy of an already stored group message arrives it is promoted to `im_group_at` and notified then; a failed notification never blocks storage and its reason shows in the detail card.
 - API: `GET /api/events/items`, `GET /api/events/items/{id}`, `POST /api/events/items/{id}/status`, `GET /api/events/sources`, `POST /api/events/sources/{source}/pause|resume`.
@@ -417,6 +418,17 @@ self_open_dingtalk_id = ""          # notify target; empty: resolved via `dws co
 ```
 
 Product spec and design: `docs/spec/events/events.md`; page layers: `docs/spec/events/events.page.md`.
+
+### Platform integrations (integrations)
+
+A new "集成" (Integrations) page under Settings (`/ui/settings/integrations`) hosts the first platform integration, DingTalk: it shows whether the local dws CLI is installed (version and path) and whether DingTalk is logged in (account), with buttons to download and log in right from the web page. The home page (`/ui/`) shows a "先把钉钉接进来" step-by-step guide whenever dws is missing or DingTalk is not logged in, linking straight to the integrations page.
+
+- Download: the gateway runs `npm install -g dingtalk-workspace-cli --no-audit --no-fund`, shows the running state and the tail of the install output, and offers a retry on failure (missing npm is reported as "install Node.js first"); on success the event inbox listeners switch to the new dws path and reconnect immediately.
+- Login: the gateway runs `dws auth login --recommend --no-browser` and shows the DingTalk authorization link it prints as "打开钉钉授权页"; after confirming in DingTalk the card turns "已登录" and the event listeners reconnect; the login can be cancelled and times out after 5 minutes without authorization.
+- Only fixed commands run — request bodies are never used; no token is read or stored; all state comes from live probes (2-second cache) and in-memory jobs, nothing is persisted.
+- API: `GET /api/integrations`, `GET /api/integrations/{id}`, `POST /api/integrations/{id}/install`, `POST /api/integrations/{id}/login`, `POST /api/integrations/{id}/login/cancel`; reuses `[events].dws_bin`, no new configuration keys.
+
+Product spec and design: `docs/spec/integrations/integrations.md`; page layers: `docs/spec/integrations/integrations.page.md`.
 
 ## Current Status
 

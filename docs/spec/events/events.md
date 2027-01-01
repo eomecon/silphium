@@ -196,7 +196,7 @@ flowchart TD
 - **是什么**：npm 包 `dingtalk-workspace-cli`（`~/.dws/cache/version-check.json` 记 current `1.0.74`，2026-12-29 检查）；16 个 `dingtalk-*` skill 已装（`~/.claude/skills/`、`~/.dws/skills/multi/`）。
 - **本机状态（未实测项）**：`dws` **不在 PATH**（普通 shell 与登录 shell 均未找到可执行文件）；`~/.dws/audit/audit-20261230.jsonl` 最后一条记录为**未登录**（`not_authenticated`）。开工前要先装 `dws` 并 `dws auth login`。
 - **事件监听接口（读 skill 参考，未实跑）**：
-  - IM 消息：`dws event +listen-im` 长连接；EventKey 有 `user_im_message_receive_o2o_all`（全部单聊）、`user_im_message_receive_group_all`（全部群消息）、`user_im_message_receive_at`（被 @ 消息）；`--flatten -f ndjson` 输出，stdout 每行一个事件，stderr 为生命周期（有 `[event] ready ...` 行）；SIGTERM 干净退出并自动取消本次新订阅；常见字段 `event_id` / `message_id` / `conversation_id` / `sender` / `sender_open_dingtalk_id` / `content` / `create_time` / `event_time` / `quoted_message` 等。
+  - IM 消息：`dws event +listen-im` 长连接；EventKey 有 `user_im_message_receive_o2o_all`（全部单聊）、`user_im_message_receive_group_all`（全部群消息）、`user_im_message_receive_at`（被 @ 消息）；`-f ndjson` 输出（dws v1.0.74 实测：`+listen-im` 不接受 `--flatten`），stdout 每行一个事件，stderr 为生命周期（有 `[event] ready ...` 行）；SIGTERM 干净退出并自动取消本次新订阅；常见字段 `event_id` / `message_id` / `conversation_id` / `sender` / `sender_open_dingtalk_id` / `content` / `create_time` / `event_time` / `quoted_message` 等。
   - OA 审批：`dws event consume user_oa_approval_task_created|task_redirected|task_finished ... --flatten -f ndjson` 长连接；用当前用户 OAuth 登录态；范围是该 OAuth 用户相关的全部 OA 事件（不需要审批人参数）；另有 `instance_started/cc/terminated/finished`。
   - 新邮件：`dws event consume user_mail_message_created --email-uid <emailUid> --flatten -f ndjson`；`emailUid` 从 `dws mail mailbox list --format json` 取；同一事件里 `email` 是收信地址、`message_id` 是邮件稳定 ID。
   - 发给本人：`dws chat +messages-send --as user --open-dingtalk-id <本人 openDingTalkId> --text ...`（身份矩阵：`user` 身份可发 `direct-open-dingtalk-id`，支持 text / markdown）；能否直接发给本人待实测。
@@ -301,7 +301,7 @@ flowchart TD
    "dropped":0,"last_drop":""}
   ```
 
-  - `state` ∈ `connected` / `waiting_login` / `disconnected` / `paused`；`last_event_at` 空时省略；`detail` 是原因文案（如「等待登录：在终端运行 dws auth login」）；`listeners` 仅 `im` 有（oa / mail 各一个监听，可省略或一项）。
+  - `state` ∈ `connected` / `waiting_login` / `disconnected` / `paused`；`last_event_at` 空时省略；`detail` 是原因文案（如「等待登录：在平台集成页点「登录钉钉」（或运行 dws auth login）」）；`listeners` 仅 `im` 有（oa / mail 各一个监听，可省略或一项）。
 - `POST /api/events/sources/{source}/pause|resume` → `{"source": Source}`；未知 source → 400 `{"error":"未知来源: xxx"}`。
 - events 服务未挂载（`[events].enabled = false`）→ 503 `{"error":"事件服务未启用"}`（与 `cmdbServiceUnavailable` 同款）。
 

@@ -1,0 +1,84 @@
+package integrations
+
+import "testing"
+
+func TestParseVersion(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"dws version v1.0.74 (c1fff15d, 2026-12-23T11:02:11Z)\n版本检查: 当前 v1.0.74，无可用更新", "v1.0.74"},
+		{"dws version dev", ""},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := parseVersion(tc.in); got != tc.want {
+			t.Errorf("parseVersion(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestParseLoginURLAndCode(t *testing.T) {
+	line := "  https://login.dingtalk.com/oauth2/auth?caller=dws&client_id=dingmbw5n9ktkkbbjv3g&redirect_uri=http%3A%2F%2F127.0.0.1%3A53451%2Fcallback&response_type=code&scope=openid+corpid"
+	want := "https://login.dingtalk.com/oauth2/auth?caller=dws&client_id=dingmbw5n9ktkkbbjv3g&redirect_uri=http%3A%2F%2F127.0.0.1%3A53451%2Fcallback&response_type=code&scope=openid+corpid"
+	if got := parseLoginURL(line); got != want {
+		t.Errorf("parseLoginURL = %q, want %q", got, want)
+	}
+	if got := parseLoginURL("请在浏览器中完成扫码授权。"); got != "" {
+		t.Errorf("parseLoginURL(non-url) = %q, want empty", got)
+	}
+	if got := parseLoginCode("  授权码: CTWD-CQJH"); got != "CTWD-CQJH" {
+		t.Errorf("parseLoginCode = %q, want CTWD-CQJH", got)
+	}
+	if got := parseLoginCode("  授权码将在 900 秒后过期。"); got != "" {
+		t.Errorf("parseLoginCode(expiry line) = %q, want empty", got)
+	}
+}
+
+func TestParseAuthStatus(t *testing.T) {
+	loggedOut := `{
+  "version_check": {"current": "v1.0.74", "latest": "1.0.74", "status": "up_to_date"},
+  "success": true,
+  "authenticated": false,
+  "message": "未登录"
+}`
+	st := parseAuthStatus(loggedOut)
+	if st.LoggedIn || st.Message != "未登录" {
+		t.Errorf("logged out: got %+v", st)
+	}
+
+	loggedIn := `{
+  "success": true,
+  "authenticated": true,
+  "message": "已登录",
+  "profile": {
+    "nick": "张小明",
+    "corpName": "某某科技",
+    "openDingTalkId": "open-1",
+    "userId": "u-1"
+  }
+}`
+	st = parseAuthStatus(loggedIn)
+	if !st.LoggedIn || st.Message != "" {
+		t.Errorf("logged in: got %+v", st)
+	}
+	if st.Account.Name != "张小明" || st.Account.Corp != "某某科技" || st.Account.OpenDingTalkID != "open-1" || st.Account.UserID != "u-1" {
+		t.Errorf("account: got %+v", st.Account)
+	}
+
+	if st := parseAuthStatus("not json"); st.LoggedIn {
+		t.Errorf("garbage input must parse as logged out")
+	}
+	if st := parseAuthStatus(`{"authenticated":"yes"}`); st.LoggedIn {
+		t.Errorf("non-bool authenticated must parse as logged out")
+	}
+}
+
+func TestLastNonEmptyLine(t *testing.T) {
+	if got := lastNonEmptyLine("a\n\n  b  \n"); got != "b" {
+		t.Errorf("got %q, want b", got)
+	}
+	if got := lastNonEmptyLine("  \n"); got != "" {
+		t.Errorf("got %q, want empty", got)
+	}
+}

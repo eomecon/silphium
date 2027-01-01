@@ -106,9 +106,11 @@ func specsFor(source, mailUID string) []listenerSpec {
 	switch source {
 	case SourceIM:
 		return []listenerSpec{
-			{source: SourceIM, kind: "all-direct", args: []string{"event", "+listen-im", "--kind", "all-direct", "--flatten", "-f", "ndjson"}},
-			{source: SourceIM, kind: "all-group", args: []string{"event", "+listen-im", "--kind", "all-group", "--flatten", "-f", "ndjson"}},
-			{source: SourceIM, kind: "at-me", args: []string{"event", "+listen-im", "--kind", "at-me", "--flatten", "-f", "ndjson"}},
+			// dws v1.0.74 rejects --flatten on +listen-im (its NDJSON is already
+			// the listener stream); -f ndjson is accepted as a global flag.
+			{source: SourceIM, kind: "all-direct", args: []string{"event", "+listen-im", "--kind", "all-direct", "-f", "ndjson"}},
+			{source: SourceIM, kind: "all-group", args: []string{"event", "+listen-im", "--kind", "all-group", "-f", "ndjson"}},
+			{source: SourceIM, kind: "at-me", args: []string{"event", "+listen-im", "--kind", "at-me", "-f", "ndjson"}},
 		}
 	case SourceOA:
 		return []listenerSpec{{source: SourceOA, kind: "oa", args: []string{"event", "consume",

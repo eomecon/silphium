@@ -41,6 +41,7 @@ export function AppShell() {
   const previousPath = useRef<string | null>(null);
 
   const isSettings = pathname.includes("/settings");
+  const isIntegrations = pathname.endsWith("/settings/integrations");
   const isObservability = pathname.endsWith("/settings/observability");
   const isDebug = pathname.endsWith("/settings/debug");
   const isChat = pathname === "/ui/chat" || pathname === "/chat";
@@ -75,6 +76,8 @@ export function AppShell() {
       ? "事件 · Silphium Gateway"
       : isProjects
       ? "项目 · Silphium Gateway"
+      : isIntegrations
+      ? "集成 · Silphium Gateway"
       : isObservability
       ? "观测 · Silphium Gateway"
       : isDebug
@@ -94,7 +97,7 @@ export function AppShell() {
                     : isSettings
                       ? "模型 · Silphium Gateway"
                       : "Silphium Gateway";
-  }, [isEvents, isProjects, isObservability, isDebug, isBots, isTools, isKnowledge, isAccess, isChat, isWork, isSettings]);
+  }, [isEvents, isProjects, isIntegrations, isObservability, isDebug, isBots, isTools, isKnowledge, isAccess, isChat, isWork, isSettings]);
 
   useEffect(() => {
     const previous = previousPath.current;
@@ -166,6 +169,16 @@ export function AppShell() {
 
           {isSettings && (
             <nav className="sidebar-nav" aria-label="设置菜单">
+              <Link
+                to="/settings/integrations"
+                className="side-nav-item"
+                aria-current={isIntegrations ? "page" : undefined}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M6 2.5v3M10 2.5v3M4.5 5.5h7v2.5a3.5 3.5 0 0 1-7 0zM8 11.5v2" />
+                </svg>
+                <span className="side-nav-label">集成</span>
+              </Link>
               <Link
                 to="/settings/models"
                 className="side-nav-item"

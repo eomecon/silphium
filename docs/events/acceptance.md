@@ -46,6 +46,15 @@
 - `GET /api/events/items?status=bogus` → 400 `status 只能是 active、unread、read 或 ignored`；`GET /api/events/items/event_item:nope` → 404 `事件不存在`；`POST …/status` 同 id → 404。
 - `/ui/events` → 200；Playwright（`playwright-cli`）打开：标题「事件 · Silphium Gateway」、三张来源卡、dws 提示条、空态、工具条（全部 选中 / 未读 / 已读 / 已忽略、来源下拉、类型下拉、搜索框）、未选中详情空态；点「暂停」→ 卡片变「已暂停」+ 按钮变「恢复」→ 点「恢复」→ 回「已断开」。
 
+## 0.13.0 实测校正（2027-01-01 13:0x UTC+8）
+
+通过新的「设置 → 集成」页在本机真实安装了 `dingtalk-workspace-cli` 1.0.74（`/opt/homebrew/bin/dws`），按 dws 真实输出校正了两处：
+
+- `internal/events/listener.go`：IM 监听 `dws event +listen-im --kind all-direct|all-group|at-me -f ndjson` **去掉 `--flatten`**（dws v1.0.74 对 `+listen-im` 报 unknown flag；`-f ndjson` 仍有效）。校正后未登录状态下 `/api/events/sources`：`im` 三个监听与 `oa` 一个监听均为 `waiting_login`，detail「等待登录：在平台集成页点「登录钉钉」（或运行 dws auth login）」；`mail` 仍为 `disconnected`「无法获取邮箱账号 UID」（要登录后 `dws mail mailbox list` 才能解析，待实测）。
+- `web/src/pages/EventsPage.tsx`：`needDws` 判定改为只认启动 dws 失败（`/启动 dws 失败|executable file not found|no such file/i`），不再把「dws mail mailbox list 失败」这类含 dws 字样的原因误报成未安装；来源提示条加「前往平台集成下载 / 登录」链接。
+
+仍待真实登录后实测：5 个监听（含 mail）`connected` 与 ready marker、真实私聊 / 群聊 / @我 / OA / 邮件事件入账与通知（A1–A5）、`normalize.go` 字段候选按真实 NDJSON 校正。
+
 ## 未做 / 待实测
 
 - **真实 dws 端到端**：本机装 `dws`（`dingtalk-workspace-cli`）并 `dws auth login` 后，按 A1–A15 逐项跑真实钉钉事件；据实样校正 `internal/events/normalize.go` 里的字段候选与 `listener.go` 的命令参数（`+listen-im` / `event consume` / `+messages-send` / `contact user get-self` / `mail mailbox list`）。

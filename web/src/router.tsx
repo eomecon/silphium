@@ -13,6 +13,7 @@ import { EventsPage } from "./pages/EventsPage";
 import { ModelsPage } from "./pages/ModelsPage";
 import { ObservabilityPage } from "./pages/ObservabilityPage";
 import { DebugPage } from "./pages/DebugPage";
+import { IntegrationsPage } from "./pages/IntegrationsPage";
 
 function NotFound() {
   return (
@@ -99,6 +100,12 @@ const modelsRoute = createRoute({
   component: ModelsPage,
 });
 
+const integrationsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/settings/integrations",
+  component: IntegrationsPage,
+});
+
 const observabilityRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings/observability",
@@ -122,6 +129,7 @@ const routeTree = rootRoute.addChildren([
   cmdbRoute,
   projectsRoute,
   eventsRoute,
+  integrationsRoute,
   modelsRoute,
   observabilityRoute,
   debugRoute,

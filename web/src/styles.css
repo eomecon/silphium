@@ -3789,3 +3789,58 @@ code.tools-meta-value{font:11.5px/1.5 var(--mono)}
   .events-sources{grid-template-columns:minmax(0,1fr)}
   .events-toolbar{align-items:stretch}
 }
+
+/* ---------- Platform integrations page (/ui/settings/integrations) ---------- */
+.integrations-body{display:flex;flex-direction:column;gap:16px;margin-top:16px;max-width:820px}
+.integrations-body .notice{margin:0}
+.integration-card{padding:16px 24px;border:1px solid var(--border);border-radius:12px;background:var(--panel)}
+.integration-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+.integration-head-text{min-width:0}
+.integration-name{margin:0;font-size:16px;font-weight:600;color:var(--fg)}
+.integration-desc{margin:4px 0 0;font-size:12px;line-height:1.6;color:var(--muted)}
+.integration-badges{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;flex:none}
+.integration-info{display:grid;grid-template-columns:96px minmax(0,1fr);gap:8px 12px;margin:16px 0 0;font-size:12px;line-height:1.5}
+.integration-info dt{color:var(--faint)}
+.integration-info dd{margin:0;color:var(--fg);overflow-wrap:anywhere}
+.integration-mono{font-family:var(--mono)}
+.integration-actions{margin-top:16px;padding-top:12px;border-top:1px solid var(--border)}
+.integration-action-block{display:flex;flex-direction:column;gap:8px;align-items:flex-start}
+.integration-hint,.integration-status{margin:0;font-size:12px;line-height:1.6;color:var(--muted)}
+.integration-status{color:var(--fg)}
+.integration-buttons{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.integration-link{text-decoration:none;display:inline-flex;align-items:center}
+.integration-log{margin:0;width:100%;max-height:160px;overflow:auto;padding:8px 12px;border:1px solid var(--border);border-radius:8px;background:var(--input);color:var(--muted);font:12px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.integration-note{margin:0;border-color:var(--warn-border);background:var(--panel-2);color:var(--warn)}
+.integration-code-wrap{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted)}
+.integration-code{padding:4px 12px;border-radius:8px;background:var(--panel-2);color:var(--fg);font:16px/1.4 var(--mono);letter-spacing:.08em}
+.integrations-more{margin:0;font-size:12px;color:var(--faint)}
+
+/* ---------- Home page DingTalk guide ---------- */
+.home-page-guide{flex-direction:column;gap:24px}
+.home-guide{width:100%;max-width:820px;padding:24px;border:1px solid var(--border);border-radius:12px;background:var(--panel)}
+.home-guide-title{margin:4px 0 0;font-size:16px;font-weight:600;color:var(--fg)}
+.home-guide-desc{margin:4px 0 0;font-size:12px;line-height:1.6;color:var(--muted)}
+.home-guide-steps{list-style:none;margin:16px 0 0;padding:0}
+.home-guide-step{display:grid;grid-template-columns:24px minmax(0,1fr) auto;gap:12px;align-items:start;padding:12px 0;border-top:1px solid var(--border)}
+.home-guide-step-no{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border:1px solid var(--border);border-radius:50%;background:var(--panel-2);font-size:12px;color:var(--muted)}
+.home-guide-step-body{display:flex;flex-direction:column;gap:4px;min-width:0;font-size:14px;color:var(--fg)}
+.home-guide-step-detail{font-size:12px;line-height:1.6;color:var(--muted)}
+.home-guide-badge.done{color:var(--good);border-color:var(--good-border)}
+.home-guide-badge.current{color:var(--accent);border-color:var(--accent-border);background:var(--accent-soft)}
+.home-guide-badge.todo{color:var(--faint);border-color:var(--border)}
+.home-guide-cta{margin-top:16px}
+@media (max-width:960px){
+  .integration-card{padding:16px}
+  .integration-head{flex-direction:column}
+  .integration-badges{justify-content:flex-start}
+  .integration-info{grid-template-columns:minmax(0,1fr);gap:4px}
+  .integration-info dd{margin-bottom:8px}
+}
+@media (max-width:760px){
+  .home-guide{padding:16px}
+  .home-guide-step{grid-template-columns:24px minmax(0,1fr)}
+  .home-guide-badge{grid-column:2}
+  .home-guide-cta{width:100%;justify-content:center}
+  .integration-info dd{margin-bottom:4px}
+}
+.notice-action{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}

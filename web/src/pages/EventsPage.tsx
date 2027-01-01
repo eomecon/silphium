@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -165,7 +166,9 @@ export function EventsPage() {
   const serviceDisabled = loadError.includes("事件服务未启用");
   const needLogin = sources.some((s) => s.state === "waiting_login");
   const needDws = sources.some(
-    (s) => s.state === "disconnected" && /dws|executable|not found|no such/i.test(s.detail),
+    (s) =>
+      s.state === "disconnected" &&
+      /启动 dws 失败|executable file not found|no such file/i.test(s.detail),
   );
   const hasFilter = q !== "" || sourceFilter !== "" || kindFilter !== "" || statusFilter !== "active";
 
@@ -201,13 +204,23 @@ export function EventsPage() {
       </header>
 
       {needDws && (
-        <div className="notice" role="status">
-          未找到可用的 dws：安装 <code>dingtalk-workspace-cli</code>，并确认 <code>[events].dws_bin</code> 指向可执行文件。
+        <div className="notice notice-action" role="status">
+          <span>
+            未找到可用的 dws：安装 <code>dingtalk-workspace-cli</code>，并确认 <code>[events].dws_bin</code> 指向可执行文件。
+          </span>
+          <Link to="/settings/integrations" className="btn small">
+            前往平台集成下载
+          </Link>
         </div>
       )}
       {needLogin && (
-        <div className="notice" role="status">
-          dws 等待登录：在终端运行 <code>dws auth login</code>，登录后来源会自动重连。
+        <div className="notice notice-action" role="status">
+          <span>
+            dws 等待登录：在终端运行 <code>dws auth login</code>，或在平台集成页点「登录钉钉」，登录后来源会自动重连。
+          </span>
+          <Link to="/settings/integrations" className="btn small">
+            前往平台集成登录
+          </Link>
         </div>
       )}
       {serviceDisabled && (

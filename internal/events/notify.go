@@ -17,6 +17,7 @@ type Notifier interface {
 
 type dwsNotifier struct {
 	bin       string
+	getBin    func() string
 	getSelfID func() string
 	baseURL   string
 	run       runFn
@@ -71,9 +72,15 @@ func (n *dwsNotifier) Notify(ctx context.Context, ev Event) error {
 		return errors.New("未配置通知对象：在 ~/.silphium/config.toml 的 [events] 写 self_open_dingtalk_id（或让 dws contact user get-self 返回 openDingTalkId）")
 	}
 	text := notifyText(ev, n.baseURL)
+	bin := n.bin
+	if n.getBin != nil {
+		if b := strings.TrimSpace(n.getBin()); b != "" {
+			bin = b
+		}
+	}
 	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if _, err := n.run(callCtx, n.bin, "chat", "+messages-send", "--as", "user",
+	if _, err := n.run(callCtx, bin, "chat", "+messages-send", "--as", "user",
 		"--open-dingtalk-id", self, "--text", text); err != nil {
 		return fmt.Errorf("dws 发送通知失败: %w", err)
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/eomecon/silphium/internal/driver/qodercn"
 	"github.com/eomecon/silphium/internal/events"
 	"github.com/eomecon/silphium/internal/gateway"
+	"github.com/eomecon/silphium/internal/integrations"
 	"github.com/eomecon/silphium/internal/kb"
 	"github.com/eomecon/silphium/internal/memory"
 	"github.com/eomecon/silphium/internal/ops"
@@ -228,9 +229,11 @@ func runGatewayServer(args []string) error {
 				})
 			}
 		}
+		var eventsSvc *events.Service
 		if cfg.Events.Enabled {
-			attachEvents(srv, db, cfg)
+			eventsSvc = attachEvents(srv, db, cfg)
 		}
+		attachIntegrations(srv, cfg, eventsSvc)
 		srv.SetRepoProjects(db, cfg.Repo)
 		defer func() {
 			cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -405,12 +408,32 @@ func (l cmdbDocLookup) DocTitles(ctx context.Context, ids []string) (map[string]
 func attachEvents(srv *gateway.Server, db *store.Store, cfg *service.Config) *events.Service {
 	svc := events.NewService(events.Options{
 		Store:        events.NewStore(db),
-		Bin:          cfg.Events.DwsBin,
+		Bin:          integrations.ResolveDWS(cfg.Events.DwsBin),
 		BaseURL:      cfg.Gateway.BaseURL(),
 		MailEmailUID: cfg.Events.MailEmailUID,
 		SelfOpenID:   cfg.Events.SelfOpenDingTalkID,
 	})
 	srv.SetEvents(svc)
+	return svc
+}
+
+// attachIntegrations wires 平台集成（integrations）: the DingTalk integration page
+// probes dws, installs it via npm and runs `dws auth login` from the Web UI.
+// After dws becomes available or the user logs in, the events listeners are
+// pointed at the resolved dws path and reconnected right away.
+func attachIntegrations(srv *gateway.Server, cfg *service.Config, ev *events.Service) *integrations.Service {
+	opts := integrations.Options{DWSBin: cfg.Events.DwsBin}
+	if ev != nil {
+		opts.OnDWSReady = func(path string) {
+			ev.SetBin(path)
+			ev.Reconnect()
+		}
+		opts.OnAuthorized = func() {
+			ev.Reconnect()
+		}
+	}
+	svc := integrations.NewService(opts)
+	srv.SetIntegrations(svc)
 	return svc
 }
 

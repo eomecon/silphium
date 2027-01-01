@@ -98,6 +98,9 @@ type Server struct {
 	// 事件收件箱（events）: DingTalk IM / OA / mail ingested through dws.
 	events EventsService
 
+	// 平台集成（integrations）: dws install / login managed from the Web UI.
+	integrations IntegrationsService
+
 	// 「项目」 page handler (read-only project list + repo-map previews).
 	repoProjects *repoProjectsHandler
 
@@ -819,6 +822,13 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/events/sources/{source}/pause", s.handleEventsSourcePause)
 	mux.HandleFunc("POST /api/events/sources/{source}/resume", s.handleEventsSourceResume)
 
+	// 平台集成（integrations）API：探测 dws / 钉钉登录态，网页上发起下载与登录。
+	mux.HandleFunc("GET /api/integrations", s.handleIntegrationsList)
+	mux.HandleFunc("GET /api/integrations/{id}", s.handleIntegrationGet)
+	mux.HandleFunc("POST /api/integrations/{id}/install", s.handleIntegrationInstall)
+	mux.HandleFunc("POST /api/integrations/{id}/login", s.handleIntegrationLogin)
+	mux.HandleFunc("POST /api/integrations/{id}/login/cancel", s.handleIntegrationLoginCancel)
+
 	// Projects (「项目」 page) API: read-only GET. The method-less patterns
 	// answer every other verb with 405 instead of falling through to "/".
 	mux.HandleFunc("GET /api/repo/projects", s.handleRepoProjects)
@@ -953,6 +963,9 @@ func (s *Server) Start(ctx context.Context) error {
 			case <-eventsDone:
 			case <-time.After(6 * time.Second):
 			}
+		}
+		if s.integrations != nil {
+			s.integrations.Stop()
 		}
 		return nil
 	}

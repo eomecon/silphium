@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.13.0 - 2027-01-01
+
+这一版新增「平台集成」（integrations）：设置侧栏多一个「集成」页，第一个平台是钉钉——网页上看清本机 `dws` 装没装、钉钉登没登，点按钮发起下载（npm 全局安装 `dingtalk-workspace-cli`）与登录（`dws auth login` 授权链接，可取消、超时提示）；首页在 dws 未下载或钉钉未登录时给出分步引导。下载或登录成功后事件收件箱的监听自动换路径 / 重连。另按 dws v1.0.74 实测校正了事件收件箱 IM 监听的参数。
+
+**平台集成（integrations）**
+
+- **`internal/integrations`**：`Service`（不落库，状态来自实时探测 + 内存任务）——探测 dws 可执行文件（`[events].dws_bin` → PATH → `npm prefix -g` 的 bin 目录 → 常见安装目录）、`dws --version` 版本、`dws auth status --readonly --format json` 登录态与账号（候选键容错递归查找）；探测结果缓存 2 秒。下载任务运行 `npm install -g dingtalk-workspace-cli --no-audit --no-fund`（10 分钟超时、输出只留尾部 8 KiB、失败取最后一个非空行、找不到 npm 提示先装 Node.js、运行中重复发起幂等）。登录任务运行 `dws auth login --recommend --no-browser`，逐行抓取 `https://login.dingtalk.com/...` 授权链接（及可选授权码），退出后复核登录态：已登录 → `authorized` 并触发事件监听重连；未登录 / 非零退出 → `failed` 带原因；5 分钟超时 → `timeout`；可 `CancelLogin` 终止子进程组。
+- **事件收件箱联动**：`events.Service` 新增 `SetBin`（换 dws 路径，监听与通知器都读当前 bin）与 `Reconnect`（重新解析 self ID / 邮箱 UID，逐个重起未暂停来源的监听；与 pause / resume 用 `opsMu` 串行化）；`attachEvents` 启动时先用 `integrations.ResolveDWS` 把 `dws_bin` 解析成绝对路径；gateway 关停时 `integrations.Stop()` 终止进行中的下载 / 登录子进程（最多等 3 秒）。
+- **接口**：`GET /api/integrations`、`GET /api/integrations/{id}`、`POST /api/integrations/{id}/install`、`POST /api/integrations/{id}/login`、`POST /api/integrations/{id}/login/cancel`；未知 id 404 `未知集成`、未下载 dws 发起登录 400 `未找到 dws，请先下载`、没有等待中的登录取消 400 `没有等待中的登录`、服务未挂载 503 `平台集成服务未启用`。只执行固定命令与参数，不读请求体；不读取、不保存任何 token；不新增配置项（复用 `[events].dws_bin`）。
+- **Web**：设置侧栏新增「集成」（标题「集成 · Silphium Gateway」），路由 `/ui/settings/integrations`——钉钉集成卡（已下载 / 未下载、已登录 / 未登录、下载中 / 等待授权徽标；dws 版本、路径、登录账号；操作区按状态切换：下载 dws + 安装输出 + 失败重试 / 登录钉钉 + 「打开钉钉授权页」链接 + 授权码 + 取消登录 + 失败 / 超时 / 已取消提示 / 「打开事件收件箱」）；有任务时 2 秒轮询、空闲 10 秒轮询；吐司提示下载完成、钉钉已登录、已取消登录。首页 `/ui/` 在 dws 未下载或钉钉未登录时显示「先把钉钉接进来」三步引导卡（当前步骤 / 已完成 / 未开始 + 「前往下载 dws」/「前往登录钉钉」按钮到集成页），已登录或集成服务不可用时不显示、不影响首页。
+- **事件页提示条**：来源提示条加「前往平台集成下载 / 登录」链接。
+
+**事件收件箱（events）按 dws v1.0.74 实测校正**
+
+- IM 监听参数去掉 `--flatten`（dws v1.0.74 的 `+listen-im` 不接受该参数，只保留 `-f ndjson`），三个 IM 监听与 OA 监听未登录时都识别为「等待登录」；等待登录文案改为「等待登录：在平台集成页点「登录钉钉」（或运行 dws auth login）」。
+- 事件页「未找到可用的 dws」提示只在来源确实启动 dws 失败时出现（不再把邮箱 UID 获取失败误判为 dws 未安装）。
+
+**规格与文档**
+
+- 产品说明与开发设计 `docs/spec/integrations/integrations.md`、行为场景 `docs/spec/integrations/integrations.feature.md`、页面三层 `docs/spec/integrations/integrations.page.md`；验收记录 `docs/integrations/acceptance.md`；README 中英文新增「平台集成（integrations）」节。
+
 ## 0.12.0 - 2027-01-01
 
 这一版新增「事件收件箱」（events）：经外部 `dws`（钉钉 `dingtalk-workspace-cli`）的长连接，实时接入钉钉私聊与群聊消息（含 @我）、待我处理的 OA 审批与新邮件，归一、去重后记入事件账本，在 WebUI 的「事件」页（`/ui/events`）查看；命中默认通知规则的事件用 dws 发钉钉单聊消息通知本人。本期只积累：不回复任何人、不调用模型。

@@ -77,6 +77,9 @@ type Service struct {
 
 	mu  sync.Mutex
 	ctx context.Context
+
+	// opsMu serialises listener lifecycle changes (pause / resume / Reconnect).
+	opsMu sync.Mutex
 }
 
 // NewService builds a Service; listeners start in Run.
@@ -107,7 +110,11 @@ func NewService(opts Options) *Service {
 	if s.baseURL != "" {
 		pageURL = s.baseURL + "/ui/events"
 	}
-	s.notifier = &dwsNotifier{bin: bin, getSelfID: func() string {
+	s.notifier = &dwsNotifier{bin: bin, getBin: func() string {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.bin
+	}, getSelfID: func() string {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		return s.selfID
@@ -136,17 +143,18 @@ func (s *Service) Run(ctx context.Context) {
 	if err != nil {
 		fmt.Printf("events: 读取来源状态失败: %v\n", err)
 	}
-	if s.selfID == "" {
-		if id := resolveSelfID(ctx, s.bin, s.run); id != "" {
+	bin := s.binPath()
+	if s.mailUID == "" {
+		if uid, err := resolveMailUID(ctx, bin, s.run); err == nil {
 			s.mu.Lock()
-			s.selfID = id
+			s.mailUID = uid
 			s.mu.Unlock()
 		}
 	}
-	if s.mailUID == "" {
-		if uid, err := resolveMailUID(ctx, s.bin, s.run); err == nil {
+	if s.selfID == "" {
+		if id := resolveSelfID(ctx, bin, s.run); id != "" {
 			s.mu.Lock()
-			s.mailUID = uid
+			s.selfID = id
 			s.mu.Unlock()
 		}
 	}
@@ -244,6 +252,8 @@ func (s *Service) SetPaused(ctx context.Context, source string, paused bool) (So
 	if err := s.st.SetPaused(ctx, source, paused); err != nil {
 		return SourceStatus{}, err
 	}
+	s.opsMu.Lock()
+	defer s.opsMu.Unlock()
 	rt := s.rt[source]
 	if paused {
 		rt.mu.Lock()
@@ -258,6 +268,80 @@ func (s *Service) SetPaused(ctx context.Context, source string, paused bool) (So
 		s.startSource(source)
 	}
 	return s.Source(source), nil
+}
+
+// SetBin points the listeners and notifier at a new dws executable (for
+// example after the platform integration installed dws). It does not restart
+// listeners; call Reconnect for that.
+func (s *Service) SetBin(bin string) {
+	bin = strings.TrimSpace(bin)
+	if bin == "" {
+		return
+	}
+	s.mu.Lock()
+	s.bin = bin
+	s.mu.Unlock()
+}
+
+func (s *Service) binPath() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.bin
+}
+
+// Reconnect restarts every unpaused source's listeners and re-resolves the
+// self ID / mailbox UID when they are still empty. The platform integration
+// calls it after dws is installed or the user logs in, so listeners pick the
+// new binary / login up immediately instead of waiting for the retry backoff.
+func (s *Service) Reconnect() {
+	s.mu.Lock()
+	parent := s.ctx
+	s.mu.Unlock()
+	if parent == nil || parent.Err() != nil {
+		return
+	}
+	s.opsMu.Lock()
+	defer s.opsMu.Unlock()
+	if parent.Err() != nil {
+		return
+	}
+	bin := s.binPath()
+	s.mu.Lock()
+	needMail := s.mailUID == ""
+	needSelf := s.selfID == ""
+	s.mu.Unlock()
+	if needMail {
+		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+		uid, err := resolveMailUID(ctx, bin, s.run)
+		cancel()
+		if err == nil {
+			s.mu.Lock()
+			s.mailUID = uid
+			s.mu.Unlock()
+		}
+	}
+	if needSelf {
+		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+		id := resolveSelfID(ctx, bin, s.run)
+		cancel()
+		if id != "" {
+			s.mu.Lock()
+			s.selfID = id
+			s.mu.Unlock()
+		}
+	}
+	for _, src := range Sources {
+		rt := s.rt[src]
+		rt.mu.Lock()
+		paused := rt.paused
+		rt.mu.Unlock()
+		if paused {
+			continue
+		}
+		stopSource(rt)
+		rt.wg.Wait()
+		s.startSource(src)
+	}
 }
 
 // ListEvents is the store-backed list used by the API.
@@ -379,7 +463,7 @@ func (s *Service) runListener(ctx context.Context, rt *sourceRuntime, ls *listen
 		if ctx.Err() != nil {
 			return
 		}
-		proc, err := s.start(s.bin, spec.args...)
+		proc, err := s.start(s.binPath(), spec.args...)
 		if err != nil {
 			s.setListener(rt, ls, StateDisconnected, "启动 dws 失败："+err.Error())
 			if !sleepCtx(ctx, backoff) {
@@ -453,7 +537,7 @@ func (s *Service) runListener(ctx context.Context, rt *sourceRuntime, ls *listen
 			return
 		}
 		if authErr.Load() {
-			s.setListener(rt, ls, StateWaitingLogin, "等待登录：在终端运行 dws auth login")
+			s.setListener(rt, ls, StateWaitingLogin, "等待登录：在平台集成页点「登录钉钉」（或运行 dws auth login）")
 			if !sleepCtx(ctx, 30*time.Second) {
 				return
 			}
