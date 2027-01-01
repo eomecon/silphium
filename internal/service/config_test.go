@@ -140,6 +140,90 @@ func TestGatewayConfigValidateProviders(t *testing.T) {
 	}
 }
 
+func TestGatewayConfigValidateBailianUsageSecretRef(t *testing.T) {
+	ok := GatewayConfig{BailianUsageSecretRef: " cmdb://service:aliyun-yitushenghua/aliyun_aksk "}
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("valid cmdb ref rejected: %v", err)
+	}
+	for _, ref := range []string{
+		"env://ALIYUN_AK",
+		"cmdb://only-ci",
+		"cmdb://service/",
+		"cmdb:///name",
+		"service/name",
+	} {
+		if err := (GatewayConfig{BailianUsageSecretRef: ref}).Validate(); err == nil {
+			t.Errorf("ref %q accepted, want validation error", ref)
+		}
+	}
+	// The field must survive a TOML round trip and stay ahead of providers.
+	path := filepath.Join(t.TempDir(), "config.toml")
+	cfg := DefaultConfig()
+	cfg.Gateway.BailianUsageSecretRef = "cmdb://service:aliyun-yitushenghua/aliyun_aksk"
+	cfg.Gateway.Providers = []ProviderConfig{{Name: "p", BaseURL: "https://api.example.com/v1", APIType: "openai"}}
+	if err := SaveConfig(path, cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	loaded, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if loaded.Gateway.BailianUsageSecretRef != cfg.Gateway.BailianUsageSecretRef {
+		t.Errorf("round trip ref = %q, want %q", loaded.Gateway.BailianUsageSecretRef, cfg.Gateway.BailianUsageSecretRef)
+	}
+}
+
+func TestGatewayConfigValidateProviderUsageSecretRef(t *testing.T) {
+	ok := GatewayConfig{Providers: []ProviderConfig{{
+		Name:           "token-bailian",
+		BaseURL:        "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+		APIType:        "openai",
+		UsageSecretRef: " cmdb://service:aliyun-yitushenghua/aliyun_aksk_b ",
+	}}}
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("valid provider usage_secret_ref rejected: %v", err)
+	}
+	if got := ok.Providers[0].Normalized().UsageSecretRef; got != "cmdb://service:aliyun-yitushenghua/aliyun_aksk_b" {
+		t.Errorf("Normalized().UsageSecretRef = %q", got)
+	}
+	for _, ref := range []string{
+		"env://ALIYUN_AK",
+		"cmdb://only-ci",
+		"cmdb://service/",
+		"cmdb:///name",
+		"service/name",
+	} {
+		cfg := GatewayConfig{Providers: []ProviderConfig{{
+			Name:           "token-bailian",
+			BaseURL:        "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+			APIType:        "openai",
+			UsageSecretRef: ref,
+		}}}
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("usage_secret_ref %q accepted, want validation error", ref)
+		}
+	}
+	// The field must survive a TOML round trip under [[gateway.providers]].
+	path := filepath.Join(t.TempDir(), "config.toml")
+	cfg := DefaultConfig()
+	cfg.Gateway.Providers = []ProviderConfig{{
+		Name:           "token-bailian",
+		BaseURL:        "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+		APIType:        "openai",
+		UsageSecretRef: "cmdb://service:aliyun-yitushenghua/aliyun_aksk",
+	}}
+	if err := SaveConfig(path, cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	loaded, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if len(loaded.Gateway.Providers) != 1 || loaded.Gateway.Providers[0].UsageSecretRef != cfg.Gateway.Providers[0].UsageSecretRef {
+		t.Errorf("round trip providers = %+v", loaded.Gateway.Providers)
+	}
+}
+
 func TestProviderConfigNormalized(t *testing.T) {
 	got := ProviderConfig{
 		Name:    " alpha ",

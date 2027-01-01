@@ -118,6 +118,7 @@ function UsageDivider({ provider }: { provider: Provider }) {
     labelText = `${planLabel} 用量获取失败`;
     tooltipLines.push(
       usage.error instanceof Error ? usage.error.message : "获取用量失败",
+      "配置步骤：点该厂商的「编辑」，查看弹窗里的「百炼用量查询配置」",
       `打开百炼后台：${consoleURL}`,
     );
   } else if (data) {
@@ -748,6 +749,7 @@ export function ModelsPage() {
       {modalProvider !== undefined && (
         <ProviderModal
           provider={modalProvider}
+          gatewayUsageSecretRef={data?.gateway?.bailian_usage_secret_ref ?? ""}
           onClose={closeModal}
           onSaved={onSaved}
           onError={onModalError}

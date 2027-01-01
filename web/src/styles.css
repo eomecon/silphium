@@ -812,6 +812,20 @@ details.collapsible>.collapsible-body{padding:0 0 20px}
   font-size:12px;
 }
 .token-plan-bar-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.bailian-usage-guide{
+  padding:10px 12px;
+  border:1px solid var(--border-strong);
+  border-radius:5px;
+  background:var(--panel-2);
+  font-size:12px;
+  line-height:1.55;
+}
+.bailian-usage-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.bailian-usage-guide .hint{margin-top:4px}
+.bailian-usage-steps{margin:6px 0 0;padding-left:18px;color:var(--muted);font-size:11.5px;line-height:1.6}
+.bailian-usage-steps li{margin:3px 0}
+.bailian-usage-steps strong{color:var(--fg);font-weight:600}
+.bailian-usage-guide code{overflow-wrap:anywhere}
 .model-picker{position:relative}
 .model-picker-toggle{display:flex;align-items:center;justify-content:space-between;gap:10px;text-align:left;cursor:pointer}
 .model-picker-caret{color:var(--faint)}

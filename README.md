@@ -19,7 +19,7 @@ A single-user personal agent on your machine: chat in the terminal, content land
 - **Tools**: model calls `exec_task` in chat, executed by an external executor (heron) as a subtask, confirmed once at dispatch
 - **Sessions**: on exit, gives a copyable resume command; `silphium sessions` lists recent sessions; sessions untouched for 7 days auto-recycle on startup—export original text first, then keep a summary and a few long-term candidates, replace body with placeholder
 - **Observable**: `task_run` records execution final state, `run_event` records event stream by seq, `conversation_summary` records each compression's range and focus
-- **CMDB**: configuration-item ledger for services, hosts, databases and k8s objects: typed relations, links to access targets and kb docs (no credentials in CIs, events or MCP), append-only event history, a one-call context pack for AI sessions, idempotent seed from access targets; `silphium cmdb …` for writes and `silphium mcp cmdb` for read-only AI queries; secret values are sealed separately in `cmdb_secret` (written via hidden input with `silphium cmdb secret set`) and referenced only as `cmdb://<ci-key>/<name>`, resolved at connect time for access targets linked to that CI
+- **CMDB**: configuration-item ledger for services, hosts, databases and k8s objects: typed relations, links to access targets and kb docs (no credentials in CIs, events or MCP), append-only event history, a one-call context pack for AI sessions, idempotent seed from access targets; `silphium cmdb …` for writes and `silphium mcp cmdb` for read-only AI queries; secret values are sealed separately in `cmdb_secret` (written with `silphium cmdb secret set`, which shows two plaintext entries that must match) and referenced only as `cmdb://<ci-key>/<name>`, resolved at connect time for access targets linked to that CI
 
 ## Install
 
@@ -170,6 +170,35 @@ silphium gateway reload   # apply to a running Gateway
 ```
 
 Use `./bin/silphium chat --echo` when not connecting to model, only debugging input/output; it echoes input as-is (uses line mode).
+
+### Bailian Token Plan / Coding Plan usage setup
+
+The Models page shows quota bars for Bailian Token Plan / Coding Plan providers. Usage queries authenticate with an AK/SK sealed in CMDB and mint a fresh console token on every query, so they do not depend on expiring `bl` login caches. The first time you add Bailian, or when adding another Bailian account, the provider dialog shows a "百炼用量查询配置" checklist with the current status (not configured / gateway default / provider-specific) and the three things to configure:
+
+1. **Account-side authorization (once per Alibaba Cloud account):** run `bl workspace init --yes` with that account's AK/SK to authorize the console user it maps to. Without this step the usage API returns `Team.NotAuthorised`.
+2. **Seal the AK/SK:** in a terminal run `silphium cmdb secret set <ci-key> aliyun_aksk --kind token` and type `AccessKeyId,AccessKeySecret` twice interactively (secret values never go through the page, chat, or command-line arguments). For a new Bailian account use a different secret name, e.g. `aliyun_aksk_b`.
+3. **Configure a reference:**
+   - A single Bailian account: set `bailian_usage_secret_ref = "cmdb://<ci-key>/aliyun_aksk"` under `[gateway]` in `~/.silphium/config.toml`.
+   - Several Bailian accounts: give each provider its own `usage_secret_ref` (it overrides the gateway default and leaves other accounts untouched). Fill the "用量密钥引用" field in the edit-provider dialog, or write config / use the CLI:
+
+```toml
+[gateway]
+  bailian_usage_secret_ref = "cmdb://service:aliyun-yitushenghua/aliyun_aksk"  # fallback for providers without their own ref
+
+[[gateway.providers]]
+  name = "token-bailian-b"
+  base_url = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+  api_key = "sk-sp-..."
+  usage_secret_ref = "cmdb://<ci-key>/aliyun_aksk_b"   # provider-specific
+```
+
+```sh
+silphium gateway providers set token-bailian-b --usage-secret-ref cmdb://<ci-key>/aliyun_aksk_b
+silphium gateway providers set token-bailian-b --usage-secret-ref ""   # clear, fall back to the gateway default
+silphium gateway restart   # restart after editing config.toml
+```
+
+After saving, the Models page should show the usage bars; a remaining `Team.NotAuthorised` means step 1 has not been done for that account yet.
 
 ## Service Management
 

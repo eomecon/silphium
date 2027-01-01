@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/eomecon/silphium/internal/cmdb"
 	"github.com/eomecon/silphium/internal/service"
 )
 
@@ -35,6 +36,9 @@ const (
 	bailianConsoleRegion           = "cn-beijing"
 	bailianUsageTimeout            = 20 * time.Second
 	maxBailianResponseBytes        = 1 << 20
+	// bailianUsageSecretFeature names the gateway feature in CMDB secret_used
+	// audit events (target "gateway:bailian_usage").
+	bailianUsageSecretFeature = "bailian_usage"
 )
 
 var (
@@ -80,6 +84,14 @@ type bailianUsageFetcher struct {
 	tokenURL   string
 	consoleURL string
 	now        func() time.Time
+	// secretRef is the effective cmdb://<ci-key>/<name> reference for one
+	// query: the provider's own usage_secret_ref when set, otherwise
+	// gateway.bailian_usage_secret_ref. When non-empty, the AK/SK sealed there
+	// is the only credential source: each query resolves it through
+	// resolveSecret and mints a fresh console token via GenerateCLIAccessToken,
+	// so no cached bl / OAuth token can expire.
+	secretRef     string
+	resolveSecret func(ctx context.Context, ciKey, name, feature string) (string, error)
 }
 
 func newBailianUsageFetcher() *bailianUsageFetcher {
@@ -110,7 +122,7 @@ func (f *bailianUsageFetcher) fetch(ctx context.Context, provider service.Provid
 	if kind == "" {
 		return nil, errors.New("用量查询仅支持百炼 Token Plan / Coding Plan 厂商")
 	}
-	creds, err := loadBailianCredentials()
+	creds, err := f.loadCredentials(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -139,6 +151,84 @@ func (f *bailianUsageFetcher) fetch(ctx context.Context, provider service.Provid
 	return buildProviderUsage(provider.Name, kind, data, f.currentTime()), nil
 }
 
+// loadCredentials picks the credential source for one usage query. A
+// configured CMDB secret ref wins over everything else (env, ~/.bailian,
+// ~/.aliyun); without one the legacy lookup order is unchanged.
+func (f *bailianUsageFetcher) loadCredentials(ctx context.Context) (bailianCredentials, error) {
+	ref := strings.TrimSpace(f.secretRef)
+	if ref == "" {
+		return loadBailianCredentials()
+	}
+	return f.credentialsFromSecretRef(ctx, ref)
+}
+
+func (f *bailianUsageFetcher) credentialsFromSecretRef(ctx context.Context, ref string) (bailianCredentials, error) {
+	ciKey, name, ok := cmdb.ParseSecretRef(ref)
+	if !ok {
+		return bailianCredentials{}, errors.New("百炼用量密钥引用无效：需要 cmdb://<ci-key>/<name>")
+	}
+	if f.resolveSecret == nil {
+		return bailianCredentials{}, errors.New("已配置百炼用量密钥引用，但 gateway 未启用 CMDB 密钥解析")
+	}
+	value, err := f.resolveSecret(ctx, ciKey, name, bailianUsageSecretFeature)
+	if err != nil {
+		return bailianCredentials{}, fmt.Errorf("读取百炼用量密钥 %s/%s 失败：%w", ciKey, name, err)
+	}
+	accessKeyID, accessKeySecret, err := parseAliyunAccessKeyPair(value)
+	if err != nil {
+		return bailianCredentials{}, fmt.Errorf("百炼用量密钥 %s/%s 格式无效：%w", ciKey, name, err)
+	}
+	// accessToken is deliberately empty: fetch always calls
+	// generateAccessToken, so the console token is fresh on every query.
+	return bailianCredentials{accessKeyID: accessKeyID, accessKeySecret: accessKeySecret}, nil
+}
+
+// parseAliyunAccessKeyPair extracts an AccessKey ID / secret pair from a
+// sealed secret value. Accepted shapes: "AccessKeyId,AccessKeySecret" (the
+// format stored in cmdb_secret), two values separated by whitespace/newline,
+// or a JSON object with access_key_id / access_key_secret (also the PascalCase
+// AccessKeyId / AccessKeySecret spellings). Errors never echo the value.
+func parseAliyunAccessKeyPair(value string) (string, string, error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return "", "", errors.New("密钥值为空")
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var doc struct {
+			AccessKeyID          string `json:"access_key_id"`
+			AccessKeySecret      string `json:"access_key_secret"`
+			AccessKeyIDCamel     string `json:"AccessKeyId"`
+			AccessKeySecretCamel string `json:"AccessKeySecret"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &doc); err != nil {
+			return "", "", errors.New("JSON 解析失败")
+		}
+		id := strings.TrimSpace(doc.AccessKeyID)
+		if id == "" {
+			id = strings.TrimSpace(doc.AccessKeyIDCamel)
+		}
+		secret := strings.TrimSpace(doc.AccessKeySecret)
+		if secret == "" {
+			secret = strings.TrimSpace(doc.AccessKeySecretCamel)
+		}
+		if id == "" || secret == "" {
+			return "", "", errors.New("JSON 缺少 access_key_id / access_key_secret")
+		}
+		return id, secret, nil
+	}
+	fields := strings.FieldsFunc(trimmed, func(r rune) bool {
+		switch r {
+		case ',', ' ', '\t', '\r', '\n':
+			return true
+		}
+		return false
+	})
+	if len(fields) != 2 {
+		return "", "", errors.New(`需要 "AccessKeyId,AccessKeySecret" 两段`)
+	}
+	return fields[0], fields[1], nil
+}
+
 type bailianCredentials struct {
 	accessKeyID     string
 	accessKeySecret string
@@ -157,7 +247,7 @@ func loadBailianCredentials() (bailianCredentials, error) {
 		loadAliyunCLIProfile(&creds)
 	}
 	if creds.accessToken == "" && (creds.accessKeyID == "" || creds.accessKeySecret == "") {
-		return creds, errors.New("未找到阿里云凭据：请配置 ALIBABA_CLOUD_ACCESS_KEY_ID / ALIBABA_CLOUD_ACCESS_KEY_SECRET，或运行 bl auth login --console")
+		return creds, errors.New("未配置百炼用量凭据：请在 ~/.silphium/config.toml 的 [gateway] 写 bailian_usage_secret_ref = \"cmdb://<ci-key>/<name>\"（或为该厂商写 usage_secret_ref）指向 CMDB 封存的 AK/SK；也可临时用 ALIBABA_CLOUD_ACCESS_KEY_ID / ALIBABA_CLOUD_ACCESS_KEY_SECRET，或运行 bl auth login --oauth")
 	}
 	return creds, nil
 }
@@ -181,6 +271,13 @@ func loadBailianCLIConfig(creds *bailianCredentials) {
 		AccessKeyID      string `json:"access_key_id"`
 		AccessKeySecret  string `json:"access_key_secret"`
 		SecurityToken    string `json:"security_token"`
+		ConsoleSite      string `json:"console_site"`
+		ConsoleRegion    string `json:"console_region"`
+		AliyunOAuth      *struct {
+			ConsoleGateway string `json:"console_gateway"`
+			ConsoleRegion  string `json:"console_region"`
+			SessionRef     string `json:"session_ref"`
+		} `json:"aliyun_oauth"`
 	}
 	if json.Unmarshal(data, &cfg) != nil {
 		return
@@ -191,6 +288,16 @@ func loadBailianCLIConfig(creds *bailianCredentials) {
 			creds.accessToken = strings.TrimSpace(cfg.AccessTokenCamel)
 		}
 	}
+	if creds.accessToken == "" && cfg.AliyunOAuth != nil {
+		// bl ≥ 2.33 (`bl auth login --oauth`) keeps the console session in
+		// oauth/<session_ref>.json instead of a top-level access_token.
+		region := strings.TrimSpace(cfg.AliyunOAuth.ConsoleRegion)
+		if region == "" {
+			region = strings.TrimSpace(cfg.ConsoleRegion)
+		}
+		creds.accessToken = loadBailianOAuthConsoleToken(dir, cfg.AliyunOAuth.SessionRef,
+			region, strings.TrimSpace(cfg.ConsoleSite), strings.TrimSpace(cfg.AliyunOAuth.ConsoleGateway))
+	}
 	if creds.accessKeyID == "" {
 		creds.accessKeyID = strings.TrimSpace(cfg.AccessKeyID)
 	}
@@ -200,6 +307,54 @@ func loadBailianCLIConfig(creds *bailianCredentials) {
 	if creds.securityToken == "" {
 		creds.securityToken = strings.TrimSpace(cfg.SecurityToken)
 	}
+}
+
+// loadBailianOAuthConsoleToken reads the console token cached by `bl auth
+// login --oauth` (bl ≥ 2.33): <dir>/oauth/<session_ref>.json →
+// session.consoleTokens["[region,site,null,gateway]"].token. It only reads the
+// file; refreshing an expired OAuth session stays bl's job. An entry matching
+// the configured region/site/gateway wins, otherwise the first non-empty token
+// in key order is used. Missing/malformed files return "".
+func loadBailianOAuthConsoleToken(dir, sessionRef, region, site, gateway string) string {
+	sessionRef = strings.TrimSpace(sessionRef)
+	if sessionRef == "" || sessionRef == "." || sessionRef == ".." ||
+		strings.ContainsAny(sessionRef, `/\`) {
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "oauth", sessionRef+".json"))
+	if err != nil {
+		return ""
+	}
+	var file struct {
+		Session struct {
+			ConsoleTokens map[string]struct {
+				Token string `json:"token"`
+			} `json:"consoleTokens"`
+		} `json:"session"`
+	}
+	if json.Unmarshal(data, &file) != nil {
+		return ""
+	}
+	if region != "" && gateway != "" {
+		if key, err := json.Marshal([]any{region, site, nil, gateway}); err == nil {
+			if entry, ok := file.Session.ConsoleTokens[string(key)]; ok {
+				if tok := strings.TrimSpace(entry.Token); tok != "" {
+					return tok
+				}
+			}
+		}
+	}
+	keys := make([]string, 0, len(file.Session.ConsoleTokens))
+	for k := range file.Session.ConsoleTokens {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if tok := strings.TrimSpace(file.Session.ConsoleTokens[k].Token); tok != "" {
+			return tok
+		}
+	}
+	return ""
 }
 
 func loadAliyunCLIProfile(creds *bailianCredentials) {
@@ -280,13 +435,13 @@ func (e *bailianConsoleError) Error() string {
 		return truncateRunes(message, maxProviderErrorRunes)
 	}
 	if strings.Contains(code, "NotAuthorised") {
-		return "百炼后台拒绝访问（" + code + "）：当前 AccessKey 所属的 RAM 子账号尚未加入百炼业务空间。请用主账号执行 bl workspace init --yes（或在百炼控制台「账号管理」中授权该子账号），也可运行 bl auth login --console 后重试"
+		return "百炼后台拒绝访问（" + code + "）：当前凭据尚未在百炼业务空间获得授权（AK/SK 对应的控制台用户未初始化，或 RAM 子账号尚未加入百炼业务空间）。请用主账号执行 bl workspace init --yes（或在百炼控制台「账号管理」中授权该子账号），也可运行 bl auth login --oauth 后重试"
 	}
 	if strings.Contains(code, "NoPermission") {
 		return "阿里云 AccessKey 缺少百炼权限（" + code + "）：请在 RAM 控制台为该账号授予 AliyunTokenPlanReadOnlyAccess（或 AliyunTokenPlanFullAccess）并确认已加入百炼业务空间，然后重试"
 	}
 	if strings.Contains(code, "NotLogined") {
-		return "百炼控制台登录已失效（" + code + "）：请运行 bl auth login --console 后重试"
+		return "百炼控制台登录已失效（" + code + "）：请运行 bl auth login --oauth 后重试"
 	}
 	if message != "" {
 		return code + " - " + truncateRunes(message, maxProviderErrorRunes)
@@ -307,7 +462,7 @@ func truncateRunes(value string, limit int) string {
 
 func (f *bailianUsageFetcher) generateAccessToken(ctx context.Context, creds bailianCredentials) (string, error) {
 	if creds.accessKeyID == "" || creds.accessKeySecret == "" {
-		return "", errors.New("未找到阿里云 AccessKey：请配置 ALIBABA_CLOUD_ACCESS_KEY_ID / ALIBABA_CLOUD_ACCESS_KEY_SECRET，或运行 bl auth login --console")
+		return "", errors.New("未配置百炼用量凭据：请配置 bailian_usage_secret_ref（或该厂商的 usage_secret_ref）指向 CMDB 封存的 AK/SK，或临时用 ALIBABA_CLOUD_ACCESS_KEY_ID / ALIBABA_CLOUD_ACCESS_KEY_SECRET，或运行 bl auth login --oauth")
 	}
 	endpoint := f.tokenURL
 	if endpoint == "" {

@@ -18,6 +18,8 @@ import type { ModelMetadata, Provider, ProviderData } from "../types";
 
 interface Props {
   provider: Provider | null;
+  /** gateway.bailian_usage_secret_ref from /api/providers; shown as the fallback usage credential. */
+  gatewayUsageSecretRef?: string;
   onClose: () => void;
   onSaved: (data: ProviderData, savedName: string, created: boolean) => void;
   onError: (message: string) => void;
@@ -71,13 +73,14 @@ function payloadModelMeta(
   return out;
 }
 
-export function ProviderModal({ provider, onClose, onSaved, onError }: Props) {
+export function ProviderModal({ provider, gatewayUsageSecretRef, onClose, onSaved, onError }: Props) {
   const editing = provider !== null;
   const [name, setName] = useState(provider?.name ?? "");
   const [apiType, setApiType] = useState(provider?.api_type || "openai");
   const [baseURL, setBaseURL] = useState(provider?.base_url ?? "");
   const [vendor, setVendor] = useState(provider?.vendor || "auto");
   const [billing, setBilling] = useState(normalizeBilling(provider?.billing));
+  const [usageSecretRef, setUsageSecretRef] = useState(provider?.usage_secret_ref ?? "");
   const [apiKey, setApiKey] = useState("");
   const [clearKey, setClearKey] = useState(false);
   const [models, setModels] = useState<string[]>(() => [...(provider?.models || [])]);
@@ -338,6 +341,7 @@ export function ProviderModal({ provider, onClose, onSaved, onError }: Props) {
       api_type: apiType,
       vendor,
       billing,
+      usage_secret_ref: usageSecretRef.trim(),
       disabled: provider?.disabled ?? false,
       disabled_models: disabled,
       model_vendors: modelVendorPayload,
@@ -365,6 +369,13 @@ export function ProviderModal({ provider, onClose, onSaved, onError }: Props) {
   };
 
   const showClearKey = editing && provider?.has_api_key;
+  const bailianUsagePlan =
+    tokenPlanDetected ||
+    codingPlanDetected ||
+    Boolean(provider?.token_plan || provider?.coding_plan);
+  const ownUsageRef = usageSecretRef.trim();
+  const defaultUsageRef = (gatewayUsageSecretRef || "").trim();
+  const effectiveUsageRef = ownUsageRef || defaultUsageRef;
 
   return (
     <div
@@ -457,6 +468,50 @@ export function ProviderModal({ provider, onClose, onSaved, onError }: Props) {
               </div>
             </div>
           )}
+          {bailianUsagePlan && (
+            <div className="bailian-usage-guide" id="bailian-usage-guide">
+              <div className="bailian-usage-head">
+                <strong>百炼用量查询配置</strong>
+                <span className={`badge ${effectiveUsageRef ? "good" : "warn"}`}>
+                  {effectiveUsageRef
+                    ? `已配置（${ownUsageRef ? "本厂商引用" : "网关默认"}）`
+                    : "未配置用量凭据"}
+                </span>
+              </div>
+              <div className="hint">
+                用量条按下面三步配置；初次添加百炼、或新增另一个百炼账户时都要核对：
+              </div>
+              <ol className="bailian-usage-steps">
+                <li>
+                  <strong>账号侧授权（每个阿里云账号一次）</strong>：用该账户的 AK/SK 执行{" "}
+                  <code>bl workspace init --yes</code>；缺这一步，用量接口会报{" "}
+                  <code>Team.NotAuthorised</code>。
+                </li>
+                <li>
+                  <strong>把 AK/SK 封存进 CMDB</strong>：在终端运行{" "}
+                  <code>silphium cmdb secret set &lt;ci-key&gt; aliyun_aksk --kind token</code>
+                  ，按提示交互输入两次 <code>AccessKeyId,AccessKeySecret</code>（密钥值不经过页面、聊天或命令行参数）。新增账户请换一个密钥名，如 <code>aliyun_aksk_b</code>。
+                </li>
+                <li>
+                  <strong>配置引用</strong>：单账户可在 <code>~/.silphium/config.toml</code> 的{" "}
+                  <code>[gateway]</code> 写{" "}
+                  <code>bailian_usage_secret_ref = "cmdb://&lt;ci-key&gt;/aliyun_aksk"</code>
+                  ；多个百炼账户则给每个厂商填下方自己的 <code>usage_secret_ref</code>（优先于网关默认，互不影响）。改配置文件后运行{" "}
+                  <code>silphium gateway restart</code>。
+                </li>
+              </ol>
+              {effectiveUsageRef && (
+                <div className="hint">
+                  当前生效：{ownUsageRef ? "本厂商引用" : "网关默认"} <code>{effectiveUsageRef}</code>
+                  {ownUsageRef && defaultUsageRef ? (
+                    <>
+                      （网关默认 <code>{defaultUsageRef}</code> 只用于未单独配置的厂商标）
+                    </>
+                  ) : null}
+                </div>
+              )}
+            </div>
+          )}
           <div className="field">
             <label htmlFor="p-api-key">API Key</label>
             <input
@@ -484,6 +539,33 @@ export function ProviderModal({ provider, onClose, onSaved, onError }: Props) {
               </div>
             )}
           </div>
+          {bailianUsagePlan && (
+            <div className="field">
+              <label htmlFor="p-usage-secret-ref">用量密钥引用</label>
+              <input
+                id="p-usage-secret-ref"
+                className="input mono"
+                value={usageSecretRef}
+                autoComplete="off"
+                placeholder="cmdb://<ci-key>/aliyun_aksk"
+                onChange={(event) => setUsageSecretRef(event.target.value)}
+              />
+              <div className="hint">
+                只填 CMDB 引用 <code>cmdb://&lt;ci-key&gt;/&lt;name&gt;</code>，不填密钥值。
+                {defaultUsageRef ? (
+                  <>
+                    {" "}留空使用网关默认 <code>{defaultUsageRef}</code>。
+                  </>
+                ) : (
+                  <>
+                    {" "}留空使用网关默认（当前未配置{" "}
+                    <code>gateway.bailian_usage_secret_ref</code>）。
+                  </>
+                )}{" "}
+                新增百炼账户时填该账户自己的引用。
+              </div>
+            </div>
+          )}
           <div className="row-2">
             <div className="field">
               <label htmlFor="p-vendor">默认厂商</label>

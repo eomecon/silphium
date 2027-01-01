@@ -271,3 +271,54 @@ func TestCMDBSecretTargetScopeIntegration(t *testing.T) {
 		t.Fatalf("after RemoveLink err = %v", err)
 	}
 }
+
+// TestCMDBSecretFeatureScopeIntegration covers the gateway feature path
+// (gateway.bailian_usage_secret_ref): no access_target link is needed, the
+// caller must name the feature, every resolve leaves a metadata-only
+// secret_used event tagged "gateway:<feature>", and failures stay the same
+// secret_unavailable / not-found errors as the target-scoped path.
+func TestCMDBSecretFeatureScopeIntegration(t *testing.T) {
+	env := openCMDBIntegration(t)
+	ctx := env.ctx
+	const ciKey = "service:aliyun-yitushenghua"
+	const plain = "AKFAKE1234567890abcdef,SKFAKE1234567890abcdef1234567890"
+	if _, err := env.svc.CreateCI(ctx, "alice", CI{Key: ciKey, Type: TypeService, Name: "Aliyun Account"}); err != nil {
+		t.Fatalf("CreateCI: %v", err)
+	}
+	if _, err := env.svc.SetSecret(ctx, "alice", ciKey, "aliyun_aksk", SecretKindToken, plain); err != nil {
+		t.Fatalf("SetSecret: %v", err)
+	}
+
+	got, err := env.svc.ResolveSecretForFeature(ctx, ciKey, "aliyun_aksk", "bailian_usage")
+	if err != nil || got != plain {
+		t.Fatalf("feature resolve = %q, %v", got, err)
+	}
+	if _, err := env.svc.ResolveSecretForFeature(ctx, ciKey, "aliyun_aksk", "  "); !errors.Is(err, ErrSecretUnavailable) {
+		t.Fatalf("empty feature err = %v", err)
+	}
+	if _, err := env.svc.ResolveSecretForFeature(ctx, ciKey, "ghost", "bailian_usage"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing secret err = %v", err)
+	}
+
+	evs, err := env.svc.Events(ctx, ciKey, 50)
+	if err != nil {
+		t.Fatalf("Events: %v", err)
+	}
+	used := 0
+	for _, ev := range evs {
+		if ev.Kind != EventSecretUsed {
+			continue
+		}
+		used++
+		if ev.Detail["name"] != "aliyun_aksk" || ev.Detail["target"] != "gateway:bailian_usage" {
+			t.Errorf("secret_used detail = %+v", ev.Detail)
+		}
+		evJSON, _ := json.Marshal(ev)
+		if bytes.Contains(evJSON, []byte(plain)) || bytes.Contains(evJSON, []byte("sealed")) {
+			t.Fatalf("secret_used event leaked: %s", evJSON)
+		}
+	}
+	if used != 1 {
+		t.Fatalf("secret_used events = %d, want 1", used)
+	}
+}

@@ -42,6 +42,14 @@ func (s *Server) SetCMDB(svc CMDBService) {
 	s.cmdb = svc
 }
 
+// SetBailianUsageSecretReader installs the CMDB secret reader used when
+// gateway.bailian_usage_secret_ref is configured. Wire it with
+// (*cmdb.Service).ResolveSecretForFeature; nil keeps a configured ref failing
+// closed with a clear error.
+func (s *Server) SetBailianUsageSecretReader(reader func(ctx context.Context, ciKey, name, feature string) (string, error)) {
+	s.bailianUsageSecretReader = reader
+}
+
 // cmdbActorFromRequest reads the actor the same way access does
 // (X-Silphium-Actor: plain string or a JSON envelope), defaulting to
 // "unattributed" (R9).

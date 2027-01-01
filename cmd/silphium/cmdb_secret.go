@@ -1,7 +1,7 @@
 package main
 
 import (
-	"bytes"
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -46,8 +46,9 @@ func cmdbSecretUsage() {
 	_, _ = fmt.Fprint(os.Stderr, `silphium cmdb secret 用法:
 
   set <ci-key> <name> [--kind password|token|ssh_key|kubeconfig] [--from-stdin]
-        写入或轮换一条密钥。默认在交互式终端里隐藏输入两次；--from-stdin 从管道读取
-        （如密码管理器）。不接受把密钥写在参数里，回执只打印指纹与版本。
+        写入或轮换一条密钥。默认在交互式终端里明文显示输入两次（两次需一致，便于核对）；
+        --from-stdin 从管道读取（如密码管理器）。值按单行读取，多行内容（如 kubeconfig）请用
+        --from-stdin。不接受把密钥写在参数里，回执只打印指纹与版本。
   ls  <ci-key> [--json]
         列出某个 CI 的密钥元数据（名称 / 类型 / 指纹 / 版本 / 更新时间），不返回值。
   rm  <ci-key> <name>
@@ -62,7 +63,7 @@ func cmdbSecretUsage() {
 func runCMDBSecretSet(args []string) error {
 	fs := newFlagSet("cmdb secret set")
 	kind := fs.String("kind", cmdb.SecretKindPassword, "密钥类型: password|token|ssh_key|kubeconfig")
-	fromStdin := fs.Bool("from-stdin", false, "从标准输入读取密钥值（不回显）；否则要求交互式终端")
+	fromStdin := fs.Bool("from-stdin", false, "从标准输入读取密钥值（管道）；否则在交互式终端里明文输入两次")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return err
@@ -86,26 +87,11 @@ func runCMDBSecretSet(args []string) error {
 		}
 	} else {
 		if !term.IsTerminal(os.Stdin.Fd()) {
-			return fmt.Errorf("写入密钥需要在交互式终端里隐藏输入，或用 --from-stdin 从管道读取；不接受把密钥写在命令行参数里")
+			return fmt.Errorf("写入密钥需要在交互式终端里明文输入，或用 --from-stdin 从管道读取；不接受把密钥写在命令行参数里")
 		}
-		fmt.Fprint(os.Stderr, "请输入密钥值（不回显）: ")
-		first, err := term.ReadPassword(os.Stdin.Fd())
-		fmt.Fprintln(os.Stderr)
+		value, err = readCMDBSecretInteractive(os.Stdin, os.Stderr)
 		if err != nil {
-			return fmt.Errorf("读取输入失败: %w", err)
-		}
-		fmt.Fprint(os.Stderr, "请再输入一次: ")
-		second, err := term.ReadPassword(os.Stdin.Fd())
-		fmt.Fprintln(os.Stderr)
-		if err != nil {
-			return fmt.Errorf("读取输入失败: %w", err)
-		}
-		if !bytes.Equal(first, second) {
-			return fmt.Errorf("两次输入不一致，未写入")
-		}
-		value = string(first)
-		if value == "" {
-			return fmt.Errorf("密钥值为空，未写入")
+			return err
 		}
 	}
 	body := map[string]string{"name": name, "kind": *kind, "value": value}
@@ -127,6 +113,52 @@ func runCMDBSecretSet(args []string) error {
 	fmt.Printf("%s %s/%s kind=%s rev=%d 指纹=%s\n", verb, ciKey, name, resp.Secret.Kind, resp.Secret.Rev, resp.Secret.Fingerprint)
 	cmdbWarning(resp.Warning)
 	return nil
+}
+
+// readCMDBSecretInteractive reads a secret value twice from a terminal with
+// plaintext echo, so the operator sees exactly what was typed and can check it
+// before anything is sent to the gateway. The terminal does the echoing; this
+// helper only prints the prompts and never echoes or masks the value itself.
+// Only the line terminator is stripped (one line per entry); empty values,
+// values over the size limit and two different entries are rejected here.
+func readCMDBSecretInteractive(in io.Reader, out io.Writer) (string, error) {
+	sc := bufio.NewScanner(in)
+	// Leave room for the line terminator; the value length is checked below.
+	sc.Buffer(make([]byte, 0, 4096), cmdb.MaxSecretValueBytes+2)
+	read := func(prompt string) (string, error) {
+		if _, err := fmt.Fprint(out, prompt); err != nil {
+			return "", fmt.Errorf("写出提示失败: %w", err)
+		}
+		if !sc.Scan() {
+			if err := sc.Err(); err != nil {
+				if errors.Is(err, bufio.ErrTooLong) {
+					return "", fmt.Errorf("密钥值超过 %d 字节上限，未写入", cmdb.MaxSecretValueBytes)
+				}
+				return "", fmt.Errorf("读取输入失败: %w", err)
+			}
+			return "", fmt.Errorf("未读到输入，未写入")
+		}
+		v := sc.Text()
+		if len(v) > cmdb.MaxSecretValueBytes {
+			return "", fmt.Errorf("密钥值超过 %d 字节上限，未写入", cmdb.MaxSecretValueBytes)
+		}
+		return v, nil
+	}
+	first, err := read("请输入密钥值（明文显示，单行，输入后回车）: ")
+	if err != nil {
+		return "", err
+	}
+	second, err := read("请再输入一次确认: ")
+	if err != nil {
+		return "", err
+	}
+	if first != second {
+		return "", fmt.Errorf("两次输入不一致，未写入")
+	}
+	if first == "" {
+		return "", fmt.Errorf("密钥值为空，未写入")
+	}
+	return first, nil
 }
 
 func runCMDBSecretList(args []string) error {

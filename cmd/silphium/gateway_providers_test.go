@@ -445,3 +445,51 @@ func TestConfigureQodercnMigratesConfiguredModelToVirtualAlias(t *testing.T) {
 		t.Errorf("old concrete model still present:\n%s", data)
 	}
 }
+
+func TestGatewayProvidersCLIUsageSecretRef(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const ref = "cmdb://service:aliyun-yitushenghua/aliyun_aksk_b"
+	if err := runGatewayProviders([]string{
+		"set", "token-bailian",
+		"--base-url", service.BailianTokenPlanBaseURL,
+		"--api-key", "sk-sp-a",
+		"--usage-secret-ref", ref,
+	}); err != nil {
+		t.Fatalf("set with usage-secret-ref: %v", err)
+	}
+	cfg, err := service.LoadConfig(service.ConfigPath())
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if len(cfg.Gateway.Providers) != 1 || cfg.Gateway.Providers[0].UsageSecretRef != ref {
+		t.Fatalf("providers = %+v, want usage_secret_ref %s", cfg.Gateway.Providers, ref)
+	}
+
+	// A malformed reference is rejected and leaves the stored value untouched.
+	if err := runGatewayProviders([]string{
+		"set", "token-bailian", "--usage-secret-ref", "env://ALIYUN_AK",
+	}); err == nil {
+		t.Error("invalid usage-secret-ref should error")
+	}
+	cfg, err = service.LoadConfig(service.ConfigPath())
+	if err != nil {
+		t.Fatalf("LoadConfig after rejected ref: %v", err)
+	}
+	if cfg.Gateway.Providers[0].UsageSecretRef != ref {
+		t.Errorf("usage_secret_ref after rejection = %q, want %q", cfg.Gateway.Providers[0].UsageSecretRef, ref)
+	}
+
+	// Passing an empty value clears the per-provider ref (back to the gateway default).
+	if err := runGatewayProviders([]string{
+		"set", "token-bailian", "--usage-secret-ref", "",
+	}); err != nil {
+		t.Fatalf("clear usage-secret-ref: %v", err)
+	}
+	cfg, err = service.LoadConfig(service.ConfigPath())
+	if err != nil {
+		t.Fatalf("LoadConfig after clear: %v", err)
+	}
+	if cfg.Gateway.Providers[0].UsageSecretRef != "" {
+		t.Errorf("usage_secret_ref after clear = %q, want empty", cfg.Gateway.Providers[0].UsageSecretRef)
+	}
+}

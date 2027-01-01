@@ -134,6 +134,8 @@ models = ["deepseek-chat"]
 
 `vendor` 可选 `auto`（默认，按 Base URL 识别）、`bailian`、`deepseek`、`volcengine`、`minimax`、`moonshot`、`gemini`、`zhipu`、`openai`、`anthropic`、`generic`；也可用 `model_vendors` 为单个模型覆盖厂商，适合统一透明代理网关。显式 `generic` 会关闭厂商适配。火山引擎方舟的 OpenAI 兼容地址为 `https://ark.cn-beijing.volces.com/api/v3`，Anthropic Messages 兼容地址为 `https://ark.cn-beijing.volces.com/api/compatible`；MiniMax 的 OpenAI 兼容地址为 `https://api.minimax.cn/v1`，Anthropic Messages 兼容地址为 `https://api.minimax.cn/anthropic`。Kimi / Moonshot 的 OpenAI 兼容地址为 `https://api.moonshot.cn/v1`（国际 `https://api.moonshot.ai/v1`），Kimi Code 为 `https://api.kimi.ai/coding/`，Anthropic Messages 兼容地址为 `https://api.moonshot.cn/anthropic`；Anthropic 协议使用 Bearer 鉴权。Google Gemini 的 OpenAI 兼容地址为 `https://generativelanguage.googleapis.com/v1beta/openai/`，网关会把 `/v1/chat/completions`、`/v1/models` 等路径规范到 `/v1beta/openai` 下（Base URL 写到 `/v1beta/openai`、`/v1beta` 或裸域名均可）。Kimi K3 始终开启推理，按协议使用 `reasoning_effort`、`reasoning.effort` 或 `output_config.effort`（`low|high|max`，默认 `max`），K2.6 支持 `thinking.type` 与 `thinking.keep`，K2.7 code 仅支持开启；隐式缓存通过 `prompt_cache_options` 或顶层 `cache_control` 表达。Gemini 3/4 将 `reasoning_effort` 映射为 `thinking_level`（`minimal|low|medium|high|xhigh`，按模型限制取值且无法关闭思考，`none` 回落到最低档），Gemini 2.5 映射为思考预算并支持 `none` 关闭；显式 `google.thinking_config`（含 `extra_body.google.thinking_config`）优先于通用 effort 字段并同步规范化，缓存标记与 developer 角色也会清理。适配层会规范路径、深度思考与 effort、工具选择、developer 角色及上下文缓存标记。
 
+百炼 Token Plan / Coding Plan 的用量查询凭据由 `[gateway] bailian_usage_secret_ref`（网关默认）或厂商级 `usage_secret_ref`（优先，多账户各用各的）指定为 `cmdb://<ci-key>/<name>`；配置步骤见 README 的「百炼 Token Plan / Coding Plan 用量配置」，Web 厂商弹窗也会提示。
+
 ### 命令行参数（覆盖配置文件）
 
 ```bash

@@ -24,7 +24,7 @@
 - **G2 挂得上**：文档（runbook、复盘）可以绑定到 CI；access target 可以声明自己通向哪个 CI。
 - **G3 看得见关系**：CI 之间的"运行在 / 连接 / 依赖 / 属于 / 暴露"关系可登记、可按跳数查看，为影响面与后续排查提供拓扑。
 - **G4 留得下痕迹**：CI、关系、绑定的每次变更都写事件，带操作者与版本号。
-- **G5 不添乱**：账号、授权、策略、会话仍全部留在 access；密钥值只封存在 CMDB 的独立小表 `cmdb_secret`，运行时只能由绑定到该 CI 的 access target 解析；CMDB 不是第二套权限系统（R13）。
+- **G5 不添乱**：账号、授权、策略、会话仍全部留在 access；密钥值只封存在 CMDB 的独立小表 `cmdb_secret`，运行时只能由绑定到该 CI 的 access target 解析，或由运维在 gateway 配置里显式写下的 `bailian_usage_secret_ref`（网关默认）或某个厂商的 `usage_secret_ref`（该厂商专用，优先于网关默认）交给百炼用量查询（`ResolveSecretForFeature`，授权来自配置本身，不另开授权面）；CMDB 不是第二套权限系统（R13）。
 
 ### 非目标（明确不做）
 
@@ -125,7 +125,7 @@ CI 与外部系统对象之间的关联。Link 归 CMDB 所有，被绑定的系
 | R10 | **只读 MCP**：`silphium mcp cmdb` 仅提供查询工具（`cmdb_search`、`cmdb_get`、`cmdb_neighbors`、`cmdb_context`）。 |
 | R11 | **敏感信息**：CMDB 任何 API、MCP 返回、事件 `detail` 中不得出现凭据、`secret_ref`、账号、授权规则、会话内容。address/port 属于 access 目标列表本就可见的信息，可以出现。 |
 | R12 | **返回上限**：搜索默认 20、最大 100；邻居 `depth` 取 1 或 2，节点上限 200、边上限 500，超出以 `truncated: true` 标注；context 包默认取 1 跳，事件最近 10 条。 |
-| R13 | **密钥封存**：`name` 为 `^[a-z][a-z0-9_]{0,47}$`；值不超过 64 KiB；只能经 `silphium cmdb secret set`（TTY 隐藏输入两次，或 `--from-stdin` 从管道读）写入，没有 `--value` 参数、没有模型可达的写入工具。密文用 access 主密钥经 HKDF 派生的子钥加密，AAD 绑定 `(ci_key, name)`（密文行被搬移即无法解开）。任何 API / MCP / 事件 / 导出只出现 `name / kind / fingerprint / rev`，绝不返回 `sealed` 或明文。`secret_ref` 写作 `cmdb://<ci-key>/<name>`；只在 access 为绑定到该 CI 的 target（`cmdb_link` 的 `access_target`）解析账号或跳板机密钥时解密，每次成功解析记一条 `secret_used` 事件（仅元数据与 target）；未绑定、无主密钥或条目不存在一律返回 `secret_unavailable`。本期不提供明文回显（`reveal`）、Web 表单与 ops profile 引用。 |
+| R13 | **密钥封存**：`name` 为 `^[a-z][a-z0-9_]{0,47}$`；值不超过 64 KiB；只能经 `silphium cmdb secret set`（交互式 TTY 里明文显示输入两次、两次须一致以便核对，或 `--from-stdin` 从管道读）写入，没有 `--value` 参数、没有模型可达的写入工具。密文用 access 主密钥经 HKDF 派生的子钥加密，AAD 绑定 `(ci_key, name)`（密文行被搬移即无法解开）。任何 API / MCP / 事件 / 导出只出现 `name / kind / fingerprint / rev`，绝不返回 `sealed` 或明文。`secret_ref` 写作 `cmdb://<ci-key>/<name>`；只在两种执行路径解密：(a) access 为绑定到该 CI 的 target（`cmdb_link` 的 `access_target`）解析账号或跳板机密钥时；(b) gateway 查询百炼用量时按运维显式写入 `gateway.bailian_usage_secret_ref` 的 `cmdb://` 引用经 `ResolveSecretForFeature` 解析（不要求 target 绑定，授权即配置引用本身）。每次成功解析记一条 `secret_used` 事件（仅元数据与 target，feature 路径记 `gateway:<feature>`）；未绑定、无主密钥或条目不存在一律返回 `secret_unavailable`。本期不提供明文回显（`reveal`）、Web 表单与 ops profile 引用。 |
 
 ## 六、功能需求（M1）
 
@@ -146,7 +146,7 @@ CI 与外部系统对象之间的关联。Link 归 CMDB 所有，被绑定的系
 | F11 | 事件查询 | P0 | `GET /api/cmdb/cis/{key}/events?limit=` 与 CLI `silphium cmdb events <key>`；所有写操作（F1–F3、F8 的 `--apply`）产生事件。 |
 | F12 | Web 管理页 | P1 | `/ui/cmdb`：列表 + 搜索 + 详情（邻居、绑定、事件）。只读即可，写仍走 CLI。 |
 | F13 | 导出 | P1 | `silphium cmdb export [--format json]`：导出全部 CI / Rel / Link，便于备份与迁移评估。 |
-| F14 | 密钥封存与引用（0.10.0 已实现） | P1 | `silphium cmdb secret set <ci-key> <name> [--kind password\|token\|ssh_key\|kubeconfig] [--from-stdin]`、`secret ls <ci-key>`、`secret rm <ci-key> <name>`；API `GET/POST /api/cmdb/cis/{key}/secrets`、`DELETE /api/cmdb/cis/{key}/secrets/{name}` 只回元数据。account / gateway 的 `secret_ref` 支持 `cmdb://<ci-key>/<name>`，由 access 按绑定的 target 解析。规则见 R13。 |
+| F14 | 密钥封存与引用（0.10.0 已实现） | P1 | `silphium cmdb secret set <ci-key> <name> [--kind password\|token\|ssh_key\|kubeconfig] [--from-stdin]`、`secret ls <ci-key>`、`secret rm <ci-key> <name>`；API `GET/POST /api/cmdb/cis/{key}/secrets`、`DELETE /api/cmdb/cis/{key}/secrets/{name}` 只回元数据。account / gateway 的 `secret_ref` 支持 `cmdb://<ci-key>/<name>`，由 access 按绑定的 target 解析；gateway 配置 `bailian_usage_secret_ref = "cmdb://<ci-key>/<name>"` 可让百炼用量查询每次用该密钥（`AccessKeyId,AccessKeySecret`）现换控制台 token，经 `ResolveSecretForFeature` 解析；`[[gateway.providers]]` 的 `usage_secret_ref` 为该厂商单独指定引用（多个百炼账户各用各的 AK/SK，优先于网关默认）。Web 厂商弹窗在添加 / 编辑百炼 Token Plan / Coding Plan 厂商时显示「百炼用量查询配置」：当前状态（未配置 / 网关默认 / 本厂商引用）、三步配置（`bl workspace init --yes` 账号授权、`silphium cmdb secret set` 封存、配置引用）与 `usage_secret_ref` 输入框；步骤同时写入 README。规则见 R13。 |
 
 ## 七、后续切片（不在本期验收）
 

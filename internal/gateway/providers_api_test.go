@@ -154,6 +154,74 @@ func TestProviderAPIExposesTokenPlanMetadata(t *testing.T) {
 	}
 }
 
+func TestProviderAPIUsageSecretRefAndGatewayDefault(t *testing.T) {
+	_, ts := newProviderAPITestEnv(t)
+	cfg, err := service.LoadConfig(service.ConfigPath())
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	cfg.Gateway.BailianUsageSecretRef = "cmdb://service:aliyun-yitushenghua/aliyun_aksk"
+	if err := service.SaveConfig(service.ConfigPath(), cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	// Create accepts a per-provider usage_secret_ref (trimmed) and the gateway
+	// view exposes the default ref the UI uses to explain which one applies.
+	createBody := `{"name":"token-bailian","base_url":"` + service.BailianTokenPlanBaseURL + `","api_key":"sk-sp-a","api_type":"openai","models":["m1"],"usage_secret_ref":" cmdb://service:aliyun-yitushenghua/aliyun_aksk_b "}`
+	resp := doProviderAPITestRequest(t, "POST", ts.URL+"/api/providers", createBody, "application/json", ts.URL, "")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create status = %d, want 201: %s", resp.StatusCode, readProviderAPIResponse(t, resp))
+	}
+	var created providerAPIResponse
+	decodeProviderAPIResponse(t, resp, &created)
+	if created.Gateway.BailianUsageSecretRef != "cmdb://service:aliyun-yitushenghua/aliyun_aksk" {
+		t.Errorf("gateway.bailian_usage_secret_ref = %q", created.Gateway.BailianUsageSecretRef)
+	}
+	p := findProviderAPIView(created, "token-bailian")
+	if p == nil || p.UsageSecretRef != "cmdb://service:aliyun-yitushenghua/aliyun_aksk_b" {
+		t.Fatalf("created provider = %+v, want trimmed usage_secret_ref", p)
+	}
+
+	// Omitting usage_secret_ref on update preserves the existing ref.
+	updateBody := `{"name":"token-bailian","base_url":"` + service.BailianTokenPlanBaseURL + `","api_type":"openai","models":["m1"]}`
+	resp = doProviderAPITestRequest(t, "PUT", ts.URL+"/api/providers/token-bailian", updateBody, "application/json", ts.URL, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update status = %d, want 200: %s", resp.StatusCode, readProviderAPIResponse(t, resp))
+	}
+	var updated providerAPIResponse
+	decodeProviderAPIResponse(t, resp, &updated)
+	if p = findProviderAPIView(updated, "token-bailian"); p == nil || p.UsageSecretRef != "cmdb://service:aliyun-yitushenghua/aliyun_aksk_b" {
+		t.Fatalf("provider after update without ref = %+v, want ref preserved", p)
+	}
+
+	// A malformed ref is rejected without touching disk.
+	badBody := `{"name":"token-bailian","base_url":"` + service.BailianTokenPlanBaseURL + `","api_type":"openai","models":["m1"],"usage_secret_ref":"env://ALIYUN_AK"}`
+	resp = doProviderAPITestRequest(t, "PUT", ts.URL+"/api/providers/token-bailian", badBody, "application/json", ts.URL, "")
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad ref status = %d, want 400: %s", resp.StatusCode, readProviderAPIResponse(t, resp))
+	} else if raw := readProviderAPIResponse(t, resp); !strings.Contains(string(raw), "usage_secret_ref must be a cmdb://") {
+		t.Errorf("bad ref error = %s", raw)
+	}
+	if disk := savedProvider(t, "token-bailian"); disk == nil || disk.UsageSecretRef != "cmdb://service:aliyun-yitushenghua/aliyun_aksk_b" {
+		t.Fatalf("saved provider after rejected ref = %+v", disk)
+	}
+
+	// An explicit empty string clears the per-provider ref (back to the gateway default).
+	clearBody := `{"name":"token-bailian","base_url":"` + service.BailianTokenPlanBaseURL + `","api_type":"openai","models":["m1"],"usage_secret_ref":""}`
+	resp = doProviderAPITestRequest(t, "PUT", ts.URL+"/api/providers/token-bailian", clearBody, "application/json", ts.URL, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("clear status = %d, want 200: %s", resp.StatusCode, readProviderAPIResponse(t, resp))
+	}
+	raw := readProviderAPIResponse(t, resp)
+	var cleared providerAPIResponse
+	if err := json.Unmarshal(raw, &cleared); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if p = findProviderAPIView(cleared, "token-bailian"); p == nil || p.UsageSecretRef != "" {
+		t.Fatalf("provider after clearing ref = %+v, want empty usage_secret_ref", p)
+	}
+}
+
 func TestProviderAPIResponseGatewaySettingsOmitsToken(t *testing.T) {
 	const secret = "gateway-super-secret-token"
 	gw := service.GatewayConfig{

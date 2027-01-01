@@ -20,9 +20,14 @@
 - **`schema/0032_cmdb_secret.surql`**：新表 `cmdb_secret`（`ci_key / name / kind / sealed / fingerprint / rev`，`(ci_key, name)` 唯一）。
 - **`internal/cmdb`**：AES-256-GCM 封存——加密子钥由 access 主密钥经 HKDF 派生，AAD 绑定 `(ci_key, name)`，HMAC 指纹用于核对轮换；事件只记 `name / kind / fingerprint / rev`（`secret_added / secret_rotated / secret_deleted / secret_used`）。`ResolveSecretForTarget` 只在 CI 与该 access target 有 `cmdb_link` 时解密，否则 `ErrSecretUnavailable`；gateway 将其映射为 503 `secret_unavailable`。
 - **Gateway API**（只回元数据）：`GET/POST /api/cmdb/cis/{key}/secrets`、`DELETE /api/cmdb/cis/{key}/secrets/{name}`；无 MCP 工具。
-- **CLI**：`silphium cmdb secret set <ci-key> <name> [--kind password|token|ssh_key|kubeconfig] [--from-stdin]`（TTY 隐藏输入两次；没有 `--value`）、`secret ls`、`secret rm`。
+- **CLI**：`silphium cmdb secret set <ci-key> <name> [--kind password|token|ssh_key|kubeconfig] [--from-stdin]`（交互式 TTY 明文显示输入两次、须一致以便核对；没有 `--value`）、`secret ls`、`secret rm`。
 - **access 引用**：account / gateway 的 `secret_ref` 新增 `cmdb://<ci-key>/<name>`；`SecretProvider.ResolveForTarget` 按本次访问的 target 解析，跳板机密钥也按目标 target 判定绑定；gateway 启动时把 `cmdb.Service.ResolveSecretForTarget` 注入 access。
 - **文档与验收**：PRD G5 / 非目标 / R11 / R13 / F14 / A10–A11 与技术设计第十四节已修订，走查证据见 `docs/cmdb/acceptance-0.10.0.md`；未做 `reveal` 明文回显、Web 表单与 ops profile 引用。
+**修复**
+
+- **百炼用量改用 CMDB 封存密钥（`gateway.bailian_usage_secret_ref`）**：gateway 配置新增 `bailian_usage_secret_ref = "cmdb://<ci-key>/<name>"`（须为 `cmdb://` 引用）。配置后每次查询用量都解析该密钥，用其中的 `AccessKeyId,AccessKeySecret`（也接受空白分隔或 JSON 的 `access_key_id / access_key_secret`）调 `GenerateCLIAccessToken` 现换控制台 token，不再依赖会过期的 bl / OAuth 缓存 token，也不再读取环境变量 / `~/.aliyun`；未配置时保持原有凭据顺序。`internal/cmdb` 新增 `ResolveSecretForFeature(ctx, ciKey, name, feature)`（不要求 `access_target` 绑定，授权来自运维显式写入 gateway 配置的引用），每次成功解析记 `secret_used` 事件（`target: "gateway:bailian_usage"`，仅元数据）。`GET /api/providers/{name}/usage` 按当前配置构造请求级 fetcher，gateway 启动时注入 reader；密钥解析失败或格式错误时拒绝查询且报错不回显密钥值。
+- **百炼多账户用量凭据（`usage_secret_ref`）与前端配置提示**：`[[gateway.providers]]` 新增 `usage_secret_ref = "cmdb://<ci-key>/<name>"`（须为 `cmdb://` 引用），只对该厂商的用量查询生效并优先于 `gateway.bailian_usage_secret_ref`；未填时仍走网关默认值，新增第二个百炼账户不会再读到旧账户的用量。`/api/providers` 暴露 `gateway.bailian_usage_secret_ref` 与各厂商的 `usage_secret_ref`；`POST/PUT /api/providers` 可写该字段（省略保留原值，空串清空）；`silphium gateway providers set --usage-secret-ref` 同步支持（空值清空），`providers list` 会打印已配置的引用。Web 端厂商弹窗在识别为百炼 Token Plan / Coding Plan（或编辑已有百炼用量厂商）时显示「百炼用量查询配置」清单：当前状态（未配置 / 网关默认 / 本厂商引用）、三步（`bl workspace init --yes` 账号授权、`silphium cmdb secret set` 封存 AK/SK、配置引用）、`usage_secret_ref` 输入框；用量条读取失败时的提示也指向该清单。配置步骤写入 README（中 / 英）及本文件。
+- **百炼用量凭据兼容 OAuth 会话**：`internal/gateway/bailian_usage.go` 的 `loadBailianCLIConfig` 在 `~/.bailian/config.json` 没有顶层 `access_token` 时，读取 bl ≥ 2.33 `bl auth login --oauth` 写入的 `aliyun_oauth.session_ref` → `~/.bailian/oauth/<session_ref>.json` → `session.consoleTokens["[region,site,null,gateway]"].token`（匹配的键优先，否则按键序取第一个非空）；旧格式 `access_token` 仍优先。登录失效提示改为 `bl auth login --oauth`。
 
 ## 0.9.0 - 2027-01-01
 

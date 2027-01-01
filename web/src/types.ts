@@ -17,6 +17,7 @@ export interface Provider {
   disabled: boolean;
   disabled_models?: string[];
   billing?: string;
+  usage_secret_ref?: string;
   model_meta?: Record<string, ModelMetadata>;
   has_api_key: boolean;
   token_plan: boolean;
@@ -31,6 +32,7 @@ export interface GatewaySettings {
   auth: string;
   token_set: boolean;
   log_file: string;
+  bailian_usage_secret_ref?: string;
 }
 
 export interface ProviderData {
@@ -51,6 +53,7 @@ export interface ProviderPayload {
   disabled: boolean;
   disabled_models: string[];
   billing: string;
+  usage_secret_ref: string;
   model_meta: Record<string, ModelMetadata>;
 }
 

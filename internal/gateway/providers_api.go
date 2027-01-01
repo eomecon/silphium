@@ -32,6 +32,7 @@ type providerAPIView struct {
 	Disabled       bool                             `json:"disabled"`
 	DisabledModels []string                         `json:"disabled_models,omitempty"`
 	Billing        string                           `json:"billing,omitempty"`
+	UsageSecretRef string                           `json:"usage_secret_ref,omitempty"`
 	ModelMeta      map[string]service.ModelMetadata `json:"model_meta,omitempty"`
 	HasAPIKey      bool                             `json:"has_api_key"`
 	TokenPlan      bool                             `json:"token_plan"`
@@ -40,12 +41,13 @@ type providerAPIView struct {
 }
 
 type gatewayAPIView struct {
-	Compress     bool   `json:"compress"`
-	CompressMin  int    `json:"compress_min"`
-	CompressKeep int    `json:"compress_keep"`
-	Auth         string `json:"auth"`
-	TokenSet     bool   `json:"token_set"`
-	LogFile      string `json:"log_file"`
+	Compress              bool   `json:"compress"`
+	CompressMin           int    `json:"compress_min"`
+	CompressKeep          int    `json:"compress_keep"`
+	Auth                  string `json:"auth"`
+	TokenSet              bool   `json:"token_set"`
+	LogFile               string `json:"log_file"`
+	BailianUsageSecretRef string `json:"bailian_usage_secret_ref"`
 }
 
 type providerAPIResponse struct {
@@ -66,6 +68,7 @@ type providerAPIRequest struct {
 	Disabled       *bool                            `json:"disabled"`
 	DisabledModels []string                         `json:"disabled_models"`
 	Billing        string                           `json:"billing"`
+	UsageSecretRef *string                          `json:"usage_secret_ref"`
 	ModelMeta      map[string]service.ModelMetadata `json:"model_meta"`
 }
 
@@ -111,6 +114,7 @@ func newProviderAPIResponse(gw service.GatewayConfig) providerAPIResponse {
 			Disabled:       p.Disabled,
 			DisabledModels: p.DisabledModels,
 			Billing:        p.Billing,
+			UsageSecretRef: p.UsageSecretRef,
 			ModelMeta:      p.ModelMeta,
 			HasAPIKey:      p.APIKey != "",
 		}
@@ -128,12 +132,13 @@ func newProviderAPIResponse(gw service.GatewayConfig) providerAPIResponse {
 		auth = "none"
 	}
 	gateway := gatewayAPIView{
-		Compress:     gw.Compress,
-		CompressMin:  gw.CompressMin,
-		CompressKeep: gw.CompressKeep,
-		Auth:         auth,
-		TokenSet:     strings.TrimSpace(gw.Token) != "",
-		LogFile:      strings.TrimSpace(gw.LogFile),
+		Compress:              gw.Compress,
+		CompressMin:           gw.CompressMin,
+		CompressKeep:          gw.CompressKeep,
+		Auth:                  auth,
+		TokenSet:              strings.TrimSpace(gw.Token) != "",
+		LogFile:               strings.TrimSpace(gw.LogFile),
+		BailianUsageSecretRef: strings.TrimSpace(gw.BailianUsageSecretRef),
 	}
 	return providerAPIResponse{
 		DefaultModel: strings.TrimSpace(gw.DefaultModel),
@@ -186,6 +191,9 @@ func (s *Server) handleCreateProvider(w http.ResponseWriter, r *http.Request) {
 	if req.APIKey != nil {
 		p.APIKey = *req.APIKey
 	}
+	if req.UsageSecretRef != nil {
+		p.UsageSecretRef = *req.UsageSecretRef
+	}
 	p = p.Normalized()
 	if p.Name != "" && findProviderIndex(cfg.Gateway.Providers, p.Name) >= 0 {
 		writeAPIError(w, http.StatusConflict, fmt.Sprintf("provider %q already exists", p.Name))
@@ -236,6 +244,7 @@ func (s *Server) handleUpdateProvider(w http.ResponseWriter, r *http.Request) {
 		Disabled:       existing.Disabled,
 		DisabledModels: existing.DisabledModels,
 		Billing:        req.Billing,
+		UsageSecretRef: existing.UsageSecretRef,
 		ModelMeta:      req.ModelMeta,
 		APIKey:         existing.APIKey,
 	}
@@ -247,6 +256,9 @@ func (s *Server) handleUpdateProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.APIKey != nil {
 		p.APIKey = *req.APIKey
+	}
+	if req.UsageSecretRef != nil {
+		p.UsageSecretRef = *req.UsageSecretRef
 	}
 	p = p.Normalized()
 	if p.Name != existing.Name {
@@ -458,7 +470,17 @@ func (s *Server) handleProviderUsage(w http.ResponseWriter, r *http.Request) {
 	if fetcher == nil {
 		fetcher = newBailianUsageFetcher()
 	}
-	usage, err := fetcher.fetch(r.Context(), provider)
+	// Per-request copy: the shared fetcher stays read-only, while this query
+	// carries the current config's secret ref and the CMDB reader. A provider's
+	// own usage_secret_ref wins over gateway.bailian_usage_secret_ref so each
+	// Bailian account can be backed by its own sealed AK/SK.
+	queryFetcher := *fetcher
+	queryFetcher.secretRef = strings.TrimSpace(provider.UsageSecretRef)
+	if queryFetcher.secretRef == "" {
+		queryFetcher.secretRef = strings.TrimSpace(cfg.Gateway.BailianUsageSecretRef)
+	}
+	queryFetcher.resolveSecret = s.bailianUsageSecretReader
+	usage, err := queryFetcher.fetch(r.Context(), provider)
 	if err != nil {
 		writeAPIError(w, http.StatusBadGateway, err.Error())
 		return

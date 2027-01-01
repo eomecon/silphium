@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // SetSecret creates or rotates the secret (ciKey, name). The plaintext value
@@ -141,6 +142,31 @@ func (s *Service) ResolveSecretForTarget(ctx context.Context, ciKey, name, targe
 	}
 	s.appendEvent(ctx, Event{CIKey: ciKey, Kind: EventSecretUsed, Actor: ActorUnattributed, Detail: map[string]any{
 		"name": name, "kind": row.Kind, "fingerprint": row.Fingerprint, "rev": row.Rev, "target": targetKey,
+	}, At: s.now()})
+	return value, nil
+}
+
+// ResolveSecretForFeature resolves a secret for a gateway feature that the
+// operator pointed at it explicitly in gateway config (currently the Bailian
+// usage credential via gateway.bailian_usage_secret_ref). Unlike
+// ResolveSecretForTarget there is no cmdb_link binding: the authorization is
+// the operator-owned config reference itself. The feature name is required so
+// the audit trail stays explicit; every successful resolve appends a
+// metadata-only secret_used event with target "gateway:<feature>".
+func (s *Service) ResolveSecretForFeature(ctx context.Context, ciKey, name, feature string) (string, error) {
+	if err := validateKey(ciKey); err != nil {
+		return "", err
+	}
+	feature = strings.TrimSpace(feature)
+	if feature == "" {
+		return "", fmt.Errorf("%w: 缺少 gateway 用途标识", ErrSecretUnavailable)
+	}
+	row, value, err := s.resolveSealed(ctx, ciKey, name)
+	if err != nil {
+		return "", err
+	}
+	s.appendEvent(ctx, Event{CIKey: ciKey, Kind: EventSecretUsed, Actor: ActorUnattributed, Detail: map[string]any{
+		"name": name, "kind": row.Kind, "fingerprint": row.Fingerprint, "rev": row.Rev, "target": "gateway:" + feature,
 	}, At: s.now()})
 	return value, nil
 }

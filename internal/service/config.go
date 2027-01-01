@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/eomecon/silphium/internal/cmdb"
 	"github.com/eomecon/silphium/internal/vendor"
 )
 
@@ -246,16 +247,22 @@ type DBConfig struct {
 // Models or by the "<name>/<model>" prefix; enabling gateway.auto_route lets
 // the virtual model pick among configured models by intent and metadata.
 type ProviderConfig struct {
-	Name           string                   `toml:"name"`
-	BaseURL        string                   `toml:"base_url"`
-	APIKey         string                   `toml:"api_key"`
-	APIType        string                   `toml:"api_type"`
-	Vendor         string                   `toml:"vendor,omitempty"`
-	ModelVendors   map[string]string        `toml:"model_vendors,omitempty"`
-	Models         []string                 `toml:"models"`
-	Disabled       bool                     `toml:"disabled,omitempty"`
-	DisabledModels []string                 `toml:"disabled_models,omitempty"`
-	Billing        string                   `toml:"billing,omitempty"`
+	Name           string            `toml:"name"`
+	BaseURL        string            `toml:"base_url"`
+	APIKey         string            `toml:"api_key"`
+	APIType        string            `toml:"api_type"`
+	Vendor         string            `toml:"vendor,omitempty"`
+	ModelVendors   map[string]string `toml:"model_vendors,omitempty"`
+	Models         []string          `toml:"models"`
+	Disabled       bool              `toml:"disabled,omitempty"`
+	DisabledModels []string          `toml:"disabled_models,omitempty"`
+	Billing        string            `toml:"billing,omitempty"`
+	// UsageSecretRef optionally overrides gateway.bailian_usage_secret_ref for
+	// this provider's Bailian Token Plan / Coding Plan usage queries. Must be a
+	// cmdb://<ci-key>/<name> reference. Each Bailian account can seal its own
+	// AK/SK and point its provider at it, so adding a new account does not
+	// disturb the existing one.
+	UsageSecretRef string                   `toml:"usage_secret_ref,omitempty"`
 	ModelMeta      map[string]ModelMetadata `toml:"model_meta,omitempty"`
 }
 
@@ -309,6 +316,7 @@ func (p ProviderConfig) Normalized() ProviderConfig {
 	}
 	p.DisabledModels = disabledModels
 	p.Billing = NormalizeBilling(p.Billing)
+	p.UsageSecretRef = strings.TrimSpace(p.UsageSecretRef)
 	p.ModelMeta = NormalizeModelMeta(p.ModelMeta)
 	return p
 }
@@ -358,6 +366,12 @@ type GatewayConfig struct {
 	// AutoRoute lets requests for the virtual model choose a configured model
 	// by intent and model metadata instead of always using DefaultModel.
 	AutoRoute bool `toml:"auto_route"`
+	// BailianUsageSecretRef optionally points Bailian Token Plan / Coding Plan
+	// usage queries at a sealed CMDB secret (cmdb://<ci-key>/<name>) whose
+	// value is "AccessKeyId,AccessKeySecret" (or a JSON object with the same
+	// pair). When set, every usage query mints a fresh console token from that
+	// AK/SK instead of relying on cached bl / OAuth console tokens that expire.
+	BailianUsageSecretRef string `toml:"bailian_usage_secret_ref,omitempty"`
 	// DocInject adds knowledge-base document snippets to the chat background
 	// alongside recalled memories. On by default; set false to keep chat
 	// injection memory-only.
@@ -372,6 +386,11 @@ type GatewayConfig struct {
 func (g GatewayConfig) Validate() error {
 	if strings.TrimSpace(g.DefaultModel) == GatewayVirtualModel {
 		return fmt.Errorf("gateway.default_model must not be the virtual model %q", GatewayVirtualModel)
+	}
+	if ref := strings.TrimSpace(g.BailianUsageSecretRef); ref != "" {
+		if _, _, ok := cmdb.ParseSecretRef(ref); !ok {
+			return fmt.Errorf("gateway.bailian_usage_secret_ref must be a cmdb://<ci-key>/<name> reference")
+		}
 	}
 	names := map[string]bool{}
 	modelOwners := map[string]string{}
@@ -396,6 +415,11 @@ func (g GatewayConfig) Validate() error {
 		}
 		if !vendor.Valid(p.Vendor) {
 			return fmt.Errorf("gateway.providers[%d] (%s): unsupported vendor %q", i, p.Name, p.Vendor)
+		}
+		if ref := strings.TrimSpace(p.UsageSecretRef); ref != "" {
+			if _, _, ok := cmdb.ParseSecretRef(ref); !ok {
+				return fmt.Errorf("gateway.providers[%d] (%s): usage_secret_ref must be a cmdb://<ci-key>/<name> reference", i, p.Name)
+			}
 		}
 		modelSet := make(map[string]bool, len(p.Models))
 		for _, model := range p.Models {

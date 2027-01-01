@@ -16,7 +16,7 @@
 - **工具**：模型在对话里调用 `exec_task`，由外部执行器（heron）跑一个子任务，派发时确认一次
 - **会话**：退出时给出可复制的恢复命令；`silphium sessions` 列出最近的会话；7 天没动过的会话在启动时自动回收——先导出原文，再留一条摘要与几条长期候选，正文换成占位符
 - **可观测**：`task_run` 记执行终态，`run_event` 按 seq 记事件流，`conversation_summary` 记每次压缩的区间与焦点
-- **CMDB**：配置项台账，登记服务、主机、数据库与 k8s 对象：带类型的关系、到 access 目标与 kb 文档的绑定（CI / 事件 / MCP 不含任何凭据）、只追加的事件历史、面向 AI 会话的一站式上下文包，以及从 access 目标幂等回填；写操作走 `silphium cmdb …`，AI 只读查询走 `silphium mcp cmdb`；密钥值另行封存在 `cmdb_secret`（`silphium cmdb secret set` 隐藏输入写入），只以 `cmdb://<ci-key>/<name>` 引用，供绑定到该 CI 的 access 目标在连接时解析
+- **CMDB**：配置项台账，登记服务、主机、数据库与 k8s 对象：带类型的关系、到 access 目标与 kb 文档的绑定（CI / 事件 / MCP 不含任何凭据）、只追加的事件历史、面向 AI 会话的一站式上下文包，以及从 access 目标幂等回填；写操作走 `silphium cmdb …`，AI 只读查询走 `silphium mcp cmdb`；密钥值另行封存在 `cmdb_secret`（`silphium cmdb secret set` 在终端明文输入两次、一致才写入），只以 `cmdb://<ci-key>/<name>` 引用，供绑定到该 CI 的 access 目标在连接时解析
 
 ## 安装
 
@@ -178,6 +178,35 @@ silphium gateway reload   # 让运行中的 Gateway 生效
 ```
 
 不接模型、只排查输入输出时用 `./bin/silphium chat --echo`，它把输入原样回显（走行模式）。
+
+### 百炼 Token Plan / Coding Plan 用量配置
+
+「模型」页会给百炼 Token Plan / Coding Plan 厂商显示额度条。查询凭据来自 CMDB 封存的 AK/SK：每次查询都现换控制台令牌，不依赖会过期的 `bl` 登录缓存。初次添加百炼、或新增另一个百炼账户时，在厂商弹窗（添加 / 编辑）里会看到「百炼用量查询配置」清单和当前状态（未配置 / 网关默认 / 本厂商引用），需要配置的是这三步：
+
+1. **账号侧授权（每个阿里云账号一次）**：用该账号的 AK/SK 执行 `bl workspace init --yes`，给换来的控制台用户授权。缺这一步，用量接口会报 `Team.NotAuthorised`。
+2. **封存 AK/SK**：在终端运行 `silphium cmdb secret set <ci-key> aliyun_aksk --kind token`，按提示交互输入两次 `AccessKeyId,AccessKeySecret`（密钥值不经过页面、聊天或命令行参数）。新增一个百炼账户时换一个密钥名，例如 `aliyun_aksk_b`。
+3. **配置引用**：
+   - 只有一个百炼账户：在 `~/.silphium/config.toml` 的 `[gateway]` 写 `bailian_usage_secret_ref = "cmdb://<ci-key>/aliyun_aksk"`。
+   - 多个百炼账户：给每个厂商写自己的 `usage_secret_ref`，它优先于网关默认值，各账户互不影响。可以在「编辑厂商」弹窗的「用量密钥引用」里填，也可以写 config 或用 CLI：
+
+```toml
+[gateway]
+  bailian_usage_secret_ref = "cmdb://service:aliyun-yitushenghua/aliyun_aksk"  # 未单独配置的厂商使用
+
+[[gateway.providers]]
+  name = "token-bailian-b"
+  base_url = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+  api_key = "sk-sp-..."
+  usage_secret_ref = "cmdb://<ci-key>/aliyun_aksk_b"   # 本厂商专用
+```
+
+```sh
+silphium gateway providers set token-bailian-b --usage-secret-ref cmdb://<ci-key>/aliyun_aksk_b
+silphium gateway providers set token-bailian-b --usage-secret-ref ""   # 清空，回到网关默认
+silphium gateway restart   # 修改 config.toml 后重启生效
+```
+
+保存后回到「模型」页应出现用量条；仍报 `Team.NotAuthorised` 说明第 1 步账号授权还没做。
 
 ## 服务管理
 

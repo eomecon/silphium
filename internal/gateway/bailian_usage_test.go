@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -421,6 +422,215 @@ func TestLoadBailianCredentialsFromAliyunCLIProfile(t *testing.T) {
 	}
 }
 
+func TestLoadBailianCredentialsFromOAuthSession(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("BAILIAN_CONFIG_DIR", dir)
+	t.Setenv("ALIBABA_CLOUD_ACCESS_KEY_ID", "")
+	t.Setenv("ALIBABA_CLOUD_ACCESS_KEY_SECRET", "")
+	t.Setenv("ALIBABA_CLOUD_SECURITY_TOKEN", "")
+	t.Setenv("ALIBABA_CLOUD_CONFIG_PATH", filepath.Join(t.TempDir(), "missing.json"))
+	if err := os.MkdirAll(filepath.Join(dir, "oauth"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Shape written by bl >= 2.33 after `bl auth login --oauth`: no top-level
+	// access_token, console session cached under oauth/<session_ref>.json.
+	cfg := `{"workspace_id":"ws-1","console_site":"domestic","console_region":"cn-beijing","aliyun_oauth":{"console_gateway":"https://bailian-cs.console.aliyun.com","console_region":"cn-beijing","session_ref":"sess-1"}}`
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	session := `{"reference":"sess-1","session":{"accessToken":"oauth-access-token","refreshToken":"oauth-refresh-token","consoleTokens":{"[\"cn-beijing\",\"domestic\",null,\"https://bailian-cs.console.aliyun.com\"]":{"token":"oauth-console-token"}}}}`
+	if err := os.WriteFile(filepath.Join(dir, "oauth", "sess-1.json"), []byte(session), 0600); err != nil {
+		t.Fatal(err)
+	}
+	creds, err := loadBailianCredentials()
+	if err != nil {
+		t.Fatalf("loadBailianCredentials: %v", err)
+	}
+	if creds.accessToken != "oauth-console-token" {
+		t.Errorf("accessToken = %q, want oauth-console-token", creds.accessToken)
+	}
+
+	// A top-level access_token (legacy bl config) still wins over the OAuth file.
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"access_token":"legacy-token","aliyun_oauth":{"console_gateway":"https://bailian-cs.console.aliyun.com","console_region":"cn-beijing","session_ref":"sess-1"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	creds, err = loadBailianCredentials()
+	if err != nil || creds.accessToken != "legacy-token" {
+		t.Errorf("legacy token: accessToken=%q err=%v", creds.accessToken, err)
+	}
+}
+
+func TestLoadBailianOAuthConsoleTokenFallbacks(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "oauth"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "oauth", name+".json"), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// No key matches the configured region/site/gateway -> first non-empty token in key order.
+	write("s-multi", `{"session":{"consoleTokens":{"[\"cn-hangzhou\",\"domestic\",null,\"https://other\"]":{"token":"token-b"},"[\"cn-beijing\",\"intl\",null,\"https://x\"]":{"token":""},"[\"a\"]":{"token":"token-a"}}}}`)
+	if got := loadBailianOAuthConsoleToken(dir, "s-multi", "cn-beijing", "domestic", "https://bailian-cs.console.aliyun.com"); got != "token-a" {
+		t.Errorf("fallback token = %q, want token-a", got)
+	}
+	// Exact [region,site,null,gateway] key wins even when other entries sort first.
+	write("s-exact", `{"session":{"consoleTokens":{"[\"a\"]":{"token":"other"},"[\"cn-beijing\",\"domestic\",null,\"https://bailian-cs.console.aliyun.com\"]":{"token":"exact"}}}}`)
+	if got := loadBailianOAuthConsoleToken(dir, "s-exact", "cn-beijing", "domestic", "https://bailian-cs.console.aliyun.com"); got != "exact" {
+		t.Errorf("exact token = %q, want exact", got)
+	}
+	write("s-empty", `{"session":{"consoleTokens":{}}}`)
+	write("s-badjson", `{not json`)
+	for _, tc := range []struct{ ref, want string }{
+		{"s-empty", ""},
+		{"s-badjson", ""},
+		{"missing", ""},
+		{"", ""},
+		{".", ""},
+		{"..", ""},
+		{"../config", ""},
+		{"a/b", ""},
+		{`a\b`, ""},
+	} {
+		if got := loadBailianOAuthConsoleToken(dir, tc.ref, "cn-beijing", "domestic", "https://bailian-cs.console.aliyun.com"); got != tc.want {
+			t.Errorf("ref %q -> %q, want %q", tc.ref, got, tc.want)
+		}
+	}
+}
+
+func TestBailianUsageFetchUsesCMDBSecretRef(t *testing.T) {
+	f, _ := newBailianUsageTestFetcher(t)
+	// A cached bl console token (what the OAuth login left behind) must be
+	// ignored when a CMDB secret ref is configured: it can expire, the AK/SK
+	// path mints a fresh token on every query.
+	if err := os.WriteFile(filepath.Join(os.Getenv("BAILIAN_CONFIG_DIR"), "config.json"), []byte(`{"access_token":"stale-token"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tokenCalls := 0
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tokenCalls++
+		if got := r.Header.Get("Authorization"); !strings.Contains(got, "Credential=CMDB-AK") {
+			t.Errorf("token Authorization = %q, want AK from CMDB secret", got)
+		}
+		_, _ = w.Write([]byte(`{"cliAccessToken":"fresh-console-token"}`))
+	}))
+	defer tokenSrv.Close()
+	consoleCalls := 0
+	consoleSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		consoleCalls++
+		if got := r.Header.Get("Authorization"); got != "Bearer fresh-console-token" {
+			t.Errorf("console Authorization = %q, want freshly minted token", got)
+		}
+		_, _ = w.Write([]byte(`{"data":{"success":true,"DataV2":{"data":{"data":{"per1MonthPercentage":0.42,"per1MonthResetTime":1701900000000}}}}}`))
+	}))
+	defer consoleSrv.Close()
+
+	resolveCalls := 0
+	var gotCI, gotName, gotFeature string
+	f.tokenURL = tokenSrv.URL
+	f.consoleURL = consoleSrv.URL
+	f.secretRef = "cmdb://service:aliyun-yitushenghua/aliyun_aksk"
+	f.resolveSecret = func(_ context.Context, ciKey, name, feature string) (string, error) {
+		resolveCalls++
+		gotCI, gotName, gotFeature = ciKey, name, feature
+		return "CMDB-AK,CMDB-SK", nil
+	}
+	for i := 0; i < 2; i++ {
+		got, err := f.fetch(context.Background(), newTokenPlanTestProvider())
+		if err != nil {
+			t.Fatalf("fetch %d: %v", i, err)
+		}
+		if !got.HasQuotaData || len(got.Windows) != 1 || got.Windows[0].Key != "per1Month" ||
+			got.Windows[0].UsedPercent == nil || *got.Windows[0].UsedPercent != 42 {
+			t.Errorf("fetch %d usage = %+v", i, got)
+		}
+	}
+	if tokenCalls != 2 || consoleCalls != 2 || resolveCalls != 2 {
+		t.Errorf("calls token=%d console=%d resolve=%d, want 2/2/2 (fresh token per query)", tokenCalls, consoleCalls, resolveCalls)
+	}
+	if gotCI != "service:aliyun-yitushenghua" || gotName != "aliyun_aksk" || gotFeature != bailianUsageSecretFeature {
+		t.Errorf("resolved %s/%s feature=%s", gotCI, gotName, gotFeature)
+	}
+}
+
+func TestBailianUsageFetchSecretRefErrors(t *testing.T) {
+	f, _ := newBailianUsageTestFetcher(t)
+	tokenCalls := 0
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tokenCalls++
+		_, _ = w.Write([]byte(`{"cliAccessToken":"fresh-console-token"}`))
+	}))
+	defer tokenSrv.Close()
+	f.tokenURL = tokenSrv.URL
+
+	f.secretRef = "env://NOT_A_CMDB_REF"
+	if _, err := f.fetch(context.Background(), newTokenPlanTestProvider()); err == nil || !strings.Contains(err.Error(), "cmdb://<ci-key>/<name>") {
+		t.Errorf("bad ref error = %v", err)
+	}
+
+	f.secretRef = "cmdb://service:aliyun-yitushenghua/aliyun_aksk"
+	if _, err := f.fetch(context.Background(), newTokenPlanTestProvider()); err == nil || !strings.Contains(err.Error(), "未启用 CMDB 密钥解析") {
+		t.Errorf("missing reader error = %v", err)
+	}
+
+	f.resolveSecret = func(context.Context, string, string, string) (string, error) {
+		return "", errors.New("cmdb: secret unavailable: 未配置主密钥")
+	}
+	if _, err := f.fetch(context.Background(), newTokenPlanTestProvider()); err == nil || !strings.Contains(err.Error(), "读取百炼用量密钥 service:aliyun-yitushenghua/aliyun_aksk 失败") {
+		t.Errorf("resolve error = %v", err)
+	}
+
+	f.resolveSecret = func(context.Context, string, string, string) (string, error) {
+		return "ONLY-ONE-SECRET-VALUE", nil
+	}
+	_, err := f.fetch(context.Background(), newTokenPlanTestProvider())
+	if err == nil || !strings.Contains(err.Error(), "格式无效") {
+		t.Errorf("malformed secret error = %v", err)
+	}
+	if err != nil && strings.Contains(err.Error(), "ONLY-ONE-SECRET-VALUE") {
+		t.Errorf("error leaked secret value: %v", err)
+	}
+	if tokenCalls != 0 {
+		t.Errorf("token endpoint called %d times, want 0 on credential errors", tokenCalls)
+	}
+}
+
+func TestParseAliyunAccessKeyPair(t *testing.T) {
+	good := []struct {
+		in, ak, sk string
+	}{
+		{"AKID0001,SK0001", "AKID0001", "SK0001"},
+		{" AKID0001 , SK0001 \n", "AKID0001", "SK0001"},
+		{"AKID0001 SK0001", "AKID0001", "SK0001"},
+		{"AKID0001\nSK0001", "AKID0001", "SK0001"},
+		{`{"access_key_id":"AKID0001","access_key_secret":"SK0001"}`, "AKID0001", "SK0001"},
+		{`{"AccessKeyId":"AKID0001","AccessKeySecret":"SK0001"}`, "AKID0001", "SK0001"},
+	}
+	for _, tc := range good {
+		ak, sk, err := parseAliyunAccessKeyPair(tc.in)
+		if err != nil || ak != tc.ak || sk != tc.sk {
+			t.Errorf("parse(%q) = %q,%q,%v want %q,%q", tc.in, ak, sk, err, tc.ak, tc.sk)
+		}
+	}
+	for _, in := range []string{
+		"",
+		"   ",
+		"ONLY-ONE-VALUE",
+		"AK,SK,EXTRA",
+		`{bad json`,
+		`{"access_key_id":"AK"}`,
+		`{"access_key_secret":"SK"}`,
+	} {
+		if _, _, err := parseAliyunAccessKeyPair(in); err == nil {
+			t.Errorf("parse(%q) succeeded, want error", in)
+		} else if strings.Contains(err.Error(), "ONLY-ONE-VALUE") {
+			t.Errorf("parse(%q) leaked value in error: %v", in, err)
+		}
+	}
+}
+
 func TestBailianUsageHandler(t *testing.T) {
 	provider := service.ProviderConfig{
 		Name:    "token-bailian",
@@ -497,4 +707,147 @@ func TestBailianUsageHandler(t *testing.T) {
 		t.Fatalf("missing status = %d, want 404", resp.StatusCode)
 	}
 	readProviderAPIResponse(t, resp)
+}
+
+func TestBailianUsageHandlerUsesCMDBSecretRef(t *testing.T) {
+	provider := service.ProviderConfig{
+		Name:    "token-bailian",
+		BaseURL: service.BailianTokenPlanBaseURL,
+		APIKey:  "sk-sp-test",
+		APIType: "openai",
+		Models:  []string{"m1"},
+	}
+	srv, ts := newProviderAPITestEnv(t, provider)
+	// Configure the gateway-level CMDB ref after the env wrote its config.
+	cfg, err := service.LoadConfig(service.ConfigPath())
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	cfg.Gateway.BailianUsageSecretRef = "cmdb://service:aliyun-yitushenghua/aliyun_aksk"
+	if err := service.SaveConfig(service.ConfigPath(), cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	f, _ := newBailianUsageTestFetcher(t)
+	// The cached bl token would work only through the legacy path; the ref
+	// must win and mint a fresh console token on every request.
+	if err := os.WriteFile(filepath.Join(os.Getenv("BAILIAN_CONFIG_DIR"), "config.json"), []byte(`{"access_token":"stale-token"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tokenCalls := 0
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tokenCalls++
+		if got := r.Header.Get("Authorization"); !strings.Contains(got, "Credential=CMDB-AK") {
+			t.Errorf("token Authorization = %q", got)
+		}
+		_, _ = w.Write([]byte(`{"cliAccessToken":"fresh-console-token"}`))
+	}))
+	defer tokenSrv.Close()
+	consoleSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer fresh-console-token" {
+			t.Errorf("console Authorization = %q", got)
+		}
+		_, _ = w.Write([]byte(`{"data":{"success":true,"DataV2":{"data":{"data":{"per1MonthPercentage":0.42,"per1MonthResetTime":1701900000000}}}}}`))
+	}))
+	defer consoleSrv.Close()
+	f.tokenURL = tokenSrv.URL
+	f.consoleURL = consoleSrv.URL
+	srv.bailianUsage = f
+	var gotCI, gotName, gotFeature string
+	resolveCalls := 0
+	srv.SetBailianUsageSecretReader(func(_ context.Context, ciKey, name, feature string) (string, error) {
+		resolveCalls++
+		gotCI, gotName, gotFeature = ciKey, name, feature
+		return "CMDB-AK,CMDB-SK", nil
+	})
+
+	resp := doProviderAPITestRequest(t, "GET", ts.URL+"/api/providers/token-bailian/usage", "", "", "", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", resp.StatusCode, readProviderAPIResponse(t, resp))
+	}
+	var usage providerUsageAPIResponse
+	decodeProviderAPIResponse(t, resp, &usage)
+	if usage.Provider != "token-bailian" || !usage.HasQuotaData || len(usage.Windows) != 1 ||
+		usage.Windows[0].UsedPercent == nil || *usage.Windows[0].UsedPercent != 42 {
+		t.Errorf("usage = %+v", usage)
+	}
+	if tokenCalls != 1 || resolveCalls != 1 {
+		t.Errorf("token calls = %d, resolve calls = %d, want 1/1", tokenCalls, resolveCalls)
+	}
+	if gotCI != "service:aliyun-yitushenghua" || gotName != "aliyun_aksk" || gotFeature != bailianUsageSecretFeature {
+		t.Errorf("resolved %s/%s feature=%s", gotCI, gotName, gotFeature)
+	}
+}
+
+func TestBailianUsageHandlerProviderSecretRefOverridesGateway(t *testing.T) {
+	providerA := service.ProviderConfig{
+		Name:           "token-a",
+		BaseURL:        service.BailianTokenPlanBaseURL,
+		APIKey:         "sk-sp-a",
+		APIType:        "openai",
+		Models:         []string{"m1"},
+		UsageSecretRef: "cmdb://service:aliyun-yitushenghua/aliyun_aksk_b",
+	}
+	providerB := service.ProviderConfig{
+		Name:    "token-b",
+		BaseURL: service.BailianTokenPlanBaseURL,
+		APIKey:  "sk-sp-b",
+		APIType: "openai",
+		Models:  []string{"m2"},
+	}
+	srv, ts := newProviderAPITestEnv(t, providerA, providerB)
+	cfg, err := service.LoadConfig(service.ConfigPath())
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	cfg.Gateway.BailianUsageSecretRef = "cmdb://service:aliyun-yitushenghua/aliyun_aksk"
+	if err := service.SaveConfig(service.ConfigPath(), cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	f, _ := newBailianUsageTestFetcher(t)
+	var auths []string
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auths = append(auths, r.Header.Get("Authorization"))
+		_, _ = w.Write([]byte(`{"cliAccessToken":"fresh-console-token"}`))
+	}))
+	defer tokenSrv.Close()
+	consoleSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{"success":true,"DataV2":{"data":{"data":{"per1MonthPercentage":0.5,"per1MonthResetTime":1701900000000}}}}}`))
+	}))
+	defer consoleSrv.Close()
+	f.tokenURL = tokenSrv.URL
+	f.consoleURL = consoleSrv.URL
+	srv.bailianUsage = f
+	var resolved []string
+	srv.SetBailianUsageSecretReader(func(_ context.Context, ciKey, name, feature string) (string, error) {
+		resolved = append(resolved, ciKey+"/"+name)
+		if name == "aliyun_aksk_b" {
+			return "CMDB-AK-B,CMDB-SK-B", nil
+		}
+		return "CMDB-AK,CMDB-SK", nil
+	})
+
+	// token-a carries its own usage_secret_ref: it must win over the gateway default.
+	resp := doProviderAPITestRequest(t, "GET", ts.URL+"/api/providers/token-a/usage", "", "", "", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("token-a status = %d, want 200: %s", resp.StatusCode, readProviderAPIResponse(t, resp))
+	}
+	_ = readProviderAPIResponse(t, resp)
+	// token-b has no own ref: it falls back to gateway.bailian_usage_secret_ref.
+	resp = doProviderAPITestRequest(t, "GET", ts.URL+"/api/providers/token-b/usage", "", "", "", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("token-b status = %d, want 200: %s", resp.StatusCode, readProviderAPIResponse(t, resp))
+	}
+	_ = readProviderAPIResponse(t, resp)
+	want := []string{
+		"service:aliyun-yitushenghua/aliyun_aksk_b",
+		"service:aliyun-yitushenghua/aliyun_aksk",
+	}
+	if strings.Join(resolved, ",") != strings.Join(want, ",") {
+		t.Errorf("resolved = %v, want %v", resolved, want)
+	}
+	if len(auths) != 2 ||
+		!strings.Contains(auths[0], "Credential=CMDB-AK-B,") ||
+		!strings.Contains(auths[1], "Credential=CMDB-AK,") {
+		t.Errorf("token Authorization headers = %q, want token-a with CMDB-AK-B then token-b with CMDB-AK", auths)
+	}
 }

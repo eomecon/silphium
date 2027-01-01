@@ -49,8 +49,14 @@ func listGatewayProviders() error {
 			billing = "-"
 		}
 		fmt.Printf("%-16s %-9s %-44s vendor=%s billing=%s models=%s key=%s\n", p.Name, p.APIType, p.BaseURL, p.Vendor, billing, models, key)
+		if p.UsageSecretRef != "" {
+			fmt.Printf("%-16s usage_secret_ref=%s\n", "", p.UsageSecretRef)
+		}
 	}
 	fmt.Printf("auto_route=%t\n", cfg.Gateway.AutoRoute)
+	if ref := strings.TrimSpace(cfg.Gateway.BailianUsageSecretRef); ref != "" {
+		fmt.Printf("bailian_usage_secret_ref=%s\n", ref)
+	}
 	return nil
 }
 
@@ -64,6 +70,7 @@ func setGatewayProvider(args []string) error {
 	modelVendorsRaw := fs.String("model-vendors", "", "per-model vendor overrides, e.g. m1=bailian,m2=deepseek")
 	modelsRaw := fs.String("models", "", "comma-separated model names")
 	billing := fs.String("billing", "", "default billing type (coding_plan, postpaid; legacy token_plan/payg alias postpaid)")
+	usageSecretRef := fs.String("usage-secret-ref", "", "Bailian usage secret ref for this provider (cmdb://<ci-key>/<name>); overrides gateway.bailian_usage_secret_ref; pass an empty value to clear")
 
 	var name string
 	var flagArgs []string
@@ -78,7 +85,7 @@ func setGatewayProvider(args []string) error {
 	}
 	if name == "" {
 		if fs.NArg() != 1 {
-			return fmt.Errorf("usage: silphium gateway providers set [--base-url URL] [--api-key KEY] [--api-type openai|anthropic] [--vendor auto|bailian|...] [--billing coding_plan|postpaid] [--model-vendors m1=vendor,m2=vendor] [--models m1,m2] <name>")
+			return fmt.Errorf("usage: silphium gateway providers set [--base-url URL] [--api-key KEY] [--api-type openai|anthropic] [--vendor auto|bailian|...] [--billing coding_plan|postpaid] [--model-vendors m1=vendor,m2=vendor] [--models m1,m2] [--usage-secret-ref cmdb://<ci-key>/<name>] <name>")
 		}
 		name = strings.TrimSpace(fs.Arg(0))
 	} else if fs.NArg() > 0 {
@@ -88,7 +95,7 @@ func setGatewayProvider(args []string) error {
 		return fmt.Errorf("provider name is required")
 	}
 
-	apiKeySet, modelsSet, vendorSet, modelVendorsSet, billingSet := false, false, false, false, false
+	apiKeySet, modelsSet, vendorSet, modelVendorsSet, billingSet, usageSecretRefSet := false, false, false, false, false, false
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "api-key":
@@ -101,6 +108,8 @@ func setGatewayProvider(args []string) error {
 			modelVendorsSet = true
 		case "billing":
 			billingSet = true
+		case "usage-secret-ref":
+			usageSecretRefSet = true
 		}
 	})
 
@@ -156,6 +165,9 @@ func setGatewayProvider(args []string) error {
 	}
 	if billingSet {
 		p.Billing = strings.TrimSpace(*billing)
+	}
+	if usageSecretRefSet {
+		p.UsageSecretRef = strings.TrimSpace(*usageSecretRef)
 	}
 	if p.BaseURL == "" && service.IsBailianTokenPlanKey(p.APIKey) {
 		p.BaseURL = service.BailianTokenPlanBaseURL

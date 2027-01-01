@@ -206,12 +206,17 @@ func runGatewayServer(args []string) error {
 		if accessSvc != nil {
 			defer accessSvc.Shutdown()
 		}
-		if cmdbSvc := attachCMDB(srv, db, accessSvc); cmdbSvc != nil && accessSvc != nil {
-			// cmdb://<ci-key>/<name> secret_ref values resolve at execution time
-			// only for access targets linked to that CI.
-			accessSvc.SetCMDBSecretResolver(func(ctx context.Context, ciKey, name, targetKey string) (string, error) {
-				return cmdbSvc.ResolveSecretForTarget(ctx, ciKey, name, targetKey)
-			})
+		if cmdbSvc := attachCMDB(srv, db, accessSvc); cmdbSvc != nil {
+			// gateway.bailian_usage_secret_ref resolves through the CMDB
+			// execution path; access targets keep using the link-scoped one.
+			srv.SetBailianUsageSecretReader(cmdbSvc.ResolveSecretForFeature)
+			if accessSvc != nil {
+				// cmdb://<ci-key>/<name> secret_ref values resolve at execution time
+				// only for access targets linked to that CI.
+				accessSvc.SetCMDBSecretResolver(func(ctx context.Context, ciKey, name, targetKey string) (string, error) {
+					return cmdbSvc.ResolveSecretForTarget(ctx, ciKey, name, targetKey)
+				})
+			}
 		}
 		srv.SetRepoProjects(db, cfg.Repo)
 		defer func() {

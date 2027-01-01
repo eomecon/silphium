@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/eomecon/silphium/internal/cmdb"
 )
 
 func TestCMDBSecretCLI(t *testing.T) {
@@ -81,6 +83,57 @@ func TestCMDBSecretCLI(t *testing.T) {
 	last = (*calls)[len(*calls)-1]
 	if last.Method != http.MethodDelete || last.Path != "/api/cmdb/cis/service:pay/secrets/db_password" {
 		t.Errorf("rm call = %+v", last)
+	}
+}
+
+func TestCMDBSecretInteractivePlaintextPrompts(t *testing.T) {
+	// Two matching visible entries are accepted; the prompts announce plaintext
+	// echo and the helper never prints the value itself.
+	var prompts strings.Builder
+	got, err := readCMDBSecretInteractive(strings.NewReader("hunter2\nhunter2\n"), &prompts)
+	if err != nil {
+		t.Fatalf("matching input rejected: %v", err)
+	}
+	if got != "hunter2" {
+		t.Errorf("value = %q, want hunter2", got)
+	}
+	p := prompts.String()
+	if !strings.Contains(p, "明文显示") || strings.Count(p, "请再输入一次") != 1 {
+		t.Errorf("prompts = %q", p)
+	}
+	if strings.Contains(p, "hunter2") {
+		t.Errorf("helper echoed the value itself: %q", p)
+	}
+
+	long := strings.Repeat("x", cmdb.MaxSecretValueBytes+1)
+	over := strings.Repeat("y", 2*cmdb.MaxSecretValueBytes)
+	cases := []struct {
+		name, in, wantErr string
+	}{
+		{"mismatch", "hunter2\nhunter3\n", "两次输入不一致"},
+		{"empty", "\n\n", "密钥值为空"},
+		{"eof", "", "未读到输入"},
+		{"one byte over limit", long + "\n" + long + "\n", "字节上限"},
+		{"far over limit", over + "\n" + over + "\n", "字节上限"},
+	}
+	for _, tc := range cases {
+		var out strings.Builder
+		v, err := readCMDBSecretInteractive(strings.NewReader(tc.in), &out)
+		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("%s: value=%q err=%v, want error containing %q", tc.name, v, err, tc.wantErr)
+		}
+		if v != "" {
+			t.Errorf("%s: rejected input returned value %q", tc.name, v)
+		}
+	}
+
+	// A value of exactly the limit is accepted and keeps surrounding spaces.
+	exact := strings.Repeat("z", cmdb.MaxSecretValueBytes)
+	if v, err := readCMDBSecretInteractive(strings.NewReader(exact+"\n"+exact+"\n"), &strings.Builder{}); err != nil || v != exact {
+		t.Errorf("exact-limit value: len=%d err=%v", len(v), err)
+	}
+	if v, err := readCMDBSecretInteractive(strings.NewReader(" a b \n a b \n"), &strings.Builder{}); err != nil || v != " a b " {
+		t.Errorf("spaces must be kept: value=%q err=%v", v, err)
 	}
 }
 

@@ -65,6 +65,10 @@ type Server struct {
 	configPath    string
 	configMu      sync.Mutex
 	bailianUsage  *bailianUsageFetcher
+	// bailianUsageSecretReader resolves the sealed AK/SK named by
+	// gateway.bailian_usage_secret_ref. It is the CMDB execution-path reader
+	// (ResolveSecretForFeature), never an HTTP-facing CMDB method.
+	bailianUsageSecretReader func(ctx context.Context, ciKey, name, feature string) (string, error)
 
 	usageMu    sync.RWMutex
 	usageStore UsageStore

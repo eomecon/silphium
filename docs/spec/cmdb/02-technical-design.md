@@ -726,10 +726,10 @@ M1 的「不存凭据」在 0.10.0 放宽为：**值可以封存进 CMDB 的独�
 
 ### 14.1 安全边界
 
-- 值不进提示词、MCP、命令行参数、日志、事件、导出：CLI 只接受 TTY 隐藏输入（两次，需一致）或 `--from-stdin`，**没有 `--value`**；模型可达的 HTTP 接口只返回元数据（`name / kind / fingerprint / rev` 与时间戳），没有 MCP 工具。
+- 值不进提示词、MCP、命令行参数、日志、事件、导出：CLI 只接受交互式 TTY 明文输入（明文显示便于核对，两次，需一致）或 `--from-stdin`，**没有 `--value`**；模型可达的 HTTP 接口只返回元数据（`name / kind / fingerprint / rev` 与时间戳），没有 MCP 工具。
 - 主密钥复用 access 的本地主密钥（`~/.silphium/access/master.key`，0600；或 `SILPHIUM_ACCESS_MASTER_KEY`）。`cmdb` 不 import `access`，由 gateway 注入 `cmdb.Options.SecretKey`；取不到主密钥时只禁用密钥读写，CMDB 其余功能照常。
 - 加密：AES-256-GCM。加密子钥 = HKDF-SHA256(masterKey, info `silphium-cmdb-secret-seal-v1`)，AAD = `ci_key + "\x00" + name`（密文行被搬移到别的条目即解不开）；指纹 = HMAC-SHA256(另一派生子钥 `silphium-cmdb-secret-fingerprint-v1`, 值) 取前 16 位十六进制，用于核对是否轮换。`sealed` 存 `base64(nonce || ciphertext)`，每次写入随机 nonce。
-- 诚实边界：主密钥与数据库在同一台机器上，本方案防的是数据库文件 / 备份 / 导出 / 日志里的明文，以及模型或普通 API 调用方读不到值；防不了同机同时拿到主密钥与库文件的人，也防不了能直接在本机跑 shell 的 agent 绕过 TTY 限制。
+- 诚实边界：主密钥与数据库在同一台机器上，本方案防的是数据库文件 / 备份 / 导出 / 日志里的明文，以及模型或普通 API 调用方读不到值；防不了同机同时拿到主密钥与库文件的人，也防不了能直接在本机跑 shell 的 agent 绕过 TTY 限制。交互式输入按设计明文回显，值会留在终端回滚区 / 录屏里；在意时改用 `--from-stdin`（如从密码管理器管道喂入）。
 - 授权模型仍然只有 access：能否读某条密钥 = 是否有绑定到该 CI 的 `access_target`。不新增逐条密钥的授权规则。
 
 ### 14.2 Schema（`schema/0032_cmdb_secret.surql`）
@@ -742,10 +742,11 @@ M1 的「不存凭据」在 0.10.0 放宽为：**值可以封存进 CMDB 的独�
 |---|---|
 | `secret.go` | 常量（`SecretRefScheme="cmdb://"`、`SecretKind*`、`EventSecretAdded/Rotated/Deleted/Used`、`MaxSecretValueBytes=64KiB`）、`ParseSecretRef`、`sealSecretValue` / `openSecretValue` / `secretFingerprint`（HKDF + AES-GCM + HMAC） |
 | `secret_store.go` | `CreateSecret` `GetSecretSealed` `UpdateSecretSealed` `ListSecrets` `DeleteSecret`（元数据行与 `sealed` 行分离解码） |
-| `secret_service.go` | `SetSecret`（新增 / 轮换，写 `secret_added` / `secret_rotated`）、`ListSecrets`、`DeleteSecret`（`secret_deleted`）、`ResolveSecret`、`ResolveSecretForTarget` |
+| `secret_service.go` | `SetSecret`（新增 / 轮换，写 `secret_added` / `secret_rotated`）、`ListSecrets`、`DeleteSecret`（`secret_deleted`）、`ResolveSecret`、`ResolveSecretForTarget`、`ResolveSecretForFeature` |
 
 - 事件 detail 只有 `name / kind / fingerprint / rev`（`secret_used` 另加 `target`），从不含值或 `sealed`。
 - `ResolveSecretForTarget(ctx, ciKey, name, targetKey)`：先查 `cmdb_link` 是否存在 `(ci_key=ciKey, ref_kind=access_target, ref_key=targetKey)`；不存在直接 `ErrSecretUnavailable`（与“密钥名不存在”在绑定前不可区分——绑定前不泄露条目是否存在；绑定后的不存在为 `ErrNotFound`）；解开后追加一条 `secret_used` 事件（actor `unattributed`）。
+- `ResolveSecretForFeature(ctx, ciKey, name, feature)`：gateway 功能路径（当前只有百炼用量）。不查 `cmdb_link`；`feature` 必填（空为 `ErrSecretUnavailable`），解开后追加 `secret_used` 事件，`target` 记 `gateway:<feature>`；条目不存在仍为 `ErrNotFound`，无主密钥仍为 `ErrSecretUnavailable`。授权来自运维显式写入 gateway 配置的 `cmdb://` 引用本身，不新增授权面。
 - `errors.go` 新增 `ErrSecretUnavailable`；gateway 将其映射为 503 `kind=secret_unavailable`。
 
 ### 14.4 Gateway HTTP API（`internal/gateway/cmdb_secret_api.go`）
@@ -760,7 +761,7 @@ M1 的「不存凭据」在 0.10.0 放宽为：**值可以封存进 CMDB 的独�
 
 ### 14.5 CLI（`cmd/silphium/cmdb_secret.go`）
 
-- `silphium cmdb secret set <ci-key> <name> [--kind password|token|ssh_key|kubeconfig] [--from-stdin]`：默认在交互式终端里隐藏输入两次、不一致拒写；非 TTY 且未带 `--from-stdin` 直接报错；`--value` 未定义。
+- `silphium cmdb secret set <ci-key> <name> [--kind password|token|ssh_key|kubeconfig] [--from-stdin]`：默认在交互式终端里明文显示输入两次（终端回显，便于核对；`readCMDBSecretInteractive` 自身只打提示、不打印也不屏蔽值）、不一致拒写；值按单行读取，为空或超 64 KiB 拒写，多行内容（如 kubeconfig）用 `--from-stdin`；非 TTY 且未带 `--from-stdin` 直接报错；`--value` 未定义。
 - `silphium cmdb secret ls <ci-key> [--json]`；`silphium cmdb secret rm <ci-key> <name>`。
 - 回执只打印 `name / kind / fingerprint / rev`。
 
@@ -773,11 +774,20 @@ M1 的「不存凭据」在 0.10.0 放宽为：**值可以封存进 CMDB 的独�
 - `cmd/silphium/gateway.go`：`attachCMDB` 返回 `*cmdb.Service` 后，若 access 已装配，注入 `accessSvc.SetCMDBSecretResolver(cmdbSvc.ResolveSecretForTarget)`。未启用 CMDB 或主密钥缺失时 resolver 仍存在但解析返回 `ErrSecretUnavailable`，access 其余 `secret_ref` 方案不受影响。
 - 未做：`ops` profile 的 `secret_refs` 仍只认 `env://` 等既有方案（`cmdb://` 会被其校验拒绝）；`reveal` 明文回显命令、Web 表单、逐条密钥授权、主密钥轮换时重加密。
 
-### 14.7 测试与验证
+### 14.7 百炼用量密钥（`gateway.bailian_usage_secret_ref` / `provider.usage_secret_ref`）
+
+- `internal/service/config.go`：`GatewayConfig.BailianUsageSecretRef`（TOML `bailian_usage_secret_ref`，位于 `Providers` 之前）与 `ProviderConfig.UsageSecretRef`（TOML `usage_secret_ref`，`Normalized` 去空白）；`Validate` 非空时都要求 `cmdb.ParseSecretRef` 通过（必须是 `cmdb://<ci-key>/<name>`，错误分别为 `gateway.bailian_usage_secret_ref must be …` 与 `gateway.providers[i] (<name>): usage_secret_ref must be …`）。厂商级引用只对该厂商的用量查询生效，优先于网关默认；网关默认留给未单独配置的厂商（单百炼账户场景）。
+- `internal/gateway/bailian_usage.go`：`bailianUsageFetcher` 增加请求级字段 `secretRef` / `resolveSecret`。配置了生效引用时 `loadCredentials` 只走 CMDB：解析引用 → `resolveSecret(ctx, ciKey, name, "bailian_usage")` → `parseAliyunAccessKeyPair`（接受 `AccessKeyId,AccessKeySecret`、空白/换行分隔、或 JSON `access_key_id / access_key_secret`，错误不回显值）→ 每次查询都用 `GenerateCLIAccessToken` 现换控制台 token（`accessToken` 留空，不读缓存 bl / OAuth token、环境变量或 `~/.aliyun`）。未配置时保持原有凭据顺序（含 14.0 之后的 OAuth 会话读取）。引用无效、reader 未注入、解析失败或格式错误都直接报错，不静默回退；缺少凭据与 `Team.NotAuthorised` 的错误文案会指出 `bailian_usage_secret_ref` / `usage_secret_ref` 与 `bl workspace init --yes`。
+- `internal/gateway/providers_api.go`：`handleProviderUsage` 每次按当前配置复制一份 fetcher，`secretRef` 取 `provider.UsageSecretRef`，为空再取 `cfg.Gateway.BailianUsageSecretRef`；再填 `Server.bailianUsageSecretReader`，共享 fetcher 只读。`providerAPIView` 暴露 `usage_secret_ref`，`gatewayAPIView` 暴露 `bailian_usage_secret_ref`（都是引用元数据，不含密钥值）；`POST/PUT /api/providers` 接受 `usage_secret_ref`（指针字段：省略保留原值、空串清空、非法引用 400）。`cmd/silphium/gateway.go` 在 `attachCMDB` 后注入 `cmdbSvc.ResolveSecretForFeature`（`Server.SetBailianUsageSecretReader`）；`silphium gateway providers set --usage-secret-ref` 写该字段（空值清空），`providers list` 打印已配置的引用。
+- Web：`web/src/components/ProviderModal.tsx` 在识别为百炼 Token Plan / Coding Plan 或编辑已有百炼用量厂商时渲染 `#bailian-usage-guide`「百炼用量查询配置」：状态徽标（未配置 / 网关默认 / 本厂商引用）、三步清单（`bl workspace init --yes`、`silphium cmdb secret set`、引用配置）、`#p-usage-secret-ref` 输入框（只填 `cmdb://` 引用）；`web/src/pages/ModelsPage.tsx` 传入 `gateway.bailian_usage_secret_ref`，用量条失败时的提示指向该清单。配置步骤写入 `docs/readme/src/{zh,en}.md`（`### 百炼 Token Plan / Coding Plan 用量配置`）。
+
+### 14.8 测试与验证
 
 - 无库单测：`TestSealOpenRoundTrip`、`TestOpenSecretFailsClosed`、`TestParseSecretRef*`（`internal/cmdb/secret_test.go`）；`TestSecretProviderCMDBRef`、`TestCMDBSecretRefAcceptedByValidation`（`internal/access/secret_test.go`）。
-- Gateway：`internal/gateway/cmdb_secret_api_test.go`、`cmdb_api_test.go`（只回元数据、405、503、未知 CI）。
-- CLI：`TestCMDBSecretCLI`（`cmd/silphium/cmdb_secret_cli_test.go`）、`TestValidateAccessSecretRefAcceptsCMDB`。
-- 真库集成：`TestCMDBSecretLifecycleIntegration`（写入 / 轮换 / 删除 / 行搬移拒解 / 导出与事件无明文）、`TestCMDBSecretTargetScopeIntegration`（未绑定 target 拒绝、绑定后解析成功、其它 target 仍拒绝、`secret_used` 仅元数据、解绑后再次拒绝），`SILPHIUM_TEST_ENDPOINT=ws://127.0.0.1:20180 go test ./internal/cmdb/ -run TestCMDBSecret -count=1 -v`。
+- Gateway：`internal/gateway/cmdb_secret_api_test.go`、`cmdb_api_test.go`（只回元数据、405、503、未知 CI）；`bailian_usage_test.go` 的 `TestBailianUsageFetchUsesCMDBSecretRef`（忽略缓存 bl token、每次现换 token、AK 来自密钥）、`TestBailianUsageFetchSecretRefErrors`（坏引用 / 未注入 reader / 解析失败 / 格式错误且不回显值）、`TestParseAliyunAccessKeyPair`、`TestBailianUsageHandlerUsesCMDBSecretRef`（配置引用 + reader 注入的端到端 handler）、`TestBailianUsageHandlerProviderSecretRefOverridesGateway`（厂商 `usage_secret_ref` 覆盖网关默认，未配置的厂商回退网关默认，各自用对应 AK 换 token）。
+- `internal/gateway/providers_api_test.go`：`TestProviderAPIUsageSecretRefAndGatewayDefault`（列表返回 `gateway.bailian_usage_secret_ref` 与 `usage_secret_ref`，更新省略保留、空串清空、非法 400 且不落盘）。
+- `internal/service/config_test.go`：`TestGatewayConfigValidateBailianUsageSecretRef`（合法 / 非法引用、TOML 往返）、`TestGatewayConfigValidateProviderUsageSecretRef`（厂商级引用合法 / 非法、`Normalized` 去空白、TOML 往返）。
+- CLI：`TestCMDBSecretCLI`、`TestCMDBSecretInteractivePlaintextPrompts`（`cmd/silphium/cmdb_secret_cli_test.go`：明文提示、两次一致 / 不一致 / 为空 / 未读到输入 / 超限 / 恰好 64 KiB / 保留空格）、`TestValidateAccessSecretRefAcceptsCMDB`、`TestGatewayProvidersCLIUsageSecretRef`（`--usage-secret-ref` 写入 / 非法拒绝且不改动 / 空值清空）。
+- 真库集成：`TestCMDBSecretLifecycleIntegration`（写入 / 轮换 / 删除 / 行搬移拒解 / 导出与事件无明文）、`TestCMDBSecretTargetScopeIntegration`（未绑定 target 拒绝、绑定后解析成功、其它 target 仍拒绝、`secret_used` 仅元数据、解绑后再次拒绝）、`TestCMDBSecretFeatureScopeIntegration`（免绑定解析、`feature` 必填、缺条目 `ErrNotFound`、`secret_used` target 为 `gateway:bailian_usage` 且无明文），`SILPHIUM_TEST_ENDPOINT=ws://127.0.0.1:20180 go test ./internal/cmdb/ -run TestCMDBSecret -count=1 -v`。
 - access 端到端：`TestAccessServiceCMDBSecretRef`（`internal/access/cmdb_secret_integration_test.go`，真库 + 测试 SSH 服务器：未注入 resolver 拒连；注入后 `cmdb://` 引用按 target 解析成功、认证通过、输出脱敏；resolver 拒绝的 target 在拨号前 `ErrSecretUnavailable`）。
 - 隔离实验室走查记录见 `docs/cmdb/acceptance-0.10.0.md`。
