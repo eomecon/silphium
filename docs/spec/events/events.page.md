@@ -49,10 +49,10 @@ flowchart TB
 |------|--------|----------|
 | 页头 | 标题「事件」、未读计数「未读 N」、一句来源说明（钉钉私聊、群聊、OA 审批、新邮件实时入账） | 未读 N 用 `font-variant-numeric: tabular-nums`；N 为 0 时不显示计数 |
 | 来源状态区 | 三张来源卡：来源名（钉钉 IM / OA 审批 / 新邮件）、状态徽标、原因文字、最近事件时间、「暂停 / 恢复」按钮 | 状态不只靠颜色：徽标有文字；已连接 = good、等待登录 = warn、已断开 = bad、已暂停 = 中性；原因文字在徽标旁边或下一行；「暂停 / 恢复」是 `<button>`，`disabled` 时说明原因 |
-| 提示条 | dws 未安装 / 未登录时的可操作提示（去哪装、去哪登录） | 仅在存在 `waiting_login` 或「未找到 dws」的 `disconnected` 时出现；用 `.notice` 样式；纯文字，无按钮 |
+| 提示条 | dws 未安装 / 未登录时的可操作提示（去哪装、去哪登录）+ 链接按钮「前往平台集成下载」/「前往平台集成登录」 | 仅在存在 `waiting_login` 或「未找到 dws」的 `disconnected` 时出现；用 `.notice.notice-action` 样式（左右排布，窄屏换行）；链接跳到 `/ui/settings/integrations` |
 | 工具条 | 状态胶囊组（全部 / 未读 / 已读 / 已忽略）、来源下拉、类型下拉、搜索框 | 状态胶囊用 `aria-pressed`；下拉有中文 label；搜索框 `type="search"`、占位文案「搜索标题、正文、发送人…」 |
-| 事件列表 | 每行：未读点 + 类型徽标 + 标题 + 发送人 / 会话 + 相对或绝对时间；底部「加载更多」按钮 / 「没有更多了」；加载中骨架或文字 | 用 `<ol>` + `<li>`，每行是 `<button>`（可键盘操作），选中行 `aria-current="true"`；未读不只靠颜色：未读点 + 标题加粗 + 视觉隐藏的「未读」文字；空态文案见下 |
-| 详情卡 | 标题、来源 / 类型、发送人（名 + 稳定 ID 可省略）、会话、事件时间、正文（可选中复制的 `<pre>` 或块）、通知状态（未发送 / 已发送 + 时间 / 失败 + 原因）、审批状态（待处理 / 已办，仅 oa_approval）、操作按钮「标为已读 / 标为未读」「忽略 / 取消忽略」 | 未选中时显示空态提示「从左侧选一条事件查看详情」；正文长文 `white-space: pre-wrap`、`overflow-wrap: anywhere`、`max-height` 内可滚；元信息用 key-value 行；忽略/已读按钮按当前状态切换文案与动作；`aria-live="polite"` 报「已标为已读」等结果 |
+| 事件列表 | 每行：未读点 + 类型徽标 + 标题 + 发送人 / 会话 + 相对或绝对时间；底部「加载更多」按钮 / 「没有更多了」；加载中骨架或文字 | 用 `<ol>` + `<li>`，每行是 `<button>`（可键盘操作），选中行 `aria-current="true"`；未读不只靠颜色：未读点 + 标题加粗 + 视觉隐藏的「未读」文字；标题用 `InlineMarkdown` 行内渲染：去掉开头的 `#### ` 等标题标记，`<font color>` 按该颜色显示，`<br>` 换行，其余未知标签当文本；不显示原始 `####` / `<font` 字样；空态文案见下 |
+| 详情卡 | 标题、来源 / 类型、发送人（名 + 稳定 ID 可省略）、会话、事件时间、正文（Markdown 渲染）、通知状态（未发送 / 已发送 + 时间 / 失败 + 原因）、审批状态（待处理 / 已办，仅 oa_approval）、操作按钮「标为已读 / 标为未读」「忽略 / 取消忽略」 | 未选中时显示空态提示「从左侧选一条事件查看详情」；标题同列表用 `InlineMarkdown`；正文用 `.md-content` 渲染 Markdown（标题、分隔线、无序 / 有序列表、加粗、斜体、行内代码、链接、`<font color>` 着色、`<br>` 换行；其它 HTML 标签当文本显示），空正文显示「（无正文）」；正文容器 `overflow-wrap: anywhere`、`max-height` 内可滚、可选中复制；元信息用 key-value 行；忽略/已读按钮按当前状态切换文案与动作；`aria-live="polite"` 报「已标为已读」等结果 |
 | 吐司 | 请求失败的提示（沿用 `Toasts.tsx`） | `role="alert"`；内容带服务端 `error` 文本 |
 
 ### 空态与失败态文案
@@ -83,6 +83,6 @@ flowchart TB
 | 列表行 | padding `8px 12px`、`border-bottom:1px solid var(--border)`、选中行 `background:var(--accent-soft)`、`border-color:var(--accent-border)`；hover 边框 `var(--border-strong)`；标题 14px `var(--fg)`，未读标题 `font-weight:600`；元信息 12px `var(--muted)` / `var(--faint)` |
 | 未读点 | 8px 圆点 `var(--accent)`；旁边视觉隐藏文字「未读」 |
 | 类型徽标 | 12px，`var(--chip-fg)` 字 + `var(--panel-3)` 底、圆角 12px、padding `2px 8px` |
-| 详情卡 | 背景 `var(--panel-2)`、边框 `1px solid var(--border)`、圆角 12px、padding `16px`；标题 16px / 600；元信息行 12px，键 `var(--faint)`、值 `var(--fg)`；正文 14px / `line-height:1.6`，等宽可选 |
+| 详情卡 | 背景 `var(--panel-2)`、边框 `1px solid var(--border)`、圆角 12px、padding `16px`；标题 16px / 600；元信息行 12px，键 `var(--faint)`、值 `var(--fg)`；正文容器 `.events-body`: 14px / `line-height:1.6`、`max-height:420px` 可滚，内部复用既有 `.md-content` 的标题 / 列表 / 链接 / 代码样式；空正文 `var(--muted)` |
 | 按钮 | 沿用既有 `.btn` / `.btn-ghost` 风格（若 `.access` 页有对应类则复用）；最小高度 30px；聚焦 `:focus-visible` 2px `var(--accent)` 描边（全局既有） |
 | 空态 | 沿用 `.empty-state`（居中、`var(--muted)` 文字） |

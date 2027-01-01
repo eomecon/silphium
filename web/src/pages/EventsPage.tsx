@@ -12,6 +12,7 @@ import {
   type EventSourceStatus,
   type EventStatus,
 } from "../api/events";
+import { InlineMarkdown, Markdown } from "../components/Markdown";
 import { useToast } from "../components/Toasts";
 import { fmtDateTime } from "../constants";
 
@@ -363,7 +364,9 @@ export function EventsPage() {
                                 <span className="sr-only">未读 </span>
                               </>
                             )}
-                            <span className="events-item-title-text">{ev.title || "（无标题）"}</span>
+                            <span className="events-item-title-text">
+                              <InlineMarkdown content={ev.title || "（无标题）"} />
+                            </span>
                           </span>
                           <span className="events-item-time">{fmtDateTime(ev.occurred_at)}</span>
                         </span>
@@ -402,7 +405,9 @@ export function EventsPage() {
               <div className="access-detail-head">
                 <div className="access-detail-title-wrap">
                   <div className="access-detail-title">
-                    <h2>{detail.title || "（无标题）"}</h2>
+                    <h2>
+                      <InlineMarkdown content={detail.title || "（无标题）"} />
+                    </h2>
                     <span className="events-kind-badge">{KIND_LABELS[detail.kind] ?? detail.kind}</span>
                     {detail.oa_state === "pending" && <span className="badge warn">待处理</span>}
                     {detail.oa_state === "done" && <span className="badge">已办</span>}
@@ -470,7 +475,13 @@ export function EventsPage() {
                 )}
               </dl>
               <div className="events-body-label">正文{detail.body_truncated ? "（内容过长，已截断）" : ""}</div>
-              <pre className="events-body">{detail.body || "（无正文）"}</pre>
+              {detail.body ? (
+                <div className="events-body md-content">
+                  <Markdown content={detail.body} />
+                </div>
+              ) : (
+                <div className="events-body events-body-empty">（无正文）</div>
+              )}
             </>
           ) : (
             <div className="empty-state events-detail-empty">

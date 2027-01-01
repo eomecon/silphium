@@ -60,6 +60,14 @@
 
 仍待实测：真实私聊 / @我 / OA 审批 / 新邮件事件入账与 dws 通知发送（`notify.go` 的 `chat +messages-send` 尚未在真实登录态下触发）；`normalize.go` 对这几类真实 NDJSON 的字段候选仍需按实样复核。
 
+## 0.13.2 渲染修订（2027-01-01 13:4x UTC+8）
+
+真实钉钉告警事件进来后，事件页把标题和正文当纯文本显示（标题露出 `#### <font color="#FF0000">…</font>`，正文是 `<pre>` 原始 Markdown），已改为：
+
+- `web/src/components/Markdown.tsx`：行内渲染新增 `<font color="…">…</font>`（只接受 `#` 十六进制或字母颜色名，渲染成带颜色的 `<span>`；未闭合的 `<font>` 丢掉开标签保留文字）与 `<br>` / `<br/>`；未知 HTML 标签仍按文本显示；导出 `InlineMarkdown`（去掉开头 `#{1,6} ` 标题标记、换行折叠为空格后走行内渲染）。
+- `web/src/pages/EventsPage.tsx`：事件列表与详情卡标题改用 `InlineMarkdown`；详情正文改用 `<Markdown content={detail.body} />`（`.events-body.md-content`），空正文显示「（无正文）」；`.events-body` 去掉等宽 `<pre>` 样式。
+- live 验证（Playwright + 真实告警事件 `event_item:w1osw6kep6vc0395mpy0`）：列表行与详情 h2 文本都是「S2 - Triggered - 磁盘空间使用率超过80」，DOM 为 `<span style="color: rgb(255, 0, 0);">`（计算色 rgb(255, 0, 0)），无 `####` / `<font` 字样；正文渲染为 `<h4>`（含红色 span）、`<hr>`、`<ul>` 5 个列表项（`<strong>` 规则标题 / 监控指标 / 触发时间 / 触发时值 / 发送时间）与末尾「@舒顶超」；截图 `.playwright-cli/page-2027-01-01T05-42-16-634Z.png`。
+
 ## 未做 / 待实测
 
 - **真实 dws 端到端**：本机装 `dws`（`dingtalk-workspace-cli`）并 `dws auth login` 后，按 A1–A15 逐项跑真实钉钉事件；据实样校正 `internal/events/normalize.go` 里的字段候选与 `listener.go` 的命令参数（`+listen-im` / `event consume` / `+messages-send` / `contact user get-self` / `mail mailbox list`）。

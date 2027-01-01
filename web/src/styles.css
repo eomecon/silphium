@@ -3780,7 +3780,8 @@ code.tools-meta-value{font:11.5px/1.5 var(--mono)}
 .events-kv dt{color:var(--faint)}
 .events-kv dd{margin:0;color:var(--fg);overflow-wrap:anywhere}
 .events-body-label{margin-top:16px;color:var(--faint);font-size:12px}
-.events-body{margin:8px 0 0;padding:12px;max-height:420px;overflow:auto;border:1px solid var(--border);border-radius:8px;background:var(--panel-2);color:var(--fg);font:14px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.events-body{margin:8px 0 0;padding:12px;max-height:420px;overflow:auto;border:1px solid var(--border);border-radius:8px;background:var(--panel-2);color:var(--fg);font-size:14px;line-height:1.6;overflow-wrap:anywhere;user-select:text}
+.events-body-empty{color:var(--muted);font-size:13px}
 @media (max-width:960px){
   .events-layout{grid-template-columns:minmax(0,1fr)}
   .events-list-panel{position:static;max-height:480px}

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.2 - 2027-01-01
+
+修订事件页标题与正文渲染（补丁，随下一版发布）。
+
+- `web/src/components/Markdown.tsx`：行内渲染支持钉钉常用 `<font color="…">…</font>`（颜色限 `#` 十六进制或字母颜色名，未闭合时丢开标签保留文字）与 `<br>`；新增导出 `InlineMarkdown`（标题行内渲染：去掉开头 `####` 等标题标记、换行折叠）。
+- `web/src/pages/EventsPage.tsx`：事件列表与详情标题改用 `InlineMarkdown`，不再露出 `####` 与 `<font …>`；详情正文改用 Markdown 渲染（`.events-body.md-content`），不再显示原始 `**` / `---` / 列表标记；空正文显示「（无正文）」。
+
 ## 0.13.1 - 2027-01-01
 
 按真实钉钉登录后的 `dws` 输出校正平台集成账号解析（补丁，随下一版发布）。

@@ -40,6 +40,23 @@ export function Markdown({ content }: { content: string }): ReactNode {
   return <>{renderBlocks(parseBlocks(content))}</>;
 }
 
+// InlineMarkdown renders one line of inline Markdown (bold, italic, code,
+// links, <font color>): used for event titles, where a leading heading marker
+// such as "#### " is dropped and line breaks collapse to spaces.
+export function InlineMarkdown({ content }: { content: string }): ReactNode {
+  if (!content) return null;
+  const inline = content
+    .replace(/\r\n?/g, "\n")
+    .trim()
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/\s*\n\s*/g, " ");
+  return <>{renderInline(inline)}</>;
+}
+
+const fontOpenRe = /^<font\s+color\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))\s*>/i;
+const brRe = /^<br\s*\/?>/i;
+const safeColorRe = /^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,20})$/;
+
 function parseBlocks(source: string): Block[] {
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
   const blocks: Block[] = [];
@@ -595,6 +612,37 @@ function renderInline(text: string, allowLinks = true): ReactNode[] {
     }
 
     if (ch === "<") {
+      const rest = text.slice(i);
+      const br = brRe.exec(rest);
+      if (br) {
+        flush();
+        nodes.push(<br key={key++} />);
+        i += br[0].length;
+        continue;
+      }
+      const fontOpen = fontOpenRe.exec(rest);
+      if (fontOpen) {
+        const openLen = fontOpen[0].length;
+        const closeIdx = text.toLowerCase().indexOf("</font>", i + openLen);
+        if (closeIdx !== -1) {
+          const color = (fontOpen[1] ?? fontOpen[2] ?? fontOpen[3] ?? "").trim();
+          const inner = text.slice(i + openLen, closeIdx);
+          flush();
+          nodes.push(
+            <span
+              key={key++}
+              style={safeColorRe.test(color) ? { color } : undefined}
+            >
+              {renderInline(inner, allowLinks)}
+            </span>,
+          );
+          i = closeIdx + "</font>".length;
+          continue;
+        }
+        // Unclosed <font ...>: drop the opening tag and keep the rest as text.
+        i += openLen;
+        continue;
+      }
       const close = text.indexOf(">", i + 1);
       if (close !== -1) {
         const inner = text.slice(i + 1, close).trim();

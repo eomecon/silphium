@@ -119,6 +119,13 @@ flowchart TD
     When 打开 /ui/events
     Then 页面显示空态文案，说明事件从哪些来源接进来
 
+  Scenario: 事件标题与正文按 Markdown 渲染
+    Given 一条真实钉钉告警事件，标题是「#### <font color="#FF0000">S2 - Triggered - 磁盘空间使用率超过80</font>」，正文是同样格式的告警 Markdown（四级标题、分隔线、加粗列表项、末尾 @某人）
+    When 打开 /ui/events 并选中这条事件
+    Then 列表与详情标题都显示「S2 - Triggered - 磁盘空间使用率超过80」，不出现「####」与「<font」字样
+    And 标题文字按 #FF0000 红色显示
+    And 详情正文显示为四级标题、分隔线、无序列表与加粗的「规则标题」「监控指标」等列表项，不出现原始「**」与「---」标记
+
 ### 来源状态与暂停
 
   Scenario: 查看三个来源的连接状态
