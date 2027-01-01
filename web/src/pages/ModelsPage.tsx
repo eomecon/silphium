@@ -17,6 +17,7 @@ import { ProviderModal } from "../components/ProviderModal";
 import { useLiveStatus } from "../components/LiveStatus";
 import { useToast } from "../components/Toasts";
 import type { Provider, ProviderData, ProviderUsage, UsageWindow } from "../types";
+import { PageHeader } from "../components/PageHeader";
 
 const CODING_PLAN_WINDOW_ORDER: Record<string, number> = {
   Month: 0,
@@ -395,16 +396,12 @@ export function ModelsPage() {
 
   return (
     <section id="page-settings" className="page" aria-labelledby="settings-title">
-      <header className="page-head">
-        <div>
-          <div className="eyebrow">Gateway 设置</div>
-          <h1 id="settings-title" tabIndex={-1}>
-            模型
-          </h1>
-          <p className="page-desc">配置虚拟模型映射、智能路由与上游厂商。</p>
-        </div>
-        <div className="page-status">{live.sub}</div>
-      </header>
+      <PageHeader
+        title="模型"
+        titleId="settings-title"
+        desc="配置虚拟模型映射、智能路由与上游厂商。"
+        right={<>{live.sub}</>}
+      />
 
       {providersQuery.isError && (
         <div id="providersError" className="notice" role="alert">

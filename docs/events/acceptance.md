@@ -68,6 +68,16 @@
 - `web/src/pages/EventsPage.tsx`：事件列表与详情卡标题改用 `InlineMarkdown`；详情正文改用 `<Markdown content={detail.body} />`（`.events-body.md-content`），空正文显示「（无正文）」；`.events-body` 去掉等宽 `<pre>` 样式。
 - live 验证（Playwright + 真实告警事件 `event_item:w1osw6kep6vc0395mpy0`）：列表行与详情 h2 文本都是「S2 - Triggered - 磁盘空间使用率超过80」，DOM 为 `<span style="color: rgb(255, 0, 0);">`（计算色 rgb(255, 0, 0)），无 `####` / `<font` 字样；正文渲染为 `<h4>`（含红色 span）、`<hr>`、`<ul>` 5 个列表项（`<strong>` 规则标题 / 监控指标 / 触发时间 / 触发时值 / 发送时间）与末尾「@舒顶超」；截图 `.playwright-cli/page-2027-01-01T05-42-16-634Z.png`。
 
+## 0.13.3 布局修订（2027-01-01 14:0x UTC+8）
+
+工具 / 知识库 / 访问 / CMDB / 项目 / 事件六页（以及同样使用 `.page` 的模型 / 调试 / 观测 / 平台集成四页）统一到共享外壳：铺满主区的 `.page` + 单行 `PageHeader`。
+
+- 改前（1728 宽、侧栏收起 56）：主栏 1672，`.page` 1240 居中（工具页 1180）→ 左右各空 216（工具页 246）；`.page-head` 93px（工具页 59px 含右侧标签页），右侧大多空着。
+- 改后（同条件）：`.page` 宽 1672 = 主栏（内容区 1624，左右 padding 24）；`.page-head` 43px（工具页 53px，右侧放标签页）；访问 / CMDB / 项目 / 事件详情卡宽 1248 / 1248 / 1248 / 1228；工具网格 4 列（395px）；事件来源卡 3 × 533；≥ 1500px 时 `.access-kv`（`140px 464px 140px 464px`）、`.cmdb-kv`（`150px 454px 150px 454px`，项目详情同）、`.events-kv`（`72px 505px 72px 505px`）为 4 列两对一行；`.kb-memory-list` 2 列（807px × 2），KPI 六格满宽。
+- 1280 宽：页头仍单行 43px（工具页 53px）；1024 / 820 / 480 宽：页头右侧槽换到标题下方、无横向溢出（`scrollWidth <= innerWidth`）。
+- 截图（会话 `.playwright-cli/`）：`final-{tools,knowledge,access,cmdb,projects,events}.png`、`final-events-detail.png`、`final-access-detail.png`、`final-cmdb-detail.png`。
+- 门禁：`python3 scripts/check_page_layout.py` → `OK: 页面外壳符合布局约定`；`check_frontend_bdd.py` → `OK: 前端 BDD 断言可判定`；`npm --prefix web run build` 通过。
+
 ## 未做 / 待实测
 
 - **真实 dws 端到端**：本机装 `dws`（`dingtalk-workspace-cli`）并 `dws auth login` 后，按 A1–A15 逐项跑真实钉钉事件；据实样校正 `internal/events/normalize.go` 里的字段候选与 `listener.go` 的命令参数（`+listen-im` / `event consume` / `+messages-send` / `contact user get-self` / `mail mailbox list`）。

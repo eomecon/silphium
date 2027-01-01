@@ -11,6 +11,7 @@ import {
 } from "../api/kb";
 import { fmtDateTime, fmtInt } from "../constants";
 import { useDocumentVisible } from "../components/Toasts";
+import { PageHeader } from "../components/PageHeader";
 
 type KBTab = "items" | "events" | "metrics";
 type DialogState =
@@ -318,25 +319,23 @@ export function KnowledgePage() {
 
   return (
     <section className="page kb-page" aria-labelledby="kb-title">
-      <header className="page-head tools-head">
-        <div>
-          <div className="eyebrow">个人知识</div>
-          <h1 id="kb-title" tabIndex={-1}>
-            知识库
-          </h1>
-          <p className="page-desc">
+      <PageHeader
+        title="知识库"
+        titleId="kb-title"
+        desc={<>
             查看并治理 Silphium 内置知识库（记忆、文档、附件与项目）。所有变更都会记录原因和事件，方便回溯。
-          </p>
-        </div>
-        <div className="page-status">
-          {statsQuery.isFetching ? "刷新中…" : statsQuery.dataUpdatedAt ? `更新于 ${fmtDateTime(statsQuery.dataUpdatedAt)}` : "—"}
-          <div>
-            <button className="btn small" type="button" onClick={refresh}>
-              刷新
-            </button>
-          </div>
-        </div>
-      </header>
+        </>}
+        right={
+          <>
+            {statsQuery.isFetching ? "刷新中…" : statsQuery.dataUpdatedAt ? `更新于 ${fmtDateTime(statsQuery.dataUpdatedAt)}` : "—"}
+            <div>
+              <button className="btn small" type="button" onClick={refresh}>
+                刷新
+              </button>
+            </div>
+          </>
+        }
+      />
 
       {statsError && (
         <div className="notice" role="alert">

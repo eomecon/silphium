@@ -39,6 +39,9 @@ jobs:
       - name: READMEs match their source
         run: python3 scripts/readme.py --check
 
+      - name: Page-shell layout guard
+        run: python3 scripts/check_page_layout.py
+
       - uses: actions/setup-node@v4
         with:
           node-version-file: web/.nvmrc

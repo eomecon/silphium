@@ -14,6 +14,7 @@ import {
 } from "../api/cmdb";
 import { useDocumentVisible } from "../components/Toasts";
 import { fmtDateTime } from "../constants";
+import { PageHeader } from "../components/PageHeader";
 
 const CI_TYPES = [
   "service",
@@ -554,33 +555,32 @@ export function CMDBPage() {
 
   return (
     <section className="page cmdb-page">
-      <header className="page-head">
-        <div>
-          <div className="eyebrow">CMDB</div>
-          <h1>配置项台账</h1>
-          <p className="page-desc">
+      <PageHeader
+        title="配置项台账"
+        desc={<>
             只读浏览配置项（CI）、关系、到 access 目标与文档的绑定和变更事件；写操作请用{" "}
             <code>silphium cmdb …</code> CLI。此页不展示任何凭据。
-          </p>
-        </div>
-        <div className="page-status">
-          {listQuery.isFetching
-            ? "刷新中…"
-            : listQuery.dataUpdatedAt
-              ? `更新于 ${fmtDateTime(listQuery.dataUpdatedAt)}`
-              : "—"}
-          <div>
-            <button
-              className="btn small"
-              type="button"
-              onClick={() => refresh.mutate()}
-              disabled={refresh.isPending}
-            >
-              刷新
-            </button>
-          </div>
-        </div>
-      </header>
+        </>}
+        right={
+          <>
+            {listQuery.isFetching
+              ? "刷新中…"
+              : listQuery.dataUpdatedAt
+                ? `更新于 ${fmtDateTime(listQuery.dataUpdatedAt)}`
+                : "—"}
+            <div>
+              <button
+                className="btn small"
+                type="button"
+                onClick={() => refresh.mutate()}
+                disabled={refresh.isPending}
+              >
+                刷新
+              </button>
+            </div>
+          </>
+        }
+      />
 
       <div className="cmdb-toolbar" role="search">
         <input

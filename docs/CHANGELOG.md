@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.13.3 - 2027-01-01
+
+修订 /ui 页面外壳与布局（补丁，随下一版发布）。工具、知识库、访问、CMDB、项目、事件六页同时存在同一个问题：顶部三行页头（eyebrow + 标题 + 用途说明，约 93px）右侧空着；`.page` 居中限宽 1240px（工具页 1180），1728 宽的窗口里左右各空出约 216px，内容里的网格和详情卡也跟着变窄。
+
+- **共享页头** `web/src/components/PageHeader.tsx`：`title` + 一句 `desc` + 可选 `right`（本页状态 / 计数 / 标签页 / 主操作）。十个使用 `.page` 的页面（工具、知识库、访问、CMDB、项目、事件、模型、调试、观测、平台集成）全部改用它，不再写 eyebrow。
+- **`web/src/styles.css`**：`.page{width:100%;max-width:none;margin:0;padding:16px 24px 32px}`，删除 `.tools-page` 1180 上限与 `.tools-head` 特例；`.page-head` 改为单行（`.page-head-main` 内标题 20px 与说明 12px 同基线，`.page-status` 横向 flex 靠右，≤ 820px 换到标题下方左对齐）；`@media (min-width:1500px)` 下 `.kb-memory-list` 两列、`.access-kv` / `.cmdb-kv` / `.events-kv` 排成两对一行。
+- **防再犯**：`docs/design/frontend-layout.md` 布局约定（页面铺满主区、单行 `PageHeader`、内容自己撑开、两档宽度验证）；`scripts/check_page_layout.py` 静态守卫（渲染 `.page` 的页面必须用 `<PageHeader>`、不许手写 `page-head` 或 `eyebrow`、`.page` / `.*-page` 不得带 < 1600px 的 `max-width` 或 `margin:…auto`、基础 `.page` / `.page-head` 规则保持约定形态）；新增 `make check-ui`、CI check 任务新增「Page-shell layout guard」步骤、`AGENTS.md` 新增「Frontend pages (/ui)」小节。
+- **规格与验收**：`docs/spec/events/events.page.md` 的页头 / 样式层 / 详情元信息更新；`events.feature.md` 新增「宽屏下页面铺满主区且页头单行」场景；`docs/events/acceptance.md` 记录 1728 实测。
+
 ## 0.13.2 - 2027-01-01
 
 修订事件页标题与正文渲染（补丁，随下一版发布）。

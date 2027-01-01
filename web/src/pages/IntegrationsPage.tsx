@@ -11,6 +11,7 @@ import {
   type IntegrationsResponse,
 } from "../api/integrations";
 import { useDocumentVisible, useToast } from "../components/Toasts";
+import { PageHeader } from "../components/PageHeader";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -107,15 +108,13 @@ export function IntegrationsPage() {
 
   return (
     <section className="page integrations-page" aria-labelledby="integrations-title">
-      <header className="page-head">
-        <div>
-          <div className="eyebrow">设置</div>
-          <h1 id="integrations-title">平台集成</h1>
-          <p className="page-desc">
+      <PageHeader
+        title="平台集成"
+        titleId="integrations-title"
+        desc={<>
             把 silphium 接到你在用的平台。第一个是钉钉：装好 dws 并登录后，事件收件箱就能收到钉钉消息。
-          </p>
-        </div>
-      </header>
+        </>}
+      />
 
       <div className="integrations-body">
         {serviceDisabled && (

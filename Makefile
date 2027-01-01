@@ -20,7 +20,7 @@ DB_PASS ?= root
 NS ?= silphium
 DB ?= main
 
-.PHONY: check-go fmt-check vet lint check db schema web-install web-build build update-local run test cover cover-check release-build release-notes release-upload eval-memory
+.PHONY: check-go fmt-check vet lint check check-ui db schema web-install web-build build update-local run test cover cover-check release-build release-notes release-upload eval-memory
 
 COVER_PROFILE ?= var/coverage.out
 
@@ -109,6 +109,10 @@ lint: check-go
 	fi
 
 check: fmt-check vet test lint
+
+# Page-shell guard for /ui pages (docs/design/frontend-layout.md); CI runs it too.
+check-ui:
+	@python3 scripts/check_page_layout.py
 
 # Unit tests with a coverage profile, then the per-package table and the
 # worst-covered functions (100% ones are left out of the function list).

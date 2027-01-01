@@ -18,6 +18,7 @@ import {
 } from "../api/access";
 import { useDocumentVisible } from "../components/Toasts";
 import { fmtBytes, fmtDateTime } from "../constants";
+import { PageHeader } from "../components/PageHeader";
 
 type Tone = "" | "good" | "warn" | "bad" | "active";
 
@@ -665,27 +666,26 @@ export function AccessPage() {
 
   return (
     <section className="page access-page">
-      <header className="page-head">
-        <div>
-          <div className="eyebrow">Access Broker</div>
-          <h1>访问观测</h1>
-          <p className="page-desc">
+      <PageHeader
+        title="访问观测"
+        desc={<>
             所有经代理执行的 SSH、数据库与 Kubernetes 操作都会在此留存会话、事件和加密录像；审批、取消与主机密钥信任也从这里完成。
-          </p>
-        </div>
-        <div className="page-status">
-          {sessionsQuery.isFetching
-            ? "刷新中…"
-            : sessionsQuery.dataUpdatedAt
-              ? `更新于 ${fmtDateTime(sessionsQuery.dataUpdatedAt)}`
-              : "—"}
-          <div>
-            <button className="btn small" type="button" onClick={refresh}>
-              刷新
-            </button>
-          </div>
-        </div>
-      </header>
+        </>}
+        right={
+          <>
+            {sessionsQuery.isFetching
+              ? "刷新中…"
+              : sessionsQuery.dataUpdatedAt
+                ? `更新于 ${fmtDateTime(sessionsQuery.dataUpdatedAt)}`
+                : "—"}
+            <div>
+              <button className="btn small" type="button" onClick={refresh}>
+                刷新
+              </button>
+            </div>
+          </>
+        }
+      />
 
       <div className="access-toolbar">
         <input

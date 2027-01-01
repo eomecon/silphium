@@ -43,6 +43,14 @@ GitHub / Gitee / GitCode, and switch the live gateway (`make update-local`). Rev
 commits with a `docs/CHANGELOG.md` heading, and several patches are released together (or
 when the user asks explicitly).
 
+## Frontend pages (/ui)
+
+Every `/ui/*` page uses the shared shell in `web/src/components/PageHeader.tsx` and the
+`.page` / `.page-head` rules in `web/src/styles.css`: the page runs fluid to both edges (no
+centered `max-width` cap) and the header is one slim row (title + one-sentence purpose on the
+left, status / actions on the right). Read `docs/design/frontend-layout.md` before adding or
+changing a page, and run `python3 scripts/check_page_layout.py` (CI also runs it).
+
 ## Key Design Decisions
 
 - **SurrealDB-only**: no abstraction layer; queries are SurrealQL, not SQL.

@@ -13,6 +13,7 @@ import {
 import { useLiveStatus } from "../components/LiveStatus";
 import { useDocumentVisible } from "../components/Toasts";
 import type { StatsSnapshot, TokenStats } from "../types";
+import { PageHeader } from "../components/PageHeader";
 
 type SortKey =
   | "vendor"
@@ -115,16 +116,12 @@ export function ObservabilityPage() {
 
   return (
     <section id="page-settings" className="page" aria-labelledby="settings-title">
-      <header className="page-head">
-        <div>
-          <div className="eyebrow">Gateway 设置</div>
-          <h1 id="settings-title" tabIndex={-1}>
-            观测
-          </h1>
-          <p className="page-desc">查看 Gateway 运行概览、压缩收益、端点与模型统计。</p>
-        </div>
-        <div className="page-status">{live.sub}</div>
-      </header>
+      <PageHeader
+        title="观测"
+        titleId="settings-title"
+        desc="查看 Gateway 运行概览、压缩收益、端点与模型统计。"
+        right={<>{live.sub}</>}
+      />
 
       <div id="tab-observability" className="settings-panel" role="region" aria-label="运行观测">
         {statsQuery.isError && (

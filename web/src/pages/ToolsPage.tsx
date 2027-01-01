@@ -15,6 +15,7 @@ import {
   type SdlcSkill,
 } from "../api/sdlc";
 import { fmtDateTime } from "../constants";
+import { PageHeader } from "../components/PageHeader";
 
 type ToolTab = "skill" | "mcp";
 
@@ -472,38 +473,38 @@ export function ToolsPage() {
 
   return (
     <section className="page tools-page">
-      <header className="page-head tools-head">
-        <div>
-          <h1>工具</h1>
-          <p className="page-desc">管理 Agent 可使用的 Skill 技能包与 MCP 服务。</p>
-        </div>
-        <div className="tools-tabs" role="tablist" aria-label="工具类型">
-          <button
-            type="button"
-            role="tab"
-            id="tools-tab-skill"
-            aria-selected={tab === "skill"}
-            aria-controls="tools-panel-skill"
-            className={tabClass("skill")}
-            onClick={() => setTab("skill")}
-          >
-            Skill
-            <span className="tools-tab-count">{skills.length}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            id="tools-tab-mcp"
-            aria-selected={tab === "mcp"}
-            aria-controls="tools-panel-mcp"
-            className={tabClass("mcp")}
-            onClick={() => setTab("mcp")}
-          >
-            MCP
-            <span className="tools-tab-count">{servers.length}</span>
-          </button>
-        </div>
-      </header>
+      <PageHeader
+        title="工具"
+        desc="管理 Agent 可使用的 Skill 技能包与 MCP 服务。"
+        right={
+          <div className="tools-tabs" role="tablist" aria-label="工具类型">
+            <button
+              type="button"
+              role="tab"
+              id="tools-tab-skill"
+              aria-selected={tab === "skill"}
+              aria-controls="tools-panel-skill"
+              className={tabClass("skill")}
+              onClick={() => setTab("skill")}
+            >
+              Skill
+              <span className="tools-tab-count">{skills.length}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="tools-tab-mcp"
+              aria-selected={tab === "mcp"}
+              aria-controls="tools-panel-mcp"
+              className={tabClass("mcp")}
+              onClick={() => setTab("mcp")}
+            >
+              MCP
+              <span className="tools-tab-count">{servers.length}</span>
+            </button>
+          </div>
+        }
+      />
 
       {tab === "skill" && (
         <div

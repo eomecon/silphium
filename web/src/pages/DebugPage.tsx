@@ -11,6 +11,7 @@ import {
   type DebugFeedback,
   type DebugSummary,
 } from "../api/debug";
+import { PageHeader } from "../components/PageHeader";
 
 const EXECUTOR_OPTIONS = [
   { value: "", label: "全部来源" },
@@ -192,20 +193,14 @@ export function DebugPage() {
 
   return (
     <section id="page-settings" className="page" aria-labelledby="settings-title">
-      <header className="page-head">
-        <div>
-          <div className="eyebrow">Gateway 设置</div>
-          <h1 id="settings-title" tabIndex={-1}>
-            调试
-          </h1>
-          <p className="page-desc">
+      <PageHeader
+        title="调试"
+        titleId="settings-title"
+        desc={<>
             查看每次模型调用的原始提示词、响应与用量，区分 Silphium Chat 与 QoderCN，用于评估缓存命中和优化提示词。
-          </p>
-        </div>
-        <div className="page-status">
-          保留 {data?.retention_days ?? 7} 天 · reasoning 已脱敏
-        </div>
-      </header>
+        </>}
+        right={<>保留 {data?.retention_days ?? 7} 天 · reasoning 已脱敏</>}
+      />
 
       <div id="tab-debug" className="settings-panel" role="region" aria-label="调用调试">
         {callsQuery.isError && (

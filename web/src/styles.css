@@ -354,19 +354,21 @@ code{padding:1px 4px;border-radius:4px;background:var(--code-bg);color:var(--cod
   letter-spacing:-.045em;
   color:var(--fg);
 }
-.page{max-width:1240px;margin:0 auto;padding:24px 32px 56px}
+.page{width:100%;max-width:none;margin:0;padding:16px 24px 32px}
 .page-head{
   display:flex;
-  align-items:flex-end;
+  align-items:center;
   justify-content:space-between;
-  gap:24px;
-  padding-bottom:16px;
+  flex-wrap:wrap;
+  gap:8px 24px;
+  padding-bottom:12px;
   border-bottom:1px solid var(--border);
 }
+.page-head-main{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;flex:1 1 420px;min-width:0}
 .eyebrow{font-size:11px;font-weight:600;letter-spacing:.13em;text-transform:uppercase;color:var(--faint)}
-.page-head h1{margin:3px 0 4px;font-size:22px;font-weight:650;letter-spacing:-.01em;outline:none}
-.page-desc{margin:0;max-width:820px;color:var(--muted);font-size:12.5px;line-height:1.55}
-.page-status{color:var(--faint);font-size:11.5px;line-height:1.5;text-align:right}
+.page-head h1{margin:0;font-size:20px;font-weight:650;letter-spacing:-.01em;outline:none;white-space:nowrap}
+.page-desc{margin:0;flex:1 1 260px;min-width:0;color:var(--muted);font-size:12.5px;line-height:1.55}
+.page-status{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;flex-shrink:0;color:var(--faint);font-size:11.5px;line-height:1.5;text-align:right}
 .settings-panel{padding-top:2px}
 
 .section{padding:20px 0;border-bottom:1px solid var(--border);scroll-margin-top:16px}
@@ -934,17 +936,17 @@ details.collapsible>.collapsible-body{padding:0 0 20px}
 .toast.error{border-color:var(--bad-border)}
 
 @media (max-width:1024px){
-  .page{padding:20px 24px 48px}
   .kpi-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
   .routing-grid{grid-template-columns:1fr;align-items:start}
 }
 @media (max-width:820px){
   .app.sidebar-expanded .sidebar{box-shadow:12px 0 32px var(--shadow)}
   .app.sidebar-expanded .main{margin-left:var(--sidebar)}
-  .page{padding:18px 18px 40px}
+  .page{padding:16px 16px 32px}
   .kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .page-head{flex-direction:column;align-items:flex-start;gap:8px}
-  .page-status{text-align:left}
+  .page-head-main{flex:0 0 auto;width:100%}
+  .page-status{justify-content:flex-start;text-align:left}
   .col-optional{display:none}
   .recent-table{min-width:0}
   .table-region.sticky-first th:first-child,.table-region.sticky-first td:first-child{
@@ -977,7 +979,7 @@ details.collapsible>.collapsible-body{padding:0 0 20px}
   .kv-grid dd{padding-top:3px}
 }
 @media (max-width:480px){
-  .page{padding:14px 14px 36px}
+  .page{padding:12px 12px 28px}
   .home-page{padding:20px}
   .page-head h1{font-size:20px}
   .sidebar-head{gap:3px;padding:7px 0}
@@ -2204,13 +2206,6 @@ details.collapsible>.collapsible-body{padding:0 0 20px}
   .bots-editor-modal{padding:18px;max-height:calc(100vh - 24px)}
 }
 
-.tools-page{max-width:1180px}
-.tools-head{
-  align-items:center;
-  padding-bottom:0;
-  margin-bottom:20px;
-  border-bottom:0;
-}
 .tools-tabs{
   display:inline-flex;
   align-items:center;
@@ -3845,3 +3840,13 @@ code.tools-meta-value{font:11.5px/1.5 var(--mono)}
   .integration-info dd{margin-bottom:4px}
 }
 .notice-action{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+
+/* Wide screens: pages run fluid to both edges (docs/design/frontend-layout.md).
+   These rules let detail meta and the memory list spread into pairs/columns
+   instead of leaving the right half empty. */
+@media (min-width:1500px){
+  .kb-memory-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+  .access-kv{grid-template-columns:minmax(90px,140px) minmax(0,1fr) minmax(90px,140px) minmax(0,1fr)}
+  .cmdb-kv{grid-template-columns:minmax(110px,150px) minmax(0,1fr) minmax(110px,150px) minmax(0,1fr)}
+  .events-kv{grid-template-columns:minmax(0,72px) minmax(0,1fr) minmax(0,72px) minmax(0,1fr)}
+}

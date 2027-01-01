@@ -12,6 +12,7 @@ import {
   type RepoSummary,
 } from "../api/projects";
 import { fmtDateTime } from "../constants";
+import { PageHeader } from "../components/PageHeader";
 
 const SOURCE_LABELS: Record<string, string> = {
   project: "项目记录",
@@ -154,40 +155,39 @@ export function ProjectsPage() {
 
   return (
     <section className="page projects-page">
-      <header className="page-head">
-        <div>
-          <div className="eyebrow">Projects</div>
-          <h1>项目</h1>
-          <p className="page-desc">
+      <PageHeader
+        title="项目"
+        desc={<>
             本机已有的项目，以及 repo-map 的覆盖与调用情况。本页只读，增删改项目请到知识库、会话或工作区原处操作。
-          </p>
-        </div>
-        <div className="page-status">
-          <div className="projects-head-tools">
-            <span
-              className={"cmdb-badge " + (registered ? "ok" : "warn")}
-              title={
-                registered
-                  ? `silphium-repo MCP：已注册；技能：已注册`
-                  : `MCP：${builtin.mcp_registered ? "已注册" : "未注册"}；技能：${builtin.skill_registered ? "已注册" : "未注册"}（重启 gateway 自动注册）`
-              }
-            >
-              内置接入：{registered ? "已注册" : "未注册"}
-            </span>
-            <button
-              className="btn small"
-              type="button"
-              onClick={refresh}
-              disabled={projectsQuery.isFetching}
-            >
-              {projectsQuery.isFetching ? "刷新中…" : "刷新"}
-            </button>
-          </div>
-          <div>
-            {data?.generated_at ? `数据生成于 ${fmtDateTime(data.generated_at)}` : "—"}
-          </div>
-        </div>
-      </header>
+        </>}
+        right={
+          <>
+            <div className="projects-head-tools">
+              <span
+                className={"cmdb-badge " + (registered ? "ok" : "warn")}
+                title={
+                  registered
+                    ? `silphium-repo MCP：已注册；技能：已注册`
+                    : `MCP：${builtin.mcp_registered ? "已注册" : "未注册"}；技能：${builtin.skill_registered ? "已注册" : "未注册"}（重启 gateway 自动注册）`
+                }
+              >
+                内置接入：{registered ? "已注册" : "未注册"}
+              </span>
+              <button
+                className="btn small"
+                type="button"
+                onClick={refresh}
+                disabled={projectsQuery.isFetching}
+              >
+                {projectsQuery.isFetching ? "刷新中…" : "刷新"}
+              </button>
+            </div>
+            <div>
+              {data?.generated_at ? `数据生成于 ${fmtDateTime(data.generated_at)}` : "—"}
+            </div>
+          </>
+        }
+      />
 
       {projectsQuery.isError ? (
         <div className="cmdb-error" role="alert">

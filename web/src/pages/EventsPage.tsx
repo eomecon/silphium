@@ -15,6 +15,7 @@ import {
 import { InlineMarkdown, Markdown } from "../components/Markdown";
 import { useToast } from "../components/Toasts";
 import { fmtDateTime } from "../constants";
+import { PageHeader } from "../components/PageHeader";
 
 const SOURCE_LABELS: Record<string, string> = { im: "钉钉 IM", oa: "OA 审批", mail: "新邮件" };
 
@@ -189,20 +190,15 @@ export function EventsPage() {
 
   return (
     <section className="page events-page">
-      <header className="page-head">
-        <div>
-          <div className="eyebrow">EVENTS</div>
-          <h1>事件</h1>
-          <p className="page-desc">
+      <PageHeader
+        title="事件"
+        desc={<>
             钉钉私聊、群聊（含 @我）、待我审批的 OA 与新邮件实时入账；命中通知规则的经 dws 发到你的钉钉。此页只积累，不回复任何人。
-          </p>
-        </div>
-        {unread > 0 && (
-          <div className="page-status">
-            <span className="events-unread-count">未读 {unread}</span>
-          </div>
-        )}
-      </header>
+        </>}
+        right={
+          unread > 0 ? <span className="events-unread-count">未读 {unread}</span> : undefined
+        }
+      />
 
       {needDws && (
         <div className="notice notice-action" role="status">
