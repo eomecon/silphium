@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.17.0 - 2027-01-02（未发布）
+## 0.17.0 - 2027-01-02
 
 数据库查询支持共享凭据 CI：多台库共用同一套账号密码（如 `db-*.haochang.tv`）时，密码只封存在一个 `credential` CI 的 `cmdb_secret` 里，各 `database` CI 用 `password_secret=cmdb://<credential-ci>/<name>` 引用，轮换只改一处、下次查询即生效。
 
