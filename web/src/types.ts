@@ -18,6 +18,8 @@ export interface Provider {
   disabled_models?: string[];
   billing?: string;
   usage_secret_ref?: string;
+  account?: string;
+  default_model?: string;
   model_meta?: Record<string, ModelMetadata>;
   has_api_key: boolean;
   token_plan: boolean;
@@ -54,6 +56,7 @@ export interface ProviderPayload {
   disabled_models: string[];
   billing: string;
   usage_secret_ref: string;
+  account?: string;
   model_meta: Record<string, ModelMetadata>;
 }
 
@@ -130,4 +133,49 @@ export interface StatsSnapshot {
 export interface DeviceApproveResponse {
   title: string;
   message: string;
+}
+
+
+export interface UsageReportRow {
+  account: string;
+  provider: string;
+  vendor: string;
+  model: string;
+  caller: string;
+  feature: string;
+  requests: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cached_tokens: number;
+  cache_write_tokens: number;
+}
+
+export interface UsageReportTotals {
+  requests: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cached_tokens: number;
+}
+
+export interface UsageAccountSummary {
+  account: string;
+  label: string;
+  requests: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cached_tokens: number;
+  share: number;
+}
+
+export interface UsageReport {
+  month: string;
+  generated_at: string;
+  timezone: string;
+  totals: UsageReportTotals;
+  accounts: UsageAccountSummary[];
+  conclusion: string;
+  rows: UsageReportRow[];
 }

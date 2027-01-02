@@ -16,7 +16,7 @@ import {
 import { ProviderModal } from "../components/ProviderModal";
 import { useLiveStatus } from "../components/LiveStatus";
 import { useToast } from "../components/Toasts";
-import type { Provider, ProviderData, ProviderUsage, UsageWindow } from "../types";
+import type { Provider, ProviderData, ProviderUsage, UsageReport, UsageWindow } from "../types";
 import { PageHeader } from "../components/PageHeader";
 
 const CODING_PLAN_WINDOW_ORDER: Record<string, number> = {
@@ -218,6 +218,225 @@ function UsageDivider({ provider }: { provider: Provider }) {
         {usage.isFetching ? "…" : "↻"}
       </button>
     </div>
+  );
+}
+
+const USAGE_FEATURE_LABELS: Record<string, string> = {
+  chat: "对话",
+  triage: "研判",
+  report: "周报",
+  auto: "自动任务",
+};
+const USAGE_CALLER_LABELS: Record<string, string> = {
+  local: "本机",
+  token: "静态 token",
+  remote: "远程",
+};
+const USAGE_ACCOUNT_LABELS: Record<string, string> = {
+  personal: "个人账号",
+  company: "公司账号",
+  "": "未标注",
+};
+
+function usageFeatureLabel(feature: string): string {
+  return USAGE_FEATURE_LABELS[feature] ?? (feature || "未标注");
+}
+
+function usageCallerLabel(caller: string): string {
+  return USAGE_CALLER_LABELS[caller] ?? (caller || "未标注");
+}
+
+function usageAccountLabel(account: string): string {
+  return USAGE_ACCOUNT_LABELS[account] ?? account;
+}
+
+function usagePercent(share: number): string {
+  return (share * 100).toFixed(1) + "%";
+}
+
+function usageMonthOptions(): { value: string; label: string }[] {
+  const out: { value: string; label: string }[] = [];
+  const now = new Date();
+  for (let i = 0; i < 6; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    out.push({ value, label: `${d.getFullYear()} 年 ${d.getMonth() + 1} 月` });
+  }
+  return out;
+}
+
+interface UsageFeatureRow {
+  account: string;
+  caller: string;
+  feature: string;
+  requests: number;
+  prompt: number;
+  completion: number;
+  total: number;
+}
+
+function UsageAttributionSection() {
+  const months = useMemo(() => usageMonthOptions(), []);
+  const [month, setMonth] = useState(() => months[0]?.value ?? "");
+  const reportQuery = useQuery({
+    queryKey: ["usage-report", month],
+    queryFn: () => api<UsageReport>(`/api/usage/report?month=${encodeURIComponent(month)}`),
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const report = reportQuery.data;
+  const featureRows = useMemo(() => {
+    if (!report) return [];
+    const groups = new Map<string, UsageFeatureRow>();
+    for (const row of report.rows) {
+      const key = `${row.account}\u0000${row.caller}\u0000${row.feature}`;
+      const cur = groups.get(key);
+      if (cur) {
+        cur.requests += row.requests;
+        cur.prompt += row.prompt_tokens;
+        cur.completion += row.completion_tokens;
+        cur.total += row.total_tokens;
+      } else {
+        groups.set(key, {
+          account: row.account,
+          caller: row.caller,
+          feature: row.feature,
+          requests: row.requests,
+          prompt: row.prompt_tokens,
+          completion: row.completion_tokens,
+          total: row.total_tokens,
+        });
+      }
+    }
+    return [...groups.values()].sort((a, b) => b.total - a.total);
+  }, [report]);
+
+  return (
+    <section className="section" aria-labelledby="usage-title">
+      <div className="section-head">
+        <div>
+          <h2 className="section-title" id="usage-title">
+            用量归属
+          </h2>
+          <p className="section-desc">
+            每条网关用量按 来源（调用方 / 功能）× 账号归属（个人 / 公司）汇总，并可导出月度用量证明。
+          </p>
+        </div>
+        <div className="section-actions usage-actions">
+          <select
+            className="input usage-month-select"
+            aria-label="用量月份"
+            value={month}
+            onChange={(event) => setMonth(event.target.value)}
+          >
+            {months.map((item) => (
+              <option key={item.value} value={item.value}>
+                {item.label}
+              </option>
+            ))}
+          </select>
+          <a className="btn" href={`/api/usage/export?month=${encodeURIComponent(month)}&format=csv`} download>
+            导出 CSV
+          </a>
+          <a className="btn" href={`/api/usage/export?month=${encodeURIComponent(month)}&format=md`} download>
+            导出 Markdown
+          </a>
+        </div>
+      </div>
+      <div className="usage-panel">
+        {reportQuery.isError && (
+          <div className="notice" role="alert">
+            {`加载用量归属失败：${reportQuery.error instanceof Error ? reportQuery.error.message : String(reportQuery.error)}`}
+            <button type="button" className="btn small" onClick={() => void reportQuery.refetch()}>
+              {reportQuery.isFetching ? "…" : "重试"}
+            </button>
+          </div>
+        )}
+        {reportQuery.isLoading && <p className="usage-empty">用量归属读取中…</p>}
+        {report && (
+          <>
+            <div className="usage-account-grid">
+              {report.accounts.map((acc) => (
+                <div className="usage-account-card" key={acc.account || "unlabeled"}>
+                  <p className="usage-account-label">{acc.label}</p>
+                  <p className="usage-account-value">{fmtInt(acc.total_tokens)}</p>
+                  <p className="usage-account-meta">
+                    {`${fmtInt(acc.requests)} 次请求 · 占 ${usagePercent(acc.share)}`}
+                  </p>
+                </div>
+              ))}
+            </div>
+            <p className="usage-conclusion">{report.conclusion}</p>
+            {report.rows.length === 0 ? (
+              <p className="usage-empty">本月暂无用量记录</p>
+            ) : (
+              <>
+                <h3 className="usage-subtitle">按功能拆分</h3>
+                <table className="usage-table">
+                  <thead>
+                    <tr>
+                      <th>账号</th>
+                      <th>来源</th>
+                      <th>功能</th>
+                      <th className="usage-num">请求数</th>
+                      <th className="usage-num">Prompt tokens</th>
+                      <th className="usage-num">Completion tokens</th>
+                      <th className="usage-num">Total tokens</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {featureRows.map((row) => (
+                      <tr key={`${row.account}-${row.caller}-${row.feature}`}>
+                        <td>{usageAccountLabel(row.account)}</td>
+                        <td>{usageCallerLabel(row.caller)}</td>
+                        <td>{usageFeatureLabel(row.feature)}</td>
+                        <td className="usage-num">{fmtInt(row.requests)}</td>
+                        <td className="usage-num">{fmtInt(row.prompt)}</td>
+                        <td className="usage-num">{fmtInt(row.completion)}</td>
+                        <td className="usage-num">{fmtInt(row.total)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <h3 className="usage-subtitle">按 账号 × 来源 × 功能 × 厂商 × 模型 明细</h3>
+                <table className="usage-table">
+                  <thead>
+                    <tr>
+                      <th>账号</th>
+                      <th>来源</th>
+                      <th>功能</th>
+                      <th>厂商</th>
+                      <th>模型</th>
+                      <th className="usage-num">请求数</th>
+                      <th className="usage-num">Prompt tokens</th>
+                      <th className="usage-num">Completion tokens</th>
+                      <th className="usage-num">Total tokens</th>
+                      <th className="usage-num">缓存命中</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {report.rows.map((row) => (
+                      <tr key={`${row.account}-${row.caller}-${row.feature}-${row.provider}-${row.model}`}>
+                        <td>{usageAccountLabel(row.account)}</td>
+                        <td>{usageCallerLabel(row.caller)}</td>
+                        <td>{usageFeatureLabel(row.feature)}</td>
+                        <td>{row.provider || "—"}</td>
+                        <td>{row.model || "—"}</td>
+                        <td className="usage-num">{fmtInt(row.requests)}</td>
+                        <td className="usage-num">{fmtInt(row.prompt_tokens)}</td>
+                        <td className="usage-num">{fmtInt(row.completion_tokens)}</td>
+                        <td className="usage-num">{fmtInt(row.total_tokens)}</td>
+                        <td className="usage-num">{fmtInt(row.cached_tokens)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </>
+            )}
+          </>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -699,6 +918,8 @@ export function ModelsPage() {
             </div>
           )}
         </section>
+
+        <UsageAttributionSection />
 
         <section className="section" aria-labelledby="advanced-title">
           <details className="advanced" id="advanced-settings">

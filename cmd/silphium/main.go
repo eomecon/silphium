@@ -179,7 +179,7 @@ gateway 参数:
   start/restart 支持 --host、--port 临时覆盖配置（持久生效请改 config.toml 或 setup --gateway-host）
   providers list | providers set <name> --base-url <url> [--api-key <key>] [--api-type openai|anthropic] [--models m1,m2] | providers remove <name>
                      配置转发厂商；provider/model 显式指定，未知模型不会自动兜底
-  tokens list | tokens revoke <id>  查看/吊销 device_code 登录签发的 token
+  tokens list | revoke <id> | rename <id> <name> | bind <id> <provider|->  查看/吊销/改名/绑定默认厂商（device_code token）
   远程共享（device_code 登录）：服务端 silphium setup --gateway-host 0.0.0.0 --gateway-auth device，
   其他机器 silphium setup --gateway http://<主机IP>:20188（自动拉起浏览器验证码流程并下发 token），
   或 silphium login --gateway http://<主机IP>:20188 单独登录

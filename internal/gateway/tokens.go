@@ -28,6 +28,21 @@ type TokenRecord struct {
 	Name      string    `json:"name,omitempty"`
 	Hash      string    `json:"hash"`
 	CreatedAt time.Time `json:"created_at"`
+	// DefaultProvider binds this device to a provider: when the device asks
+	// for the virtual model, the gateway serves that provider's default model
+	// instead of the global default_model. Empty keeps the global default.
+	DefaultProvider string `json:"default_provider,omitempty"`
+}
+
+// Caller returns the name usage rows attribute requests of this token to.
+func (r TokenRecord) Caller() string {
+	if name := strings.TrimSpace(r.Name); name != "" {
+		return name
+	}
+	if r.ID != "" {
+		return "token-" + r.ID
+	}
+	return "token"
 }
 
 type tokenFileData struct {
@@ -99,21 +114,27 @@ func (s *tokenStore) reloadLocked(force bool) {
 	s.loaded = true
 }
 
-// Valid reports whether raw is a currently issued device token.
-func (s *tokenStore) Valid(raw string) bool {
+// Identify returns the device token record matching raw, if any.
+func (s *tokenStore) Identify(raw string) (TokenRecord, bool) {
 	if raw == "" {
-		return false
+		return TokenRecord{}, false
 	}
 	want := hashToken(raw)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadLocked(false)
-	for hash := range s.tokens {
+	for hash, rec := range s.tokens {
 		if subtle.ConstantTimeCompare([]byte(hash), []byte(want)) == 1 {
-			return true
+			return rec, true
 		}
 	}
-	return false
+	return TokenRecord{}, false
+}
+
+// Valid reports whether raw is a currently issued device token.
+func (s *tokenStore) Valid(raw string) bool {
+	_, ok := s.Identify(raw)
+	return ok
 }
 
 // Issue creates a new random token, persists its hash and returns the raw
@@ -268,6 +289,28 @@ func ListTokens(path string) ([]TokenRecord, error) {
 	return loadTokensFromFile(path)
 }
 
+// matchTokenIndex finds the record whose id equals id or starts with the
+// unique prefix id. It returns -1 when nothing matches.
+func matchTokenIndex(records []TokenRecord, id string) (int, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return -1, fmt.Errorf("token id is empty")
+	}
+	match := -1
+	for i, rec := range records {
+		if rec.ID == id {
+			return i, nil
+		}
+		if strings.HasPrefix(rec.ID, id) {
+			if match >= 0 {
+				return -1, fmt.Errorf("ambiguous token id prefix %q", id)
+			}
+			match = i
+		}
+	}
+	return match, nil
+}
+
 // RevokeToken removes the token with the given id (or unique id prefix) from
 // the tokens file. It reports whether a token was removed.
 func RevokeToken(path, id string) (bool, error) {
@@ -275,34 +318,62 @@ func RevokeToken(path, id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return false, fmt.Errorf("token id is empty")
+	idx, err := matchTokenIndex(records, id)
+	if err != nil {
+		return false, err
 	}
-	matches := map[int]bool{}
-	for i, rec := range records {
-		if rec.ID == id {
-			matches = map[int]bool{i: true}
-			break
-		}
-		if strings.HasPrefix(rec.ID, id) {
-			matches[i] = true
-		}
-	}
-	if len(matches) == 0 {
+	if idx < 0 {
 		return false, nil
 	}
-	if len(matches) > 1 {
-		return false, fmt.Errorf("ambiguous token id prefix %q", id)
-	}
 	keep := make([]TokenRecord, 0, len(records)-1)
-	for i, rec := range records {
-		if !matches[i] {
-			keep = append(keep, rec)
-		}
-	}
+	keep = append(keep, records[:idx]...)
+	keep = append(keep, records[idx+1:]...)
 	if err := writeTokensToFile(path, keep); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// RenameToken changes the display name of the token with the given id (or
+// unique id prefix) and returns the updated record. The name is what usage
+// attribution records as the caller (for example 「家里 Mac」).
+func RenameToken(path, id, name string) (TokenRecord, error) {
+	records, err := loadTokensFromFile(path)
+	if err != nil {
+		return TokenRecord{}, err
+	}
+	idx, err := matchTokenIndex(records, id)
+	if err != nil {
+		return TokenRecord{}, err
+	}
+	if idx < 0 {
+		return TokenRecord{}, fmt.Errorf("未找到 token %q", strings.TrimSpace(id))
+	}
+	records[idx].Name = sanitizeTokenName(name)
+	if err := writeTokensToFile(path, records); err != nil {
+		return TokenRecord{}, err
+	}
+	return records[idx], nil
+}
+
+// BindTokenProvider binds the token with the given id (or unique id prefix) to
+// a default provider name, or clears the binding when provider is empty. It
+// returns the updated record.
+func BindTokenProvider(path, id, provider string) (TokenRecord, error) {
+	records, err := loadTokensFromFile(path)
+	if err != nil {
+		return TokenRecord{}, err
+	}
+	idx, err := matchTokenIndex(records, id)
+	if err != nil {
+		return TokenRecord{}, err
+	}
+	if idx < 0 {
+		return TokenRecord{}, fmt.Errorf("未找到 token %q", strings.TrimSpace(id))
+	}
+	records[idx].DefaultProvider = strings.TrimSpace(provider)
+	if err := writeTokensToFile(path, records); err != nil {
+		return TokenRecord{}, err
+	}
+	return records[idx], nil
 }

@@ -23,6 +23,14 @@ type UsageStore interface {
 	PruneGatewayUsage(ctx context.Context, before time.Time) error
 }
 
+// UsageRollupStore is the optional half of a UsageStore that keeps the
+// permanent daily rollup and serves monthly attribution reports.
+// *store.Store implements it; fakes in tests may not.
+type UsageRollupStore interface {
+	RollupGatewayUsage(ctx context.Context, cutoff time.Time) (int, error)
+	GatewayUsageMonth(ctx context.Context, start, end time.Time) ([]store.GatewayUsageAggregate, error)
+}
+
 // SetUsageStore enables 30-day usage history: old rows are pruned, recent rows
 // seed the in-memory token totals, and new requests are persisted.
 func (s *Server) SetUsageStore(ctx context.Context, us UsageStore) error {
@@ -30,6 +38,11 @@ func (s *Server) SetUsageStore(ctx context.Context, us UsageStore) error {
 		return nil
 	}
 	cutoff := time.Now().Add(-store.GatewayUsageTTL)
+	if rs, ok := us.(UsageRollupStore); ok {
+		if _, err := rs.RollupGatewayUsage(ctx, cutoff); err != nil {
+			return err
+		}
+	}
 	if err := us.PruneGatewayUsage(ctx, cutoff); err != nil {
 		return err
 	}
@@ -69,6 +82,10 @@ func (s *Server) persistUsage(rec RequestRecord) {
 		Endpoint:         rec.Endpoint,
 		Vendor:           rec.Vendor,
 		Model:            rec.Model,
+		Provider:         rec.Provider,
+		Account:          rec.Account,
+		Caller:           rec.Caller,
+		Feature:          rec.Feature,
 		PromptTokens:     rec.Usage.PromptTokens,
 		CompletionTokens: rec.Usage.CompletionTokens,
 		TotalTokens:      rec.Usage.TotalTokens,
@@ -87,7 +104,16 @@ func (s *Server) pruneUsageHistory(ctx context.Context) {
 	}
 	pctx, cancel := context.WithTimeout(ctx, usagePruneTimeout)
 	defer cancel()
-	if err := us.PruneGatewayUsage(pctx, time.Now().Add(-store.GatewayUsageTTL)); err != nil {
+	cutoff := time.Now().Add(-store.GatewayUsageTTL)
+	// Fold expired raw rows into the permanent daily rollup before deleting
+	// them, so monthly attribution reports keep whole months.
+	if rs, ok := us.(UsageRollupStore); ok {
+		if _, err := rs.RollupGatewayUsage(pctx, cutoff); err != nil {
+			fmt.Printf("gateway: rollup usage history: %v\n", err)
+			return
+		}
+	}
+	if err := us.PruneGatewayUsage(pctx, cutoff); err != nil {
 		fmt.Printf("gateway: prune usage history: %v\n", err)
 	}
 }

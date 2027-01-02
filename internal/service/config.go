@@ -300,6 +300,47 @@ type ProviderConfig struct {
 	// disturb the existing one.
 	UsageSecretRef string                   `toml:"usage_secret_ref,omitempty"`
 	ModelMeta      map[string]ModelMetadata `toml:"model_meta,omitempty"`
+	// Account labels which billing account this provider spends: "personal"
+	// or "company". Usage rows snapshot the value at request time so the
+	// model page can prove personal development ran on the personal account.
+	Account string `toml:"account,omitempty"`
+	// DefaultModel is the model this provider serves for clients whose device
+	// token is bound to it and that request the virtual model. Empty means
+	// the first enabled model in Models.
+	DefaultModel string `toml:"default_model,omitempty"`
+}
+
+// Provider billing account labels for usage attribution.
+const (
+	ProviderAccountPersonal = "personal"
+	ProviderAccountCompany  = "company"
+)
+
+// ValidProviderAccount reports whether a is an accepted provider account label.
+func ValidProviderAccount(a string) bool {
+	return a == ProviderAccountPersonal || a == ProviderAccountCompany
+}
+
+// ResolvedDefaultModel returns the model a token bound to this provider gets
+// when it requests the virtual model: DefaultModel when set, otherwise the
+// first model in Models that is not disabled. Empty when none is available.
+func (p ProviderConfig) ResolvedDefaultModel() string {
+	if p.Disabled {
+		return ""
+	}
+	disabled := make(map[string]bool, len(p.DisabledModels))
+	for _, m := range p.DisabledModels {
+		disabled[m] = true
+	}
+	if m := strings.TrimSpace(p.DefaultModel); m != "" && !disabled[m] {
+		return m
+	}
+	for _, m := range p.Models {
+		if !disabled[m] {
+			return m
+		}
+	}
+	return ""
 }
 
 // Normalized returns a trimmed copy with defaults applied and empty entries
@@ -352,6 +393,8 @@ func (p ProviderConfig) Normalized() ProviderConfig {
 	}
 	p.DisabledModels = disabledModels
 	p.Billing = NormalizeBilling(p.Billing)
+	p.Account = strings.ToLower(strings.TrimSpace(p.Account))
+	p.DefaultModel = strings.TrimSpace(p.DefaultModel)
 	p.UsageSecretRef = strings.TrimSpace(p.UsageSecretRef)
 	p.ModelMeta = NormalizeModelMeta(p.ModelMeta)
 	return p
@@ -470,6 +513,12 @@ func (g GatewayConfig) Validate() error {
 		}
 		if p.Billing != "" && !ValidBilling(p.Billing) {
 			return fmt.Errorf("gateway.providers[%d] (%s): unsupported billing %q", i, p.Name, p.Billing)
+		}
+		if p.Account != "" && !ValidProviderAccount(p.Account) {
+			return fmt.Errorf("gateway.providers[%d] (%s): account must be personal or company, got %q", i, p.Name, p.Account)
+		}
+		if p.DefaultModel != "" && len(p.Models) > 0 && !modelSet[p.DefaultModel] {
+			return fmt.Errorf("gateway.providers[%d] (%s): default_model %q is not in models", i, p.Name, p.DefaultModel)
 		}
 		for _, model := range SortedModelMetaKeys(p.ModelMeta) {
 			if err := p.ModelMeta[model].Validate(); err != nil {

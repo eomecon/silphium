@@ -438,7 +438,7 @@ func attachTriage(srv *gateway.Server, db *store.Store, cfg *service.Config, mem
 	if !cfg.Triage.Enabled {
 		return nil
 	}
-	client, model := srv.BuildCompleter(cfg.Triage.Model, 60*time.Second)
+	client, model := srv.BuildFeatureCompleter(gateway.FeatureTriage, cfg.Triage.Model, 60*time.Second)
 	if client == nil {
 		fmt.Printf("gateway: triage 已启用但没有可用的对话模型，研判会记录为失败（在 gateway 配置默认对话模型或 [triage].model）\n")
 	}
@@ -535,10 +535,13 @@ func applyGatewayStartFlags(cmd string, cfg *service.Config, args []string) erro
 	return nil
 }
 
-// runGatewayTokens lists or revokes tokens issued by device_code logins.
+// runGatewayTokens lists, renames, binds or revokes tokens issued by
+// device_code logins. A token's name is its usage caller in the attribution
+// report; its bound default provider decides where virtual-model requests go.
 func runGatewayTokens(args []string) error {
+	const usage = "usage: silphium gateway tokens <list|revoke <id>|rename <id> <name>|bind <id> <provider|-> >"
 	if len(args) == 0 {
-		return fmt.Errorf("usage: silphium gateway tokens <list|revoke <id>>")
+		return fmt.Errorf("%s", usage)
 	}
 	path := service.GatewayTokensPath()
 	switch args[0] {
@@ -551,9 +554,13 @@ func runGatewayTokens(args []string) error {
 			fmt.Println("没有已签发的 device token")
 			return nil
 		}
-		fmt.Printf("%-10s %-24s %s\n", "ID", "CREATED", "NAME")
+		fmt.Printf("%-10s %-24s %-20s %s\n", "ID", "CREATED", "DEFAULT PROVIDER", "NAME")
 		for _, rec := range records {
-			fmt.Printf("%-10s %-24s %s\n", rec.ID, rec.CreatedAt.Local().Format("2006-01-02 15:04:05"), rec.Name)
+			provider := rec.DefaultProvider
+			if provider == "" {
+				provider = "-"
+			}
+			fmt.Printf("%-10s %-24s %-20s %s\n", rec.ID, rec.CreatedAt.Local().Format("2006-01-02 15:04:05"), provider, rec.Name)
 		}
 		return nil
 	case "revoke", "rm":
@@ -569,8 +576,53 @@ func runGatewayTokens(args []string) error {
 		}
 		fmt.Printf("✓ 已吊销 token %s\n", args[1])
 		return nil
+	case "rename":
+		if len(args) < 3 {
+			return fmt.Errorf("usage: silphium gateway tokens rename <id> <name>")
+		}
+		name := strings.Join(args[2:], " ")
+		rec, err := gateway.RenameToken(path, args[1], name)
+		if err != nil {
+			return fmt.Errorf("改名 token 失败: %w", err)
+		}
+		fmt.Printf("✓ token %s 改名为「%s」\n", rec.ID, rec.Name)
+		return nil
+	case "bind":
+		if len(args) < 3 {
+			return fmt.Errorf("usage: silphium gateway tokens bind <id> <provider|->")
+		}
+		provider := strings.TrimSpace(args[2])
+		if provider == "-" || provider == "none" {
+			provider = ""
+		} else {
+			cfg, err := service.LoadConfig(service.ConfigPath())
+			if err != nil {
+				return fmt.Errorf("读取配置失败: %w", err)
+			}
+			names := make([]string, 0, len(cfg.Gateway.Providers))
+			found := false
+			for _, p := range cfg.Gateway.Providers {
+				names = append(names, p.Name)
+				if p.Name == provider {
+					found = true
+				}
+			}
+			if !found {
+				return fmt.Errorf("厂商 %q 不在配置里（可用：%s）", provider, strings.Join(names, "、"))
+			}
+		}
+		rec, err := gateway.BindTokenProvider(path, args[1], provider)
+		if err != nil {
+			return fmt.Errorf("绑定 token 失败: %w", err)
+		}
+		if rec.DefaultProvider == "" {
+			fmt.Printf("✓ token %s 已解除默认厂商绑定（虚拟模型走网关默认模型）\n", rec.ID)
+		} else {
+			fmt.Printf("✓ token %s 默认厂商绑定为 %s\n", rec.ID, rec.DefaultProvider)
+		}
+		return nil
 	default:
-		return fmt.Errorf("unknown tokens command: %s (usage: silphium gateway tokens <list|revoke <id>>)", args[0])
+		return fmt.Errorf("unknown tokens command: %s (%s)", args[0], usage)
 	}
 }
 

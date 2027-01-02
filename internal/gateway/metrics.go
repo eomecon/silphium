@@ -79,7 +79,13 @@ type RequestRecord struct {
 	UpstreamErr bool
 	Vendor      string
 	Model       string
-	Usage       protocol.Usage
+	// Source attribution for usage rows: caller (device token name / local),
+	// feature label, provider name and the provider's billing account.
+	Provider string
+	Account  string
+	Caller   string
+	Feature  string
+	Usage    protocol.Usage
 }
 
 // RecentRequest is one entry in the recent-requests ring shown in the UI.

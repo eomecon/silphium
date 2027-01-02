@@ -64,6 +64,26 @@ func TestCompleteReturnsText(t *testing.T) {
 	}
 }
 
+func TestCompleteParsesUsage(t *testing.T) {
+	srv, _ := completeServer(t, `{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":120,"completion_tokens":30,"total_tokens":150,"prompt_tokens_details":{"cached_tokens":40}}}`, http.StatusOK)
+	client := NewOpenAI(Config{BaseURL: srv.URL, Model: "small", Timeout: 5 * time.Second})
+	reply, err := client.Complete(context.Background(), Request{Messages: []Message{{Role: "user", Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	want := Usage{PromptTokens: 120, CompletionTokens: 30, TotalTokens: 150, CachedTokens: 40}
+	if reply.Usage != want {
+		t.Fatalf("reply.Usage = %+v, want %+v", reply.Usage, want)
+	}
+	// A reply without a usage object leaves Usage zero.
+	srv2, _ := completeServer(t, `{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`, http.StatusOK)
+	client2 := NewOpenAI(Config{BaseURL: srv2.URL, Model: "small", Timeout: 5 * time.Second})
+	reply2, err := client2.Complete(context.Background(), Request{Messages: []Message{{Role: "user", Content: "hi"}}})
+	if err != nil || reply2.Usage != (Usage{}) {
+		t.Fatalf("reply without usage = %+v, err %v", reply2.Usage, err)
+	}
+}
+
 func TestCompleteMapsHTTPError(t *testing.T) {
 	srv, _ := completeServer(t, `{"error":{"message":"boom"}}`, http.StatusInternalServerError)
 	client := NewOpenAI(Config{BaseURL: srv.URL, Model: "small"})

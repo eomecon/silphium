@@ -80,6 +80,7 @@ export function ProviderModal({ provider, gatewayUsageSecretRef, onClose, onSave
   const [baseURL, setBaseURL] = useState(provider?.base_url ?? "");
   const [vendor, setVendor] = useState(provider?.vendor || "auto");
   const [billing, setBilling] = useState(normalizeBilling(provider?.billing));
+  const [account, setAccount] = useState(provider?.account ?? "");
   const [usageSecretRef, setUsageSecretRef] = useState(provider?.usage_secret_ref ?? "");
   const [apiKey, setApiKey] = useState("");
   const [clearKey, setClearKey] = useState(false);
@@ -341,6 +342,7 @@ export function ProviderModal({ provider, gatewayUsageSecretRef, onClose, onSave
       api_type: apiType,
       vendor,
       billing,
+      account,
       usage_secret_ref: usageSecretRef.trim(),
       disabled: provider?.disabled ?? false,
       disabled_models: disabled,
@@ -601,6 +603,22 @@ export function ProviderModal({ provider, gatewayUsageSecretRef, onClose, onSave
               </select>
               <div className="hint">
                 仅区分 <code>coding_plan</code> 与后付费；旧的 Token Plan / 按量标记统一归为后付费。
+              </div>
+            </div>
+            <div className="field">
+              <label htmlFor="p-account">账号归属</label>
+              <select
+                id="p-account"
+                className="input"
+                value={account}
+                onChange={(event) => setAccount(event.target.value)}
+              >
+                <option value="">未标注</option>
+                <option value="personal">个人账号</option>
+                <option value="company">公司账号</option>
+              </select>
+              <div className="hint">
+                用量归属按这个标注汇总进模型页「用量归属」与月度报表；不填归「未标注」。
               </div>
             </div>
           </div>

@@ -25,6 +25,10 @@ type Reply struct {
 	Text    string
 	Code    string
 	Message string
+	// Usage is the token accounting the endpoint reported for this reply
+	// (zero when the endpoint sent none). Callers that bill or attribute
+	// usage read it after a successful Complete.
+	Usage Usage
 }
 
 // CodeBadResponse means the endpoint answered 2xx without a usable completion.
@@ -48,6 +52,7 @@ type completeResponse struct {
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
 	Error *streamError `json:"error"`
+	Usage *wireUsage   `json:"usage"`
 }
 
 // Complete implements Completer.
@@ -122,7 +127,7 @@ func (c *OpenAI) Complete(ctx context.Context, req Request) (Reply, error) {
 	if len(parsed.Choices) == 0 {
 		return Reply{Code: CodeBadResponse, Message: "响应里没有 choices"}, nil
 	}
-	return Reply{Text: parsed.Choices[0].Message.Content}, nil
+	return Reply{Text: parsed.Choices[0].Message.Content, Usage: parsed.Usage.canonical()}, nil
 }
 
 // maxBody bounds a non-streaming response. 4 MiB is far more than a memory

@@ -164,6 +164,7 @@ type proxyTarget struct {
 	apiKey   string
 	apiType  string
 	vendor   string
+	account  string
 }
 
 func newRuntimeConfig(cfg *service.GatewayConfig) *runtimeConfig {
@@ -327,8 +328,9 @@ func (rt *runtimeConfig) autoCandidatesWithHealth(health *routeHealthTracker) []
 // Auto-routing never falls back to default_model: when every candidate is
 // unavailable or context-rejected the request fails instead of silently
 // leaving the chosen routing tier.
-func (rt *runtimeConfig) resolveRequestTarget(model string, body []byte, req map[string]any, health *routeHealthTracker) (proxyTarget, string, *router.Decision, error) {
+func (rt *runtimeConfig) resolveRequestTarget(model, boundProvider string, body []byte, req map[string]any, health *routeHealthTracker) (proxyTarget, string, *router.Decision, error) {
 	model = strings.TrimSpace(model)
+	boundProvider = strings.TrimSpace(boundProvider)
 	if model == service.GatewayVirtualModel && rt.autoRoute {
 		classification := router.Classify(body, req)
 		candidates := rt.autoCandidatesWithHealth(health)
@@ -356,8 +358,34 @@ func (rt *runtimeConfig) resolveRequestTarget(model string, body []byte, req map
 		return proxyTarget{}, "", nil, routeUnavailableErrorf(
 			"gateway: auto route selected unknown provider %q", decision.Chosen.Provider)
 	}
+	if boundProvider != "" && (model == "" || model == service.GatewayVirtualModel) {
+		target, forwarded, err := rt.resolveBoundTarget(boundProvider)
+		return target, forwarded, nil, err
+	}
 	target, forwarded, err := rt.resolveTarget(model)
 	return target, forwarded, nil, err
+}
+
+// resolveBoundTarget serves the virtual model for a device token bound to a
+// provider: it returns that provider's default model. A binding to a missing,
+// disabled or model-less provider is an error — never a silent fallback to
+// another provider, so a forgotten switch cannot spend the wrong account.
+func (rt *runtimeConfig) resolveBoundTarget(providerName string) (proxyTarget, string, error) {
+	for i := range rt.providers {
+		route := &rt.providers[i]
+		if route.config.Name != providerName {
+			continue
+		}
+		if route.config.Disabled {
+			return proxyTarget{}, "", routeUnavailableErrorf("gateway: bound provider %q is disabled", providerName)
+		}
+		model := route.config.ResolvedDefaultModel()
+		if model == "" {
+			return proxyTarget{}, "", routeUnavailableErrorf("gateway: bound provider %q has no available model", providerName)
+		}
+		return targetFromProvider(route.config, model), model, nil
+	}
+	return proxyTarget{}, "", routeUnavailableErrorf("gateway: bound provider %q is not configured", providerName)
 }
 
 func routeOnlyContextRejected(rejected []router.Rejection) bool {
@@ -401,7 +429,7 @@ func targetFromProvider(p service.ProviderConfig, model string) proxyTarget {
 	if modelVendor, ok := p.ModelVendors[model]; ok {
 		v = modelVendor
 	}
-	return proxyTarget{provider: p.Name, upstream: p.BaseURL, apiKey: p.APIKey, apiType: p.APIType, vendor: v}
+	return proxyTarget{provider: p.Name, upstream: p.BaseURL, apiKey: p.APIKey, apiType: p.APIType, vendor: v, account: p.Account}
 }
 
 func (t proxyTarget) effectiveVendor() string {
@@ -480,9 +508,17 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			return
 		}
 		rt := s.rt.Load()
-		authenticated := s.consumeGatewayCredential(r, rt.token)
+		identity, authenticated := s.consumeGatewayCredential(r, rt.token)
 		localRequest := isLoopbackRequest(r) && isLoopbackHostHeader(r.Host)
 		if !rt.authRequired || r.URL.Path == "/health" || localRequest || authenticated {
+			if !authenticated {
+				if localRequest {
+					identity = callerIdentity{Caller: callerLocal}
+				} else {
+					identity = callerIdentity{Caller: callerRemote}
+				}
+			}
+			r = withCallerIdentity(r, identity)
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -534,43 +570,92 @@ func isLoopbackHostHeader(hostport string) bool {
 // header that carries a valid gateway credential is deleted (so it is not
 // forwarded upstream) and true is returned. A present-but-invalid
 // X-Silphium-Token fails outright, since it is a dedicated gateway header.
-func (s *Server) consumeGatewayCredential(r *http.Request, staticToken string) bool {
+// Caller labels that do not come from a device token name. Device tokens use
+// their display name (TokenRecord.Caller) so the report reads 「家里 Mac」.
+const (
+	callerLocal  = "local"  // loopback on the gateway host itself (kube)
+	callerRemote = "remote" // auth disabled and reached over the network
+	callerStatic = "token"  // the static gateway token
+	callerNoAuth = ""
+)
+
+// callerIdentity is who sent a request: resolved by the auth guard from the
+// gateway credential (or loopback) and carried in the request context so the
+// proxy and usage attribution can see it.
+type callerIdentity struct {
+	Caller          string
+	DefaultProvider string
+}
+
+type callerContextKey struct{}
+
+func withCallerIdentity(r *http.Request, id callerIdentity) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), callerContextKey{}, id))
+}
+
+// callerIdentityFrom returns the request's caller identity; requests that
+// bypassed the guard default to local.
+func callerIdentityFrom(r *http.Request) callerIdentity {
+	if id, ok := r.Context().Value(callerContextKey{}).(callerIdentity); ok && id.Caller != callerNoAuth {
+		return id
+	}
+	return callerIdentity{Caller: callerLocal}
+}
+
+// consumeGatewayCredential checks X-Silphium-Token, Authorization: Bearer and
+// x-api-key against the static gateway token and device-issued tokens. Every
+// header that carries a valid gateway credential is deleted (so it is not
+// forwarded upstream) and the caller identity it proves is returned. A
+// present-but-invalid X-Silphium-Token fails outright, since it is a dedicated
+// gateway header.
+func (s *Server) consumeGatewayCredential(r *http.Request, staticToken string) (callerIdentity, bool) {
+	var identity callerIdentity
 	matched := false
-	if v := strings.TrimSpace(r.Header.Get(gatewayTokenHeader)); v != "" {
-		if !s.credentialValid(v, staticToken) {
+	accept := func(candidate string) bool {
+		id, ok := s.credentialIdentity(candidate, staticToken)
+		if !ok {
 			return false
 		}
-		r.Header.Del(gatewayTokenHeader)
+		identity = id
 		matched = true
+		return true
+	}
+	if v := strings.TrimSpace(r.Header.Get(gatewayTokenHeader)); v != "" {
+		if !accept(v) {
+			return callerIdentity{}, false
+		}
+		r.Header.Del(gatewayTokenHeader)
 	}
 	if v := strings.TrimSpace(r.Header.Get("Authorization")); v != "" {
 		if scheme, credential, ok := strings.Cut(v, " "); ok && strings.EqualFold(scheme, "Bearer") {
-			if s.credentialValid(strings.TrimSpace(credential), staticToken) {
+			if accept(strings.TrimSpace(credential)) {
 				r.Header.Del("Authorization")
-				matched = true
 			}
 		}
 	}
 	if v := strings.TrimSpace(r.Header.Get("x-api-key")); v != "" {
-		if s.credentialValid(v, staticToken) {
+		if accept(v) {
 			r.Header.Del("x-api-key")
-			matched = true
 		}
 	}
-	return matched
+	return identity, matched
 }
 
-func (s *Server) credentialValid(candidate, staticToken string) bool {
+// credentialIdentity resolves candidate to the caller it proves: the static
+// token, or a device token record (name + bound default provider).
+func (s *Server) credentialIdentity(candidate, staticToken string) (callerIdentity, bool) {
 	if candidate == "" {
-		return false
+		return callerIdentity{}, false
 	}
 	if staticToken != "" && secretEqual(candidate, staticToken) {
-		return true
+		return callerIdentity{Caller: callerStatic}, true
 	}
 	if strings.HasPrefix(candidate, issuedTokenPrefix) && s.tokens != nil {
-		return s.tokens.Valid(candidate)
+		if rec, ok := s.tokens.Identify(candidate); ok {
+			return callerIdentity{Caller: rec.Caller(), DefaultProvider: rec.DefaultProvider}, true
+		}
 	}
-	return false
+	return callerIdentity{}, false
 }
 
 func secretEqual(got, want string) bool {
@@ -694,9 +779,18 @@ func (s *Server) BuildChatCore() core.Core {
 }
 
 // BuildCompleter returns a non-streaming model client for background work
-// (triage): model empty → the gateway's default chat model, resolved through
-// the configured providers. Returns nil when no provider can serve it.
+// (triage), recording completed calls as usage with feature triage. model
+// empty → the gateway's default chat model, resolved through the configured
+// providers. Returns nil when no provider can serve it.
 func (s *Server) BuildCompleter(model string, timeout time.Duration) (llm.Completer, string) {
+	return s.BuildFeatureCompleter(FeatureTriage, model, timeout)
+}
+
+// BuildFeatureCompleter is BuildCompleter with an explicit usage feature
+// label (triage, report, auto): every successful call is persisted as gateway
+// usage with caller local, that feature, and the provider and account it ran
+// on. Returns nil when no provider can serve the model.
+func (s *Server) BuildFeatureCompleter(feature, model string, timeout time.Duration) (llm.Completer, string) {
 	rt := s.rt.Load()
 	if rt == nil || len(rt.providers) == 0 {
 		return nil, ""
@@ -715,13 +809,19 @@ func (s *Server) BuildCompleter(model string, timeout time.Duration) (llm.Comple
 	if timeout <= 0 {
 		timeout = 60 * time.Second
 	}
-	client := llm.NewOpenAI(llm.Config{
+	if !validUsageFeature(feature) {
+		feature = FeatureChat
+	}
+	inner := llm.NewOpenAI(llm.Config{
 		BaseURL: target.upstream,
 		Model:   resolvedModel,
 		APIKey:  target.apiKey,
 		Timeout: timeout,
 	})
-	return client, resolvedModel
+	return featureCompleter{
+		s: s, inner: inner, feature: feature, provider: target.provider,
+		account: target.account, vendor: string(target.effectiveVendor()), model: resolvedModel,
+	}, resolvedModel
 }
 
 // routes registers all plain HTTP endpoints without access control.
@@ -745,6 +845,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("PUT /api/providers/{name}/status", s.handleProviderStatus)
 	mux.HandleFunc("PUT /api/providers/{name}/model-status", s.handleProviderModelStatus)
 	mux.HandleFunc("DELETE /api/providers/{name}", s.handleDeleteProvider)
+	mux.HandleFunc("GET /api/usage/report", s.handleUsageReport)
+	mux.HandleFunc("GET /api/usage/export", s.handleUsageExport)
 	mux.HandleFunc("PUT /api/default-model", s.handleDefaultModel)
 	mux.HandleFunc("PUT /api/auto-route", s.handleAutoRoute)
 
@@ -1105,6 +1207,12 @@ func (s *Server) proxy(
 		modelName   string
 		usage       protocol.Usage
 
+		identity     = callerIdentityFrom(r)
+		callerName   = identity.Caller
+		featureName  = requestFeature(r)
+		providerName string
+		accountName  string
+
 		routeEvent        *RouteEvent
 		healthProvider    string
 		healthModel       string
@@ -1125,6 +1233,10 @@ func (s *Server) proxy(
 			UpstreamErr: upstreamErr,
 			Vendor:      vendorName,
 			Model:       modelName,
+			Provider:    providerName,
+			Account:     accountName,
+			Caller:      callerName,
+			Feature:     featureName,
 			Usage:       usage,
 		}
 		s.metrics.RecordRequest(rec)
@@ -1174,7 +1286,7 @@ func (s *Server) proxy(
 	// Pick the provider for this request's model. Auto-routing is opt-in and
 	// only applies to the virtual model.
 	model, _ := req["model"].(string)
-	target, forwardedModel, decision, routeErr := rt.resolveRequestTarget(model, body, req, s.routeHealth)
+	target, forwardedModel, decision, routeErr := rt.resolveRequestTarget(model, identity.DefaultProvider, body, req, s.routeHealth)
 	if routeErr != nil {
 		status = http.StatusBadRequest
 		var unavailable *routeUnavailableError
@@ -1190,6 +1302,8 @@ func (s *Server) proxy(
 	}
 	healthProvider = target.provider
 	healthModel = forwardedModel
+	providerName = target.provider
+	accountName = target.account
 	if healthModel == "" {
 		healthModel = model
 	}

@@ -33,6 +33,8 @@ type providerAPIView struct {
 	DisabledModels []string                         `json:"disabled_models,omitempty"`
 	Billing        string                           `json:"billing,omitempty"`
 	UsageSecretRef string                           `json:"usage_secret_ref,omitempty"`
+	Account        string                           `json:"account,omitempty"`
+	DefaultModel   string                           `json:"default_model,omitempty"`
 	ModelMeta      map[string]service.ModelMetadata `json:"model_meta,omitempty"`
 	HasAPIKey      bool                             `json:"has_api_key"`
 	TokenPlan      bool                             `json:"token_plan"`
@@ -69,6 +71,8 @@ type providerAPIRequest struct {
 	DisabledModels []string                         `json:"disabled_models"`
 	Billing        string                           `json:"billing"`
 	UsageSecretRef *string                          `json:"usage_secret_ref"`
+	Account        *string                          `json:"account"`
+	DefaultModel   *string                          `json:"default_model"`
 	ModelMeta      map[string]service.ModelMetadata `json:"model_meta"`
 }
 
@@ -115,6 +119,8 @@ func newProviderAPIResponse(gw service.GatewayConfig) providerAPIResponse {
 			DisabledModels: p.DisabledModels,
 			Billing:        p.Billing,
 			UsageSecretRef: p.UsageSecretRef,
+			Account:        p.Account,
+			DefaultModel:   p.DefaultModel,
 			ModelMeta:      p.ModelMeta,
 			HasAPIKey:      p.APIKey != "",
 		}
@@ -194,6 +200,12 @@ func (s *Server) handleCreateProvider(w http.ResponseWriter, r *http.Request) {
 	if req.UsageSecretRef != nil {
 		p.UsageSecretRef = *req.UsageSecretRef
 	}
+	if req.Account != nil {
+		p.Account = *req.Account
+	}
+	if req.DefaultModel != nil {
+		p.DefaultModel = *req.DefaultModel
+	}
 	p = p.Normalized()
 	if p.Name != "" && findProviderIndex(cfg.Gateway.Providers, p.Name) >= 0 {
 		writeAPIError(w, http.StatusConflict, fmt.Sprintf("provider %q already exists", p.Name))
@@ -245,6 +257,8 @@ func (s *Server) handleUpdateProvider(w http.ResponseWriter, r *http.Request) {
 		DisabledModels: existing.DisabledModels,
 		Billing:        req.Billing,
 		UsageSecretRef: existing.UsageSecretRef,
+		Account:        existing.Account,
+		DefaultModel:   existing.DefaultModel,
 		ModelMeta:      req.ModelMeta,
 		APIKey:         existing.APIKey,
 	}
@@ -259,6 +273,12 @@ func (s *Server) handleUpdateProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.UsageSecretRef != nil {
 		p.UsageSecretRef = *req.UsageSecretRef
+	}
+	if req.Account != nil {
+		p.Account = *req.Account
+	}
+	if req.DefaultModel != nil {
+		p.DefaultModel = *req.DefaultModel
 	}
 	p = p.Normalized()
 	if p.Name != existing.Name {
