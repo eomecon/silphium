@@ -265,7 +265,7 @@ func normalizeMail(raw map[string]any, now time.Time) (Event, bool) {
 		title = titleFromBody(body)
 	}
 	if title == "" {
-		title = "新邮件"
+		title = mailFallbackTitle
 	}
 	if r := []rune(title); len(r) > MaxTitleRunes {
 		title = string(r[:MaxTitleRunes]) + "…"

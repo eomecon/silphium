@@ -1,8 +1,8 @@
-# 平台集成页（/ui/settings/integrations）与首页引导（/ui/）— 页面三层
+# 平台集成页（/ui/settings/integrations）— 页面三层
 
-产品说明与开发设计见 [integrations.md](integrations.md)。使用端：仅 PC 网页。设置页：左侧栏设置菜单新增「集成」，路由 `/ui/settings/integrations`；首页：现有 `/ui/` 页面，在 dws 未下载或钉钉未登录时多出一张引导卡。
+产品说明与开发设计见 [integrations.md](integrations.md)。使用端：仅 PC 网页。设置页：左侧栏设置菜单「平台」组新增「集成」（0.16.0 首页简化后设置菜单分「平台」「AI 的数据」两组，见 [../home/home.page.md](../home/home.page.md)），路由 `/ui/settings/integrations`。首页钉钉引导卡已于 2027-01-02 首页简化修订删除，首页只留 hello world（见 [../home/home.page.md](../home/home.page.md)）。
 
-宽屏（> 960px）：设置页与首页引导都是单列窄栏，内容最大宽度沿用 `.page-desc` 的既有列宽（与页头说明同宽），左对齐；≤ 960px 时同列自然折行，按钮区换行；≤ 760px 仍为单列，不另做移动端专版。
+宽屏（> 960px）：设置页是单列窄栏，内容最大宽度沿用 `.page-desc` 的既有列宽（与页头说明同宽），左对齐；≤ 960px 时同列自然折行，按钮区换行；≤ 760px 仍为单列，不另做移动端专版。
 
 ## 结构层
 
@@ -23,17 +23,6 @@ flowchart TB
   CA --> D["退出确认框（modal）：标题「退出钉钉登录」 + 说明 + 「取消」/「确认退出」"]
 ```
 
-### 首页引导 `/ui/`
-
-```mermaid
-flowchart TB
-  P["首页 /ui/"] --> G["钉钉接入引导卡（仅 dws 未下载或未登录时出现）"]
-  P --> T["既有：hello world"]
-  G --> GH["引导头：eyebrow「平台集成 · 钉钉」 + 标题「先把钉钉接进来」 + 一句说明"]
-  G --> GS["三步清单（有序列表）：1 下载 dws → 2 登录钉钉 → 3 查看事件收件箱"]
-  G --> GA["主按钮：前往下载 dws / 前往登录钉钉（跳转集成页）"]
-```
-
 ### 交互表
 
 | 可点控件 | 效果 | 哪里变 |
@@ -52,16 +41,14 @@ flowchart TB
 | 退出确认框「取消」/ 点遮罩 / Esc | 关闭确认框 | 什么都不变，仍为已登录 |
 | 退出确认框「确认退出」 | 调退出登录接口（按钮变「退出中…」不可点击） | 成功后确认框关闭：徽标变「未登录」，登录账号变回「未登录」，操作区换成登录区，「退出登录」按钮消失；右下角吐司「已退出钉钉登录」 |
 | 退出登录失败 | 确认框内显示原因 | 确认框保留，`role="alert"` 提示「退出登录失败：原因」；页面数据不变 |
-| 首页引导主按钮 | 切换路由 | 进入 `/ui/settings/integrations` |
 | 事件页来源提示条的「前往平台集成下载」/「前往平台集成登录」 | 切换路由 | 进入 `/ui/settings/integrations` |
 
-- 任何请求失败：右下角吐司（沿用 `Toasts.tsx`，`role="alert"`），页面保留上一次成功的数据；首页引导请求失败时静默不显示。
+- 任何请求失败：右下角吐司（沿用 `Toasts.tsx`，`role="alert"`），页面保留上一次成功的数据。
 - 不做的控件：卸载 dws、升级 dws、版本号选择、代理设置、其他平台卡片。
 
 ### 窄屏
 
 - ≤ 960px：集成卡头部状态徽标组换行到集成名下一行；信息行 key-value 折成上下两行；按钮区换行。
-- ≤ 760px：首页引导卡 padding 收窄到 16px，三步清单步骤号与文字左右排布不变；主按钮占满一行。
 - 不做移动端专版。
 
 ## 组件层
@@ -76,7 +63,6 @@ flowchart TB
 | 已登录区 | 账号一行（例「已登录：张小明 · 某某科技」）、说明「事件收件箱已经可以使用。」、链接按钮「打开事件收件箱」、次按钮「退出登录」 | 链接用 `<Link to="/events">`，样式同 `.btn`；账号信息缺失时显示「已登录」；「退出登录」是 `.btn` 次按钮（非危险实心），点了只打开确认框 |
 | 退出确认框 | modal：标题「退出钉钉登录」、说明「退出后本机不再接收钉钉消息，事件收件箱已有的消息不会被清理。」、按钮「取消」与「确认退出」 | `role="dialog"` + `aria-modal="true"` + `aria-labelledby`；「确认退出」用 `.btn.danger`，提交中变「退出中…」且两按钮都不可点；Esc / 点遮罩 /「取消」关闭；失败原因显示在框内 `.notice`（`role="alert"`） |
 | 页脚说明 | 一句「其他平台集成会在后续版本加入。」 | 12px `var(--faint)` |
-| 首页引导卡 | 引导头（eyebrow「平台集成 · 钉钉」、标题「先把钉钉接进来」、说明「装好 dws 并登录钉钉后，私聊、群聊、OA 审批和新邮件会实时进入事件收件箱。」）、三步清单、主按钮 | 引导卡是 `<section aria-labelledby="home-guide-title">`；三步用 `<ol>`：每步有步骤号、步骤名、说明、状态徽标（已完成 / 当前步骤 / 未开始）；当前步骤徽标用强调色文字 + 边框，未开始用中性色，已完成用 good 色，三态都有文字；主按钮是 `<Link>` 到 `/settings/integrations`，文案随状态变化 |
 | 吐司 | 「dws 下载完成」「下载失败：…」「钉钉已登录」「已取消登录」「已退出钉钉登录」与请求失败提示（沿用 `Toasts.tsx`） | `role="alert"`；失败内容带服务端 `error` 或任务 `message` 文本 |
 
 ### 空态与失败态文案
@@ -99,13 +85,10 @@ flowchart TB
 | 登录已取消 | 「已取消登录」；按钮「登录钉钉」 |
 | 服务未启用 | 页头下方提示「平台集成服务未启用（gateway 未挂载集成服务）」 |
 | 请求失败 | 吐司显示服务端 `error` 文本，如「加载平台集成失败：…」 |
-| 首页 · dws 未下载 | 引导第 1 步当前：「下载 dws」+ 说明「钉钉命令行工具，约 150 MB，在网页上一键下载」；第 2 步未开始；按钮「前往下载 dws」 |
-| 首页 · 已下载未登录 | 第 1 步已完成「已下载」；第 2 步当前：「登录钉钉」+ 说明「在集成页点「登录钉钉」，打开钉钉授权页确认」；第 3 步未开始；按钮「前往登录钉钉」 |
-| 首页 · 登录态失效 | 第 1 步已完成；第 2 步当前：「登录钉钉」+ 说明「登录已失效，需要重新登录钉钉恢复接收」；按钮「前往重新登录」 |
 
 ## 样式层
 
-数值只取既有令牌或 4px 基线刻度（4 / 8 / 12 / 16 / 24）；不发明中间值。新增类统一 `.integrations-*` 与 `.home-guide*` 前缀，`:root` 与 `body.light` 两套变量都继承。
+数值只取既有令牌或 4px 基线刻度（4 / 8 / 12 / 16 / 24）；不发明中间值。新增类统一 `.integrations-*` 前缀，`:root` 与 `body.light` 两套变量都继承。
 
 | 用途 | 值 |
 |------|----|
@@ -122,10 +105,5 @@ flowchart TB
 | 授权链接按钮 | 沿用 `.btn.primary` 的 `<a>` 形态：`text-decoration:none`、`display:inline-flex`、`align-items:center` |
 | 授权码 | 等宽 16px `var(--fg)`、底色 `var(--panel-2)`、圆角 8px、padding `4px 12px`、`letter-spacing:.08em` |
 | 失败 / 超时提示 | 沿用 `.notice`（背景 `var(--panel-2)`、边框 `1px solid var(--border)`、圆角 8px、padding `8px 12px`）；失败用 `var(--bad)` 字 + `var(--bad-border)` 边，超时用 `var(--warn)` 字 + `var(--warn-border)` 边 |
-| 首页引导卡 | `.home-guide`: `max-width` 沿用 `.page-desc` 的既有列宽；`margin-top:24px; background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:24px` |
-| 引导标题与说明 | `.home-page-guide`: `flex-direction:column; gap:24px`（引导卡在上、hello world 在下）；标题 16px / 600 `var(--fg)`；说明 12px `var(--muted)`、`line-height:1.6` |
-| 三步清单 | `<ol>` 去默认序号（`list-style:none; margin:0; padding:0`）；每步 `display:grid; grid-template-columns:24px minmax(0,1fr) auto; gap:12px; align-items:start`，行间 `border-top:1px solid var(--border)`、padding `12px 0`；步骤号 12px、圆形 24px、底色 `var(--panel-2)`、边框 `1px solid var(--border)` |
-| 步骤状态徽标 | 沿用 `.badge`：已完成 good 色（同状态徽标）、当前步骤字 `var(--accent)` + 边 `var(--accent-border)` + 底 `var(--accent-soft)`、未开始字 `var(--faint)` + 边 `var(--border)` |
-| 首页主按钮 | 沿用 `.btn.primary`，`text-decoration:none`；位于清单下方，`margin-top:16px` |
 | 退出确认框 | 沿用 `.modal-overlay` / `.modal-content` / `.modal-head` / `.modal-actions` 既有类与既有宽度（同设置页其他确认框），不新增类；「确认退出」沿用 `.btn.danger`；失败提示沿用 `.notice`（`var(--bad)` 字 + `var(--bad-border)` 边）；不新增颜色与刻度 |
-| 窄屏 | 集成卡 padding 收到 `16px`；信息行改单列（键在上、值在下）；三步清单状态徽标折到说明下一行（`grid-template-columns:24px minmax(0,1fr)`，徽标 `grid-column:2`）；断点见上文「窄屏」 |
+| 窄屏 | 集成卡 padding 收到 `16px`；信息行改单列（键在上、值在下）；断点见上文「窄屏」 |

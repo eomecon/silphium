@@ -1,29 +1,29 @@
 # 平台集成（integrations）：在网页上装好并登录钉钉（dws）
 
-记录日期 2027-01-01。行为场景见同目录 [integrations.feature.md](integrations.feature.md)，页面三层见 [integrations.page.md](integrations.page.md)，计划索引见 [_index.md](_index.md)。对应版本：**0.13.0**（2027-01-01 修订，随 0.15.0 发布）：新增退出登录（R11、接口 `POST /api/integrations/{id}/logout`）；同日再修订：登录态失效提示（R12、`reauth_required`）、nvm 目录探测与 npm 失败原因提取。
+记录日期 2027-01-01。行为场景见同目录 [integrations.feature.md](integrations.feature.md)，页面三层见 [integrations.page.md](integrations.page.md)，计划索引见 [_index.md](_index.md)。对应版本：**0.13.0**（2027-01-01 修订，随 0.15.0 发布）：新增退出登录（R11、接口 `POST /api/integrations/{id}/logout`）；同日再修订：登录态失效提示（R12、`reauth_required`）、nvm 目录探测与 npm 失败原因提取。2027-01-02 首页简化修订：删除首页引导卡（原 R7，见 [../home/home.md](../home/home.md)），钉钉接入入口只剩「设置 → 集成」与事件页来源提示条。
 
 ## 产品说明
 
-- **用来做什么**：事件收件箱（0.12.0）靠本机装好的 `dws`（`dingtalk-workspace-cli`）接钉钉事件，并要求在终端里跑 `dws auth login`。对不常开终端的人这是两道门槛，而且「没装 dws」「没登录」只在事件页的来源卡里以一行原因出现，不容易找到下一步。这一版在「设置」里加一个**平台集成**页，第一个集成是钉钉：网页上看清 dws 装没装、钉钉登没登，点按钮就能发起下载和登录；首页发现 dws 没下载或钉钉没登录时，给出分步引导。
-- **使用端**：仅 PC 网页。设置侧栏新增「集成」，路由 `/ui/settings/integrations`；首页 `/ui/` 在需要时多一张引导卡；事件页 `/ui/events` 不变。
-- **做成后干成哪一件事**：打开首页 → 看到「先把钉钉接进来」的引导 → 点按钮进到平台集成页 → 点「下载 dws」等它装完 → 点「登录钉钉」→ 在新窗口的钉钉授权页确认 → 回到页面看到「已登录」→ 点「打开事件收件箱」。
+- **用来做什么**：事件收件箱（0.12.0）靠本机装好的 `dws`（`dingtalk-workspace-cli`）接钉钉事件，并要求在终端里跑 `dws auth login`。对不常开终端的人这是两道门槛，而且「没装 dws」「没登录」只在事件页的来源卡里以一行原因出现，不容易找到下一步。这一版在「设置」里加一个**平台集成**页，第一个集成是钉钉：网页上看清 dws 装没装、钉钉登没登，点按钮就能发起下载和登录。
+- **使用端**：仅 PC 网页。设置侧栏新增「集成」，路由 `/ui/settings/integrations`；事件页 `/ui/events` 不变。2027-01-02 首页简化修订后首页 `/ui/` 只留 hello world，不再有引导卡（见 [../home/home.md](../home/home.md)）。
+- **做成后干成哪一件事**：打开「设置 → 集成」进入平台集成页 → 点「下载 dws」等它装完 → 点「登录钉钉」→ 在新窗口的钉钉授权页确认 → 回到页面看到「已登录」→ 点「打开事件收件箱」。
 - **做 / 不做与优先级**：
-  - **P0 必须**：设置侧栏「集成」入口与平台集成页；钉钉集成卡（已下载 / 未下载、dws 版本与路径、已登录 / 未登录、登录账号）；「下载 dws」按钮（本机 `npm install -g dingtalk-workspace-cli`，页面显示进度与结果、失败可重试）；「登录钉钉」按钮（发起 `dws auth login` 授权流程，页面展示授权链接、等待授权、成功自动变已登录、可取消、超时提示）；下载或登录成功后事件收件箱的监听自动重连；「退出登录」按钮（已登录时显示，二次确认后清除本机钉钉登录态，事件监听停止、已有事件不清理，重新登录成功后恢复监听）；首页在 dws 未下载或钉钉未登录时显示引导卡，按钮跳到集成页。
+  - **P0 必须**：设置侧栏「集成」入口与平台集成页；钉钉集成卡（已下载 / 未下载、dws 版本与路径、已登录 / 未登录、登录账号）；「下载 dws」按钮（本机 `npm install -g dingtalk-workspace-cli`，页面显示进度与结果、失败可重试）；「登录钉钉」按钮（发起 `dws auth login` 授权流程，页面展示授权链接、等待授权、成功自动变已登录、可取消、超时提示）；下载或登录成功后事件收件箱的监听自动重连；「退出登录」按钮（已登录时显示，二次确认后清除本机钉钉登录态，事件监听停止、已有事件不清理，重新登录成功后恢复监听）。
   - **应该**：登录等待中显示授权码（dws 输出里有就显示）；已登录后给出「打开事件收件箱」入口。
   - **可以（本期不做）**：卸载 dws、升级 dws、其他平台集成（飞书 / 企业微信…）的卡片——页脚只留一句「其他平台集成会在后续版本加入」。
 - **行为规则**：
-  - **R1 状态探测**：每次查看集成（或首页引导）时实时探测：先找 dws 可执行文件（`[events].dws_bin` 配置项 → PATH → npm 全局 bin 目录 → 常见安装目录），找到就运行 `dws --version` 取版本号，再运行 `dws auth status --readonly --format json` 判断是否已登录并解析账号信息（已登录且缺 open ID / 姓名 / 企业时补一次 `dws contact user get-self --format json`，只读）；探测结果缓存 2 秒。
+  - **R1 状态探测**：每次查看集成时实时探测：先找 dws 可执行文件（`[events].dws_bin` 配置项 → PATH → npm 全局 bin 目录 → 常见安装目录），找到就运行 `dws --version` 取版本号，再运行 `dws auth status --readonly --format json` 判断是否已登录并解析账号信息（已登录且缺 open ID / 姓名 / 企业时补一次 `dws contact user get-self --format json`，只读）；探测结果缓存 2 秒。
   - **R2 下载 dws**：仅未下载时在页面显示。后端运行 `npm install -g dingtalk-workspace-cli --no-audit --no-fund`，捕获输出（只保留尾部 8 KiB）与退出码；同一时刻只允许一个下载任务，运行中再次发起返回同一个进行中的任务；成功后立即重新探测状态，并把新的 dws 路径交给事件收件箱、触发监听重连。
   - **R3 下载失败**：找不到 npm → 任务失败，文案「未找到 npm：请先安装 Node.js（自带 npm）」；npm 非零退出或超时（10 分钟）→ 失败，文案取输出里的 `Error: …` 行（没有则取 `code …` 行，再没有才取最后一个非空行；不取 npm 调试日志路径），页面显示「重试下载」。
   - **R4 登录钉钉**：仅已下载且（未登录，或登录态已失效，见 R12）时在页面显示。后端运行 `dws auth login --recommend --no-browser`，从子进程输出里抓取 `https://login.dingtalk.com/...` 授权链接（含 `授权码:` 时一并抓取），页面把它显示成「打开钉钉授权页」链接；同一时刻只允许一个登录任务，运行中再次发起返回同一个进行中的任务。
   - **R5 登录完成**：登录子进程退出（0）后复核 `dws auth status`：已登录 → 任务状态「已授权」，集成变「已登录」并带账号信息，触发事件收件箱监听重连；仍未登录 → 任务失败并带原因。子进程非零退出 → 任务失败，原因取输出尾部最后一个非空行。
   - **R6 取消与超时**：等待授权时可以「取消登录」，后端终止登录子进程，状态「已取消」，不写任何登录态；等待超过 5 分钟（dws 授权链接有效期）自动终止，状态「已超时」，文案「授权链接已过期，请重新发起登录」。
-  - **R7 首页引导**：首页读取集成状态（`GET /api/integrations`）。dws 未下载 → 显示引导卡，第 1 步「下载 dws」为当前步骤，主按钮「前往下载 dws」；已下载未登录 → 第 1 步已完成、第 2 步「登录钉钉」为当前步骤，主按钮「前往登录钉钉」；已下载且已登录 → 不显示引导卡。请求失败或服务未启用（503）→ 首页静默不显示引导，不弹错误。
+  - ~~**R7 首页引导**~~（2027-01-02 首页简化修订已删除：首页不再读取集成状态、不再显示引导卡，见 [../home/home.md](../home/home.md)）
   - **R8 安全边界**：后端只执行写死的命令与参数（npm 与 dws），不读取请求体、不把任何用户输入拼进命令；不读取、不展示、不保存任何 token 或登录凭证；退出登录只调用写死的 `dws auth logout` 清除本机登录态，不做删除凭证。
   - **R9 配置复用**：dws 可执行文件沿用 `[events].dws_bin`（默认 `dws`）；不新增配置项。
   - **R10 未挂载**：gateway 没有挂载集成服务时，`/api/integrations*` 返回 503 `{"error":"平台集成服务未启用"}`；未知集成 id 返回 404 `{"error":"未知集成"}`。
   - **R11 退出登录**：仅已登录时在页面显示「退出登录」；点击先二次确认，确认后后端运行 `dws auth logout`（清除本机钉钉登录态，固定命令）。成功后：集成状态立即变未登录（账号清空，操作区回到「登录钉钉」）；事件收件箱停止全部监听、未暂停来源显示「等待登录」并注明已退出登录，不再接收钉钉消息、不自动重试；账本里已有事件与研判一条不动。之后重新点「登录钉钉」并授权成功 → 事件监听重新发起并恢复。退出失败（dws 非零退出 / 超时）→ 返回失败原因，页面提示，状态与监听都不假装已退出。未登录时发起退出 → 幂等返回当前状态（不改任何东西）。退出前先取消等待中的登录任务。
-  - **R12 登录态失效提示**：dws 的 `auth status --readonly` 在登录 token 过期且无法刷新时仍可能报已登录，而事件监听的 dws 子进程已因认证失败停在「等待登录」。此时 `events.Service.AuthStale()` 为真，集成视图返回 `reauth_required=true`（`logged_in` 仍为 true）：页面徽标从「已登录」改为「需要重新登录」（warn 色），登录账号后标「（登录已失效）」，警示「事件收件箱提示钉钉登录已失效：本机保存的登录态无法再自动刷新，消息监听已暂停。请重新登录钉钉恢复接收。」，主按钮改「重新登录」（保留「退出登录」）；首页引导卡此时也显示，第 2 步提示「登录已失效，需要重新登录钉钉恢复接收」，按钮「前往重新登录」。此时 `POST /api/integrations/{id}/login` 即使探测 `logged_in=true` 也照常启动 `dws auth login`；授权成功后 `reauth_required` 消失、事件监听自动重连恢复。用户主动退出登录造成的等待登录（`HaltForLogout`）不算失效，已暂停的来源也不算。
+  - **R12 登录态失效提示**：dws 的 `auth status --readonly` 在登录 token 过期且无法刷新时仍可能报已登录，而事件监听的 dws 子进程已因认证失败停在「等待登录」。此时 `events.Service.AuthStale()` 为真，集成视图返回 `reauth_required=true`（`logged_in` 仍为 true）：页面徽标从「已登录」改为「需要重新登录」（warn 色），登录账号后标「（登录已失效）」，警示「事件收件箱提示钉钉登录已失效：本机保存的登录态无法再自动刷新，消息监听已暂停。请重新登录钉钉恢复接收。」，主按钮改「重新登录」（保留「退出登录」）。此时 `POST /api/integrations/{id}/login` 即使探测 `logged_in=true` 也照常启动 `dws auth login`；授权成功后 `reauth_required` 消失、事件监听自动重连恢复。用户主动退出登录造成的等待登录（`HaltForLogout`）不算失效，已暂停的来源也不算。
 
 ## 开发设计
 
@@ -38,8 +38,8 @@
   - `dws --version` → 首行 `dws version v1.0.74 (c1fff15…, 2026-12-23T11:02:11Z)`（约 0.1s）。
   - `dws auth status --readonly --format json` → 未登录时 `{"success":true,"authenticated":false,"message":"未登录",…}`；已登录实测（dws v1.0.74，2027-01-01）：`{"success":true,"authenticated":true,"token_valid":true,"corp_id":"…","corp_name":"…","user_id":"…","user_name":"…"}`（不含 `openDingTalkId`）。解析按候选键容错（`authenticated` / `token_valid`；账号字段优先实测键 `user_name` / `corp_name` / `user_id`，兼容 camelCase `userName`、`corpName`、`nick`、`userId` 等，递归查找）；已登录且缺 `open_dingtalk_id` / 姓名 / 企业时，再运行 `dws contact user get-self --format json` 补齐（实测取 `result[0].orgEmployeeModel.openDingTalkId`，姓名 / 企业兜底 `orgUserName` / `orgName`）。
   - `dws auth login --recommend --no-browser` → stderr 打印「登录钉钉 / 请在浏览器中完成扫码授权。 / 如果浏览器未自动打开，请手动访问: / https://login.dingtalk.com/oauth2/auth?…redirect_uri=http%3A%2F%2F127.0.0.1%3A<port>%2Fcallback… / 等待授权中…」；`--device` 流程的 stderr 有「授权码: XXXX-XXXX / 授权链接（已填入授权码）：/ https://login.dingtalk.com/oauth2/device/verify.htm?…」。
-- **页面用 React Query 轮询**：集成页有任务在跑（下载中 / 等待授权）时每 2 秒刷新，空闲时每 10 秒刷新；首页每 15 秒刷新；不加 SSE / WebSocket，与事件页一致。
-- **前端在设置侧栏新增「集成」入口 + 一个页面 + 首页一张引导卡**：`AppShell.tsx` 设置菜单新增「集成」链接（`/settings/integrations`，当前路由时 `aria-current="page"`）；新增 `web/src/pages/IntegrationsPage.tsx`、`web/src/api/integrations.ts`；首页 `HomePage.tsx` 加引导。
+- **页面用 React Query 轮询**：集成页有任务在跑（下载中 / 等待授权）时每 2 秒刷新，空闲时每 10 秒刷新；不加 SSE / WebSocket，与事件页一致。
+- **前端在设置侧栏新增「集成」入口 + 一个页面 + 首页一张引导卡**：`AppShell.tsx` 设置菜单新增「集成」链接（`/settings/integrations`，当前路由时 `aria-current="page"`）；新增 `web/src/pages/IntegrationsPage.tsx`、`web/src/api/integrations.ts`。首页 `HomePage.tsx` 的引导卡已于 2027-01-02 首页简化修订删除（见下「首页简化修订」）。
 
 ### 同域路径
 
@@ -53,7 +53,7 @@
   - `internal/gateway/integrations_api.go`：`IntegrationsService` 接口与 6 个 handler。
   - `web/src/api/integrations.ts`、`web/src/pages/IntegrationsPage.tsx`。
 - **改动文件**：`internal/events/service.go`（`SetBin`、`Reconnect`、`HaltForLogout`、`ResumeAfterLogin`、`AuthStale`、bin 读写加锁）、`internal/events/notify.go`（通知器读当前 bin）、`internal/gateway/server.go`（接口字段、路由、关停时 `Stop()`）、`cmd/silphium/gateway.go`（`attachIntegrations`，`attachEvents` 启动前先用 `integrations.ResolveDWS` 把 `dws_bin` 解析成绝对路径）、`web/src/pages/HomePage.tsx`、`web/src/pages/EventsPage.tsx`（来源提示条加「前往平台集成下载 / 登录」链接）、`web/src/router.tsx`、`web/src/components/AppShell.tsx`、`web/src/styles.css`。
-- **命名**：后端包 `internal/integrations`；接口前缀 `/api/integrations`；页面类统一 `.integrations-*` 与 `.home-guide*`；路由 `/ui/settings/integrations`。
+- **命名**：后端包 `internal/integrations`；接口前缀 `/api/integrations`；页面类统一 `.integrations-*`（原 `.home-guide*` 已随首页引导卡删除）；路由 `/ui/settings/integrations`。
 
 ### 接口轮廓
 
@@ -61,7 +61,7 @@
 
 | 方法 | 路径 | 做什么 | 对齐场景 | 分页参数 |
 |------|------|--------|----------|----------|
-| GET | `/api/integrations` | 全部集成（本期只有钉钉）的探测状态 + 两个任务状态 | 查看集成状态、首页引导 | 无 |
+| GET | `/api/integrations` | 全部集成（本期只有钉钉）的探测状态 + 两个任务状态 | 查看集成状态 | 无 |
 | GET | `/api/integrations/{id}` | 单个集成；未知 id → 404 `未知集成` | 查看集成状态 | 无 |
 | POST | `/api/integrations/{id}/install` | 发起下载 dws（npm 全局安装）；已有任务在跑 → 返回同一个任务 | 下载 dws | 无 |
 | POST | `/api/integrations/{id}/login` | 发起登录钉钉（dws 授权流程）；已有任务在跑 → 返回同一个任务；未下载 dws → 400 | 登录钉钉 | 无 |
@@ -145,6 +145,12 @@
 - **不落库**：`halted` 只在进程内；gateway 重启后按原有「未登录」流程探测（监听起后拿到未登录 → 等待登录 + 30 秒重试），没有登录态就收不到消息。账本（`event_item` / `event_message` / `triage` / `triage_case`）一律不动。
 - **页面**：见 [integrations.page.md](integrations.page.md)「退出登录」按钮与确认弹窗。
 
+### 首页简化修订（2027-01-02）
+
+- **首页不再读取集成状态**：`web/src/pages/HomePage.tsx` 删除 `DingTalkGuide` / `GuideStep`、`listIntegrations` 查询与 `.home-guide*` 样式，只保留 `hello world`；`GET /api/integrations` 与集成页轮询不变。
+- **入口收敛**：钉钉接入只从「设置 → 集成」进入（侧栏设置菜单「平台」组）与事件页来源提示条的「前往平台集成下载 / 登录」；首页引导卡（原 R7）删除。导航调整见 [../home/home.md](../home/home.md)。
+- **退出登录 / 失效提示不变**：`POST /api/integrations/{id}/logout`、`reauth_required`、`AuthStale` 等后端行为与集成页交互不受影响。
+
 ### 运行与部署路径
 
 - **运行路径**：gateway 进程内；`cmd/silphium/gateway.go` 在 `attachEvents` 之后调 `attachIntegrations(srv, cfg, ev)`；`integrations.Service` 不自己起 goroutine 直到有任务发起。gateway 退出（`Server.Start` 的 ctx 取消）时，`integrations.Service.Stop()` 终止进行中的下载 / 登录子进程（由 `Server` 在等待 `eventsDone` 之前或之后调用，最多等 3 秒），避免留下孤儿 `npm` / `dws auth login` 进程。
@@ -154,14 +160,14 @@
 ### 验收对齐与优先级
 
 - 自动化：`go test ./internal/integrations/ -count=1`（解析单测 + 假 npm / 假 dws 的下载、登录、取消、超时、退出登录流程）、`go test ./internal/events/ -count=1`（`SetBin` / `Reconnect` / `HaltForLogout` / `ResumeAfterLogin`）、`go test ./internal/gateway/ -run TestIntegrations -count=1`、`make check`、`npm --prefix web run build`。
-- live 走查：本机没有 npm 时走失败态；本机有 npm 时在页面上真点「下载 dws」（全局安装 `dingtalk-workspace-cli`），再点「登录钉钉」看授权链接出现、取消登录，并检查首页引导随状态变化。
+- live 走查：本机没有 npm 时走失败态；本机有 npm 时在页面上真点「下载 dws」（全局安装 `dingtalk-workspace-cli`），再点「登录钉钉」看授权链接出现、取消登录，并检查集成页状态随下载 / 登录变化。
 - 真实钉钉授权（用户扫码确认）与已登录后的账号字段解析：待用户在页面上完成一次授权后按实样校正，记在 `docs/integrations/acceptance.md`「未做 / 待实测」。
 
 ### 设计对说明交叉验证
 
-- 产品说明每条 R 都能在「接口轮廓」找到对应端点，或在「数据模型与约束」「失败态与边界」找到落点：R1 ↔ 探测 + 缓存；R2 / R3 ↔ `POST install` + 依赖表；R4 / R5 / R6 ↔ `POST login`、`POST login/cancel` + 登录解析 + 超时；R7 ↔ `GET /api/integrations` + 首页；R8 ↔ 只执行固定命令；R9 ↔ 配置复用；R10 ↔ 503 / 404 映射；R11 ↔ `POST logout` + `HaltForLogout` / `ResumeAfterLogin` + 失败态表退出登录各行。
+- 产品说明每条 R 都能在「接口轮廓」找到对应端点，或在「数据模型与约束」「失败态与边界」找到落点：R1 ↔ 探测 + 缓存；R2 / R3 ↔ `POST install` + 依赖表；R4 / R5 / R6 ↔ `POST login`、`POST login/cancel` + 登录解析 + 超时；R8 ↔ 只执行固定命令；R9 ↔ 配置复用；R10 ↔ 503 / 404 映射；R11 ↔ `POST logout` + `HaltForLogout` / `ResumeAfterLogin` + 失败态表退出登录各行。
 - feature 场景每个 Then 都对应具体字段或元素：徽标文字、按钮文案、授权链接 `href`、`install.state` / `login.state`、`installed` / `logged_in` 布尔、`aria-current`、按钮 `disabled`。
-- 页面三层里的类名（`.integrations-*`、`.home-guide*`）与组件层「有什么 / 关键约束」一一对应；样式层只引用既有变量与 4px 刻度。
+- 页面三层里的类名（`.integrations-*`）与组件层「有什么 / 关键约束」一一对应；样式层只引用既有变量与 4px 刻度。
 
 ### 技术不做
 

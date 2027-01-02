@@ -78,6 +78,13 @@ type Service struct {
 
 	rt map[string]*sourceRuntime
 
+	// convs caches conversation_id → 群名 for IM group chats (conversation.go).
+	convs *conversationCache
+	// started is true once Run has begun; single-cid dws lookups only happen
+	// on a live service (unit tests that drive handleLine directly never
+	// shell out to dws).
+	started atomic.Bool
+
 	mu  sync.Mutex
 	ctx context.Context
 	// halted is set by HaltForLogout (the user logged out of DingTalk on this
@@ -114,7 +121,8 @@ func NewService(opts Options) *Service {
 		st: opts.Store, bin: bin,
 		selfID: strings.TrimSpace(opts.SelfOpenID), mailUID: strings.TrimSpace(opts.MailEmailUID),
 		start: start, run: run, now: now, onEvent: opts.OnEvent,
-		rt: make(map[string]*sourceRuntime, len(Sources)),
+		convs: newConversationCache(),
+		rt:    make(map[string]*sourceRuntime, len(Sources)),
 	}
 	for _, src := range Sources {
 		r := &sourceRuntime{source: src}
@@ -155,6 +163,10 @@ func (s *Service) Run(ctx context.Context) {
 			s.mu.Unlock()
 		}
 	}
+	s.started.Store(true)
+	s.loadConversationNames(ctx)
+	s.backfillIMDisplay(ctx)
+	s.backfillMailDetails(ctx)
 
 	for _, src := range Sources {
 		rt := s.rt[src]
@@ -408,6 +420,10 @@ func (s *Service) reconnect(resume bool) {
 			s.mu.Unlock()
 		}
 	}
+	if !s.convs.isLoaded() && s.loadConversationNames(parent) {
+		s.backfillIMDisplay(parent)
+	}
+	s.backfillMailDetails(parent)
 	for _, src := range Sources {
 		rt := s.rt[src]
 		rt.mu.Lock()
@@ -694,6 +710,7 @@ func (s *Service) handleLine(ctx context.Context, rt *sourceRuntime, spec listen
 			s.recordDrop(rt, "邮件事件缺少 message_id")
 			return
 		}
+		ev = s.decorateMail(ctx, raw, ev)
 		s.ingest(ctx, rt, ev)
 	}
 }
@@ -709,6 +726,7 @@ func (s *Service) ingestIM(ctx context.Context, rt *sourceRuntime, ev Event) {
 		return
 	}
 	mentioned := ev.Kind == KindIMGroupAt
+	ev = s.decorateIM(ctx, ev)
 	s.ingestMu.Lock()
 	stored, change, err := s.st.IngestIMMessage(ctx, ev, mentioned, IMSegmentWindow)
 	s.ingestMu.Unlock()

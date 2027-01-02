@@ -125,7 +125,8 @@ flowchart TD
 
 - **聚合键**：私聊按对方（一个聊天对象，`conversation_id` / 发送人 openDingTalkId）；群聊按群（`conversation_id`）。
 - **窗口**：同一会话里，相邻两条消息间隔 ≤ **45 分钟**算同一段——新消息追进当前这段；间隔 > 45 分钟，开新的一段。段在最后一条消息 45 分钟后自然封口（不是操作，只是之后的消息不再追进它）。
-- **段内**：消息按时间排，各自保留发送人、时间、正文、消息 ID（去重仍按消息 ID）；段的事件时间 = 段内最新一条消息的时间；列表标题 = 会话名 + 最新一条摘要 + 条数。
+- **段内**：消息按时间排，各自保留发送人、时间、正文、消息 ID（去重仍按消息 ID）；段的事件时间 = 段内最新一条消息的时间；列表标题按钉钉的会话口径拼：群聊「群名 · 发送人：摘要」、私聊「对方：摘要」，摘要取最新一条消息的首个有效行（去掉 Markdown / HTML 修饰，图片、文件等媒体占位显示为 `[图片]` / `[文件]`），条数用界面的「N 条」徽标显示。
+- **群名从哪来**：dws 的 IM 事件只带 `conversation_id`（群聊是 `cid…==` 的不透明 ID）和发送人显示名，没有群名。事件服务在启动 / 重连时跑一次 `dws chat +conversation-list --page-all --format json` 缓存 `conversation_id → conversationName`，列表没有覆盖的 cid 再单独 `dws chat +conversation-info --group <cid> --format json` 查一次（查不到也记为 miss，避免每条消息都调 dws）；私聊直接用发送人名字作会话名。dws 答不上来（未登录 / 未知 cid）时群聊回退显示「群聊」，下次登录重连后再补。每次启动还按段内最新一条消息回填已有 IM 事件的会话名与标题（幂等），旧事件与新事件口径一致。
 - **@我**：群段里只要有一条消息 @我（含后到的 @我 监听把某条消息升级为 @我），整段类型升为 `im_group_at`；一条都没 @我 时是 `im_group`。
 - **本人消息不入段**：自己发出的消息不入账，也不延长任何一段（R6）。
 - 邮件、OA 审批没有会话聚合：一封邮件一条、一个待审批一条（办结前是 `oa_approval`，办结后标「已办」）。
@@ -172,7 +173,7 @@ flowchart TD
 |------|------|
 | 来源 `source` | `im` / `oa` / `mail` |
 | 类型 `kind` | `im_private` / `im_group_at` / `im_group` / `oa_approval` / `mail` |
-| 标题 `title` | 列表里一句话：会话名（人名或群名）+ 最新一条消息摘要 + 条数（IM 段）/ 审批标题 / 邮件主题 |
+| 标题 `title` | 列表里一句话：IM 段按钉钉会话口径 —— 群聊「群名 · 发送人：摘要」、私聊「对方：摘要」（摘要为清洗过的最新一条消息首行）；OA 审批标题 / 邮件主题。条数由界面「N 条」徽标显示，不写进标题 |
 | 正文 `body` | IM：整段消息列表（每条：发送人、时间、正文、消息 ID）；邮件 / 审批：原文（审批摘要、邮件正文/节选）；过长时截断并标记 |
 | 发送人 `sender` | 展示名 + 来源侧稳定 ID（IM 段取段内每位发送人，列表显示会话名；私聊即对方） |
 | 会话 `conversation` | IM：私聊的对方 / 群聊的群名 + 会话 ID（段的聚合键）；OA 与邮件可为空 |
@@ -226,7 +227,7 @@ flowchart TD
 - **事件监听接口（读 skill 参考，未实跑）**：
   - IM 消息：`dws event +listen-im` 长连接；EventKey 有 `user_im_message_receive_o2o_all`（全部单聊）、`user_im_message_receive_group_all`（全部群消息）、`user_im_message_receive_at`（被 @ 消息）；`-f ndjson` 输出（dws v1.0.74 实测：`+listen-im` 不接受 `--flatten`），stdout 每行一个事件，stderr 为生命周期（有 `[event] ready ...` 行）；SIGTERM 干净退出并自动取消本次新订阅；常见字段 `event_id` / `message_id` / `conversation_id` / `sender` / `sender_open_dingtalk_id` / `content` / `create_time` / `event_time` / `quoted_message` 等。
   - OA 审批：`dws event consume user_oa_approval_task_created|task_redirected|task_finished ... --flatten -f ndjson` 长连接；用当前用户 OAuth 登录态；范围是该 OAuth 用户相关的全部 OA 事件（不需要审批人参数）；另有 `instance_started/cc/terminated/finished`。
-  - 新邮件：`dws event consume user_mail_message_created --email-uid <emailUid> --flatten -f ndjson`；`emailUid` 从 `dws mail mailbox list --format json` 取；同一事件里 `email` 是收信地址、`message_id` 是邮件稳定 ID。
+  - 新邮件：`dws event consume user_mail_message_created --email-uid <emailUid> --flatten -f ndjson`；`emailUid` 从 `dws mail mailbox list --format json` 取；同一事件里 `email` 是收信地址、`message_id` 是邮件稳定 ID。**2027-01-02 真实新邮件实测（kube，dws v1.0.73）**：`--flatten` 输出只有 `email`、`email_uid`、`message_id`（`stableMimeId`），**没有**主题 / 发件人 / 正文，只靠事件会把每封邮件都记成标题「新邮件」、发送人 / 正文为空；内容要补一次 `dws mail message get --email <email> --id <message_id> --format json`，返回 `{"success":"true","message":{…}}`，`message` 含 `subject`、`from:{name,email}`、`markdownBody`（无 `body` 字段；纯文本邮件才有 `body`）、`receivedDateTime`、`bodyHasMore`；`from.name` 为空时用 `from.email`。
   - 发给本人：`dws chat +messages-send --as user --open-dingtalk-id <本人 openDingTalkId> --text ... --yes`（身份矩阵：`user` 身份可发 `direct-open-dingtalk-id`，支持 text / markdown）；非交互环境必须带 `--yes`，否则 dws 以 exit 3 要求确认（2027-01-01 真实私聊事件实测）；0.13.7 起不再调用此写命令。
   - skill 约定：仅要求监听、记录、分析时，不向事件来源自动发送回复或占位卡（与 R7 一致）。
 - **待实测**：dws 安装与登录；`+listen-im` 能否在同一进程订阅 o2o_all + group_all + at 三类；OA / 邮件事件在本账号能否订阅；给自己发通知的确切参数；三类事件的实际字段样例。
@@ -254,6 +255,13 @@ flowchart TD
 - **接口**：`Event` JSON 加 `message_count`（int）；仅 `GET /api/events/items/{id}` 再加 `messages`（`[{sender_name, sender_id, body, occurred_at, mentioned}]`，按时间升序，从 `event_message` 读）。列表不返回 `messages`。列表 `q` 除标题 / 正文 / 发送人 / 会话名外，再匹配段内任意消息：`type::string(id) IN (SELECT VALUE event_id FROM event_message WHERE string::lowercase(body) CONTAINS $q OR string::lowercase(sender_name) CONTAINS $q)`。其余接口形状不变。
 - **页面**：见 [events.page.md](events.page.md) 的列表行条数、详情整段消息。
 - **验收**：A16–A20 由 `internal/events` 单测（45 分钟窗口、跨窗新段、群升级、去重、本人不回段、`ClearLegacyLedger` 只清一次）与真库集成测试 + 页面核对覆盖。
+
+### 新邮件内容补全（2027-01-02）
+
+- **背景**：见「调研与实测」新邮件条——dws 新邮件事件的 `--flatten` 输出只有 id 与收信地址，`normalizeMail` 本来就支持 `subject` / `from` / `summary` 等字段，但真实事件里没有这些字段。
+- **入账时补全**（`internal/events/mail.go` `decorateMail`）：`handleLine` 的 `mail` 分支在 `normalizeMail` 之后，若事件仍缺标题（「新邮件」）/ 发送人 / 正文，且服务已启动、事件带 `email`，用 10 秒超时调 `dws mail message get --email <email> --id <message_id> --format json`，把 `subject` / `from`（对象取 `name`，空则 `email`）/ `body`（空则 `markdownBody`）填进事件后再入账（研判看到的是带内容的邮件）；任何失败只打日志、保持原样入账为「新邮件」。标题超长按 `MaxTitleRunes` 截断，正文按 `MaxBodyBytes` 截断并置 `body_truncated`；无主题时标题取正文第一行。
+- **启动回填**（`backfillMailDetails`）：服务启动与重新登录后，对 `source='mail'` 且标题为「新邮件」或发送人 / 正文为空的行逐条查详情并写回 `title` / `body` / `body_truncated` / `sender_name`（幂等，已带内容的不再选中）；失败跳过，下次启动再试。
+- **验收**：单测 `mail_test.go`（真实详情形状解析、纯文本 `body` 优先、`from.email` 回退、`success=false` / 缺 `message`、参数断言、补全后保留邮箱字段与时间、失败与未启动不改事件、已带内容不查 dws、无主题取正文首行、标题截断）；kube 实测见 `docs/events/acceptance.md`。
 
 ### 选型结论
 
@@ -291,11 +299,11 @@ flowchart TD
 - **稀疏触发**：产品说明有页面（一页、职责与关键操作已写），不算稀疏；仍按 ct-ui 主动补全页面形态、空态与失败态（见 [events.page.md](events.page.md)），不留「前端再说」。
 - **美化底线（至少不丑）**：一页（`/ui/events`）；沿用现有 Web UI 的暗 / 亮主题与面板、边框、圆角（`.access-*` 同款）；字号层次 20 / 16 / 14 / 13 / 12；文本左对齐；空态（无事件 / 筛完为空 / 未选中）与失败态（吐司 + 来源卡原因文字）可见；窄窗 ≤ 960px 单列叠放。
 - **文案口径**：界面自解释、不写说明书旁白（照抄说明）。
-- **布局要点**：仅 PC；>960px 主区左右双栏（左列工具条+列表、右列详情卡，左列 sticky），≤960px 单列上下；来源状态区 `auto-fit minmax(220px,1fr)` 自然折行。
+- **布局要点**：仅 PC；>960px 主区左右双栏（左列工具条+列表、右列详情卡，左列 sticky），≤960px 单列上下；来源状态收成事件列表头「事件」旁的轻量状态按钮，点开浮层看三源详情与暂停 / 恢复。
 - **页面三层（有页面才写，顺序固定）**：事件页见 [events.page.md](events.page.md)。
 - **对等多榜/长列表（须选型）**：本期无多榜（只有一份事件时间线）。
 - **长列表加载（须选型）**：事件列表用「加载更多」游标翻页（`before` + `limit=50`）；理由：事件持续增长、按事件时间倒序、只需往回看几屏；不做页码跳页（没有跳到第 N 页的需求），不做触底无限滚动（避免误触，翻页可控）。
-- **布局自检**：一屏只有一份列表 + 一份详情，来源状态区是三张小卡，不挤占；加载方式匹配体量。
+- **布局自检**：一屏只有一份列表 + 一份详情，来源状态默认只占「事件」行旁一个文字按钮，不挤占；加载方式匹配体量。
 - **排版形态（不留给前端猜）**：一组事件用**列表**（每行：未读点 + 类型徽标 + 标题 + 发送人 / 会话 + 时间；浅色横向细线分隔，紧凑密度，文本左对齐，时间右对齐）；详情用**卡片**（元信息 key-value 行 + 正文块）；筛选在列表上方工具条；行尾无 chevron，整行可点；已选行高亮。
 - **控件形态（不留给前端猜）**：筛选放工具条一行——状态是独立按钮组（胶囊，`.access-filter` 同款，`aria-pressed`），来源与类型是下拉，关键字是搜索框（防抖 300ms）；已应用筛选直接显示在控件上；「清除筛选」只在筛完为空时出现；已读 / 忽略是详情卡头部的文字按钮，不放列表行里（避免每行两个按钮的噪声）；列表行内不放图标按钮。
 
@@ -311,7 +319,7 @@ flowchart TD
 
 | 页面/视图 | 路由或入口 | 职责 | 关键操作 | 多榜布局（模式 + 理由） | 列表加载（策略 + 理由） |
 |-----------|------------|------|----------|--------------------------|--------------------------|
-| `/ui/events` 事件 | 左侧栏「事件」（`AppShell.tsx`，放在「项目」之后），路由 `to="/events"` | 钉钉私聊 / 群聊（含 @我）、待我审批、新邮件按事件时间倒序收在一页：来源状态、筛选搜索、列表、详情、已读 / 忽略、来源暂停 / 恢复 | 筛选、搜索、打开详情、标已读 / 取消已读、忽略 / 取消忽略、暂停 / 恢复来源、加载更多 | 无多榜 | 「加载更多」游标翻页，每页 50（翻页） |
+| `/ui/events` 事件 | 左侧主菜单只有「事件」一项（`AppShell.tsx`，路由 `to="/events"`；0.16.0 首页简化后主菜单只留事件，见 [../home/home.md](../home/home.md)） | 钉钉私聊 / 群聊（含 @我）、待我审批、新邮件按事件时间倒序收在一页：来源状态、筛选搜索、列表、详情、已读 / 忽略、来源暂停 / 恢复 | 筛选、搜索、打开详情、标已读 / 取消已读、忽略 / 取消忽略、暂停 / 恢复来源、加载更多 | 无多榜 | 「加载更多」游标翻页，每页 50（翻页） |
 
 ### 接口轮廓
 
@@ -393,9 +401,9 @@ Schema 迁移：`schema/0034_events.surql`（新表，无已有行，字段带�
 | events 服务未挂载（`[events].enabled=false`） | 页面提示「事件服务未启用」；接口吐司 | 503 + `{"error":"事件服务未启用"}` |
 | 空列表 | 空态「还没有事件」 | 200 + `items: []` |
 | 筛完为空 | 「没有符合条件的事件」+ 清除筛选 | 200 + `items: []` |
-| dws 未安装 | 来源卡：已断开 + 「未找到 dws 可执行文件（检查 [events].dws_bin）」；提示条 | 监听不启动，状态记在内存 |
-| dws 未登录 / 登录失效 | 来源卡：等待登录 + 「在终端运行 dws auth login」；提示条 | 子进程退出 → 识别为等待登录，30 秒后重试 |
-| 监听进程意外退出 | 来源卡：已断开 + 最后一行 stderr | supervisor 退避重启：2s → 5s → 10s → 30s 封顶 |
+| dws 未安装 | 来源状态按钮「来源异常 · N」；浮层顶部提示行 + 「前往平台集成下载」链接；来源行：已断开 + 「未找到 dws 可执行文件（检查 [events].dws_bin）」 | 监听不启动，状态记在内存 |
+| dws 未登录 / 登录失效 | 来源状态按钮「来源待处理 · N」；浮层顶部提示行 + 「前往平台集成登录」链接；来源行：等待登录 + 「在终端运行 dws auth login」 | 子进程退出 → 识别为等待登录，30 秒后重试 |
+| 监听进程意外退出 | 来源状态浮层：已断开 + 最后一行 stderr | supervisor 退避重启：2s → 5s → 10s → 30s 封顶 |
 | 旧版通知失败（历史） | 事件详情：失败 + 原因 | `notify_state='failed'`、`notify_error` |
 | 重复推送 | 页面无变化 | 唯一索引挡住，不重复入账 |
 | 缺 `external_id` 的推送 | 页面无变化 | 不入账；`event_source.dropped_count+1`、`last_drop` 记前 120 字 |

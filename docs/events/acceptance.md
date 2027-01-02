@@ -124,8 +124,72 @@
 - **测试**：`TestServiceDwsFlowIntegration` 改为断言所有事件 `NotifyState == NotifyNotSent`、无通知发生，并新增 self-sender 消息被忽略的用例；删除 `TestNotifyText` / `TestNotifyRequiresSelfID` / `TestDwsNotifierSendsToSelf` 与 `fakeNotifier`。`go test ./internal/events/ -count=1` 与 `SILPHIUM_TEST_ENDPOINT=ws://127.0.0.1:20180 go test ./internal/events/ -count=1 -run Integration` PASS。
 - **仍待实测**：真实 @我、OA 待审批创建、新邮件事件入账（OA 监听当前只收到 2 条办结事件、无对应待审批，被记为丢弃：`last_drop = OA 办结事件未找到对应待审批事件`）。
 
+## 2027-01-02 · 0.16.0 事件页来源状态收进列表头按钮
+
+- 构建与部署：`./scripts/update-local.sh` OK（gateway 重启，`/health` ok，嵌入 UI 资源与 `web/dist` 一致）。
+- live 页面（`playwright-cli`，1440×900）：事件列表头「事件」旁显示轻量按钮「来源异常 · 1」（圆点 + bad 色，对应当时一个来源等待登录）；页面顶部不再有三张来源大卡。
+- 点开浮层：`role="dialog"`「来源状态」列出 钉钉 IM（已连接）/ OA 审批（等待登录）/ 新邮件（已断开 + 原因），各带最近事件时间与「暂停」按钮；Esc 收起且焦点回到按钮；点浮层外收起。
+- 窄屏（420×820）：按钮留在「事件」行内，浮层宽度随视口夹紧，三行内容在视口内可见。
+- `bun run typecheck` 通过；未实际点「暂停 / 恢复」（会改动本机真实监听状态），接口与旧卡片共用同一 mutation，仅 `disabled` 改为按来源判断。
+
+## 2027-01-02 · 0.16.0 事件页桌面分栏与紧凑筛选条
+
+- 布局（1440×900，`playwright-cli` 量 `getBoundingClientRect`）：`.events-layout` 为单一外框（top 137、高 740、宽 1336），底边 877，主滚动区 `scrollHeight == clientHeight`（无整页竖滚）；左栏 400 + 1px 分割线 + 右栏 934；列表与详情各自内部滚动（`overflow-y:auto`）。
+- 筛选条：两行 28px 控件（分段「全部 / 未读 / 已读 / 已忽略」+ 搜索框；来源 / 类型 / 研判三个下拉），删掉外框卡片后高度由约 175px 降到 70px；选中来源与类型后末尾出现「清除」，点它恢复全部。
+- 列表：19 条事件为 1px 细线分隔的密集行（双行行高约 61.7px，改前卡片 + 7px 缝约 75px）；hover、选中行（accent-soft + 2px 内强调条）、详情在右栏滚动均实测截图确认；未读点在浅色主题下颜色显示正常。
+- 窄屏（420×820）：无横向溢出（`scrollWidth == innerWidth == 420`），工作区改单列、高度放开（1557），列表 `max-height:480px` 内滚。
+- 规格与设计整理：`docs/spec/events/events.page.md`、`events.feature.md` 同步；新增 `docs/design/desktop-style.md`（原生桌面风格约定：线条清晰、排版合理）并在 `frontend-layout.md` 互链。
+
+## 2027-01-02 · 0.16.0 事件页顶部改为桌面窗口工具栏
+
+- 结构：去掉独立 `PageHeader` 与左栏筛选条，工具栏 `.events-topbar` 跨两栏贴在 `.events-layout` 顶部；1440×900 实测工具栏单行 43px，工作区 top 16 / 高 852 / bottom 868，主滚动区 `scrollHeight == clientHeight == 900`（整页无竖滚）；1024×768 工具栏折成 2 行 77px，工作区仍贴合视口（720px，bottom 736），无横向溢出。
+- 工具栏内容实测：标题「事件」+ 问号；分段「全部 / 未读 / 已读 / 已忽略」；三个下拉（修掉 `.input{width:100%}` 把 select 撑到 809px 的问题，改 `width:auto` 后各约 88–110px）；搜索框（`max-width:420px`）；右侧「未读 15 · 来源异常 · 1 · 设置」。选来源 + 研判后出现「清除」，点击恢复全部（清除后行数回到 7，其余在「加载更多」）。
+- 来源状态按钮移到工具栏右侧：浮层改为靠右对齐（1440 宽：x 1012–1332，宽 320，不越界）；`needDws` 时浮层顶部出现提示行「未找到可用的 dws…」+「前往平台集成下载」链接，原整行琥珀色提示条已移除。
+- 窄屏 420×820：工具栏折成 3 组（标题 + 分段 / 三个下拉 + 搜索 / 未读 · 来源异常 · 设置），`scrollWidth == innerWidth == 420`；浮层改为相对工具栏 `left:8px; right:8px`（x 77–399，宽 322，bottom 588 < 820）。
+- `bun run typecheck`、`python3 scripts/check_page_layout.py`（已扩展认可窗口工具栏）通过；`./scripts/update-local.sh` 构建部署成功。
+
+## 2027-01-02 · 0.16.0 事件页改为一体化桌面布局（去卡片外框）
+
+- 外壳：`.page.events-page` 外边距归零（`padding:0`），`height:100dvh`；侧栏右侧投影改为 1px `var(--border)` 实线（`app-flush` 只在事件路由挂）。1440×900 实测：工作区 x 56→1440、y 0→900，`layout` 边框 0px、圆角 0px，主滚动区 `scrollHeight == clientHeight == 900`，无横向滚动。
+- 分栏：工具栏贴窗口顶 47px（跨两栏），左栏 x 56→456（400px，背景 `--pane-list` `#171715`），右栏 x 456→1440（`var(--panel)`），中间 1px 线；列表行整幅满宽（padding 11px 14px、圆角 0），列表头显示当前视图（全部事件 / 15 条，切到未读变「未读」）。
+- 详情：头栏吸顶 —— 详情滚动 400px 后头栏 `top == 47`（正好在工具栏下沿）；正文去掉卡片边框与 420px 内高，按文档随详情一起滚；元信息 / 正文 / 研判限宽 900px；研判区仍以 1px 上分隔线与正文分开。
+- 亮色主题实测：侧栏 `#efeee8`、列表栏 `#f6f5f0`、详情 `#fff`，细线分栏清晰、无外框。
+- 1024×768：工具栏单行 47px（三个下拉收到 120px 内后不再折行），左栏 400px + 右栏 568px，工作区仍贴合视口（768）。
+- 420×820：工具栏折成 3 组 149px 并吸顶，单列（工具栏 → 列表 max-height 480 内滚 → 详情），`scrollWidth == innerWidth == 420`；详情头栏取消吸顶并满幅出血；点选事件后 `scrollIntoView` 让详情头落在吸顶工具栏下方（`scroll-margin-top:152px`）。
+- `bun run typecheck`、`python3 scripts/check_page_layout.py` 通过；`./scripts/update-local.sh` 构建部署成功。
+
+## 2027-01-02 · 0.16.0 窄窗（Alma 侧栏预览）不再整页长滚动
+
+- 现象：在 Alma 侧栏里看 `/ui/events`（约 736×790），点开一封长邮件后整个页面能向下滑很长一段（实测 `scrollHeight` 4179–4729px）。
+- 根因：`@media (max-width:960px)` 把外壳改回 `height:auto; overflow:visible`、`.events-layout{flex:none;height:auto;overflow:visible}`、详情 `overflow:visible`，单列内容（列表 + 整篇详情）全铺进文档流，整页跟着滚。
+- 改动（`web/src/styles.css` 响应式块）：外壳保持 `height:100dvh; overflow:hidden`；单列 `grid-template-rows:auto auto minmax(0,1fr)`，`.events-main-col{max-height:min(480px,38dvh)}` 列表内滚；详情占 `1fr` 由 `.events-detail-card{overflow-y:auto}` 内滚、头栏保持吸顶（左右 -16px / 上下 14px 12px 对齐内边距）；去掉 `sticky` 工具栏、`scroll-margin-top` 与详情 `overflow:visible` 旧规则；≤760px 只保留内边距 14px 覆盖。
+- 实测（本机 `update-local.sh` 后，Playwright 选中最长一封邮件）：736×790 → `docSH = 790 = innerHeight`、`docSW = 736`、列表 `clientHeight 234 / scrollHeight 473`、详情 `clientHeight 379 / scrollHeight 3739`，详情顶 411 底 790；420×820、900×800、960×700、961×700、1280×720、1440×900 均 `docSH == innerHeight`、无横向溢出。`bun run typecheck`、`scripts/check_page_layout.py` 通过。
+
+## 2027-01-02 · 0.16.0 事件页工具栏去掉「设置」入口
+
+- 右上角「设置」按钮（齿轮 + 文字，指向 `/settings/models`）已删除，`.events-topbar-link` 相关 4 条样式一并移除；设置改由侧栏左下角常驻入口进入，不再重复。
+- 来源状态浮层里的「前往平台集成下载 / 登录」链接保留（`/settings/integrations`），弹层内的可操作提示不受影响。
+- 1440×900 实测工具栏右侧只剩「未读 15 · 来源异常 · 1」，工具栏仍单行 47px，无溢出。
+
+## 2027-01-02 · 0.16.0 IM 事件标题按钉钉口径显示用户 / 群组名
+
+- 根因：dws IM 载荷只有 `conversation_id`（群聊是 `cid…==`）与发送人显示名，`conversation_name` 回退成 cid，列表元信息直接显示 cid；`title` 只是消息首个原始行（带 `#### <font …>` / `[图片消息](mediaId=…)`），没有会话名与发送人。
+- 改动：新文件 `internal/events/conversation.go` —— 群名解析缓存（启动 / 重连 `dws chat +conversation-list --page-all`，未覆盖 cid 用 `chat +conversation-info --group` 单查并记 miss）；摘要清洗 `summaryFromBody`（去 HTML / Markdown、媒体占位 `[图片]` / `[文件]` / `[语音]` / `[视频]` / `[表情]`、跳过空行与 `---`）；标题拼装 `composeIMTitle`（群聊「群名 · 发送人：摘要」、私聊「对方：摘要」，总长 120 字内）；启动幂等回填 `backfillIMDisplay`（按段内最新一条消息重算会话名与标题）；`store.IngestIMMessage` 追加消息时刷新 `conversation_name`。前端列表对 IM 不再在元信息重复显示会话名 / 发送人。
+- 单测：`TestSummaryFromBody`、`TestComposeIMTitle`、`TestFetchConversationListParsesNames`、`TestFetchGroupTitleParsesInfo`；集成：`TestIngestIMDingTalkDisplayIntegration`（群消息 → 群名 +「悦派对线下告警 · 小普：💔IDRAC 硬盘状态危急」；私聊 →「邮箱助手：[图片]」）。`SILPHIUM_TEST_ENDPOINT=ws://127.0.0.1:20180 go test ./internal/events/` 全通过。
+- 真实数据（kube，59 条旧 IM 事件）：重启后 13 个群 cid 全部由 `conversation-list` 解析为群名，例如「悦派对线下告警 · 小普：S2 - Recovered - 机器负载-内存较高，请关注」「麻将线下服务器告警 · 线下告警：S1 - Triggered - 磁盘需要清理了-利用率达到92%」「监控测试--警告 · Monitor：[图片]」；私聊「邮箱助手：monitor」；消息串「邮箱助手：阿里云计算」带 8 条徽标。重启后三个来源 5 个监听 connected。
+- 本地（dws 等待登录）：`conversation-list` 失败时不阻塞，7 条旧群事件回填为「群聊 · 小普：S2 - Triggered - 机器负载-内存较高，请关注」等，未登录重连后再补真实群名。
+
+## 2027-01-02 · 0.16.0 新邮件补全主题 / 发件人 / 正文
+
+- 现象（kube `/ui/events`）：真实新邮件事件全部显示标题「新邮件」、发送人空、正文空，会话名只有收信地址；账本里 `external_id` = `message_id`、`conversation_id` = `email_uid` 都正常。
+- 根因：`dws event consume user_mail_message_created --flatten` 的真实载荷只有 `email` / `email_uid` / `message_id`（dws 参考文档也这么写），没有 `subject` / `from` / `summary`，`normalizeMail` 的字段候选全部落空，走了「新邮件」回退。
+- 真实详情形状（kube `dws mail message get --email huyi@enjoypartytime.com --id <message_id> --format json`）：`{"success":"true","message":{"subject":"[报警恢复] 应用分组<all-monitor><DiskUsage> 报警恢复 …","from":{"email":"monitor@monitor.aliyun.com","name":"阿里云计算"},"markdownBody":"阿里云监控通知\n\n…","receivedDateTime":"2027-01-01T23:41:00Z","bodyHasMore":false,…}}`——5 封均为 `markdownBody`、无 `body` 字段。
+- 改动：`internal/events/mail.go`（`parseMailDetail` / `fetchMailDetail` / `decorateMail` / `backfillMailDetails`）；`handleLine` 的 mail 分支在 `normalizeMail` 后补全再入账（dws 失败退回「新邮件」）；`store.MailEventsForBackfill` / `UpdateEventMailDetail`；服务启动与重新登录后回填旧邮件；`normalizeMail` 的「新邮件」常量收为 `mailFallbackTitle`。
+- 单测：`mail_test.go` 6 个（真实详情形状、纯文本 `body` 优先与 `from.email` 回退、命令参数、补全保留邮箱字段与时间、失败 / 未启动 / 已带内容不查 dws、无主题取正文首行与标题截断）；`go test ./internal/events/` 全通过（含既有 IM / OA / 鉴权 / 重连用例）。
+- kube 实测（0.16.0，旧二进制备份 `silphium.bak-0.16.0-20270102-0930`）：重启后启动回填把账本里 15 封旧邮件全部补全（`title = '新邮件'` 0 条、`body = ''` 0 条）；`/api/events/items?source=mail` 返回如标题「[报警恢复] 应用分组<all-monitor><DiskUsage> 报警恢复 ，影响haochang-master等1个实例」、发送人「阿里云计算」、正文 1610 字符；三个来源 connected。新到的真实邮件走同一条 `fetchMailDetail` / `applyMailDetail` 链路（入账前补全），待下一封真实新邮件到达时复核。
+
 ## 未做 / 待实测
 
-- **真实 dws 事件**：已实测 `im_group` / `im_private` 入账与本人消息回声过滤；仍待真实 @我、OA 待审批创建、新邮件事件入账并据实样复核 `internal/events/normalize.go` 字段候选。dws 通知已按用户反馈停用（0.13.7），不再验证发送。
+- **真实 dws 事件**：已实测 `im_group` / `im_private` 入账与本人消息回声过滤、新邮件事件入账（15 封真实邮件已按实样补全主题 / 发件人 / 正文，见上文 2027-01-02 节）；仍待真实 @我、OA 待审批创建、以及补全上线后下一封真实新邮件到达时复核。dws 通知已按用户反馈停用（0.13.7），不再验证发送。
 - **页面交互逐项点验**：标已读 / 取消已读 / 忽略 / 取消忽略 / 加载更多 / 窄窗（≤960px）单列滚动，本次只做了接口测试与静态页面检查（live 账本为空，没有可点的事件）。
 - 侧栏未读角标、批量已读、逐条推送 / 通知规则配置均为「不做」项，未实现。

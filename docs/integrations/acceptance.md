@@ -88,3 +88,9 @@
 - 探测：dws / npm 查找覆盖 nvm 目录（`TestNvmConfigDWSDiscovery`、`TestNvmDWSInHomeNvm`、`TestFindNpmPrefersNvmOverSystem`、`TestWithBinOnPath`）；npm 失败原因取 `Error:` 行（`TestNpmFailureLine`）。
 - doctor：schema 必查表 / 索引补上 0036 新增项（`TestRequiredIndexesExistAfterMigrations`）。
 - 自动化（全过）：以上用例 + `TestAuthStaleFollowsListenerAuthFailure`、`TestReauthRequiredAllowsLoginOverStaleStatus`；`make check`、`make check-ui`。
+
+## 首页简化修订（2027-01-02，随 0.16.0，未发布）
+
+- 规格：`integrations.md` 原 R7 划掉 + 开发设计「首页简化修订」、`integrations.feature.md` 首页场景改为「首页不再显示钉钉引导卡」、`integrations.page.md` 去掉首页引导三层；导航调整见 [../home/acceptance.md](../home/acceptance.md)。
+- 实现：`web/src/pages/HomePage.tsx` 只留 hello world（删 `DingTalkGuide` / `GuideStep`、`listIntegrations` 查询与相关导入）；`web/src/styles.css` 删除 `.home-page-guide` / `.home-guide*`。
+- 实看：`/ui/` 不请求 `/api/integrations`、无引导卡；`/ui/settings/integrations` 集成卡正常；后端零改动。

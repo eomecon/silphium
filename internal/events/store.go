@@ -471,12 +471,13 @@ func (s *Store) IngestIMMessage(ctx context.Context, ev Event, mentioned bool, w
 				rows, err = store.QueryMany[eventRow](ctx, s.db,
 					`UPDATE type::record($id) SET message_count = message_count + 1, kind = $kind,
 						title = $title, body = $body, body_truncated = $truncated,
-						sender_name = $sn, sender_id = $sid, occurred_at = $at, status = 'unread'
+						sender_name = $sn, sender_id = $sid, conversation_name = $cn,
+						occurred_at = $at, status = 'unread'
 					 RETURN AFTER;`,
 					map[string]any{
 						"id": seg.ID, "kind": kind, "title": ev.Title, "body": ev.Body,
 						"truncated": ev.BodyTruncated, "sn": ev.SenderName, "sid": ev.SenderID,
-						"at": msgAt,
+						"cn": ev.ConversationName, "at": msgAt,
 					})
 			} else {
 				rows, err = store.QueryMany[eventRow](ctx, s.db,
@@ -550,6 +551,70 @@ func (s *Store) findMessage(ctx context.Context, source, externalID string) (mes
 		return messageRow{}, false, nil
 	}
 	return rows[0], true, nil
+}
+
+// IMEventsForBackfill returns every IM event row (without triage decoration)
+// for the display backfill (conversation name + composed title).
+func (s *Store) IMEventsForBackfill(ctx context.Context) ([]Event, error) {
+	rows, err := store.QueryMany[eventRow](ctx, s.db,
+		`SELECT * FROM event_item WHERE source = 'im' ORDER BY occurred_at DESC;`, nil)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Event, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.event())
+	}
+	return out, nil
+}
+
+// LatestIMMessage returns the newest message of an IM conversation segment.
+func (s *Store) LatestIMMessage(ctx context.Context, eventID string) (Message, bool, error) {
+	rows, err := store.QueryMany[messageRow](ctx, s.db,
+		`SELECT * FROM event_message WHERE event_id = $id ORDER BY occurred_at DESC LIMIT 1;`,
+		map[string]any{"id": eventID})
+	if err != nil || len(rows) == 0 {
+		return Message{}, false, err
+	}
+	r := rows[0]
+	return Message{
+		SenderName: r.SenderName, SenderID: r.SenderID, Body: r.Body,
+		OccurredAt: r.OccurredAt, Mentioned: r.Mentioned,
+	}, true, nil
+}
+
+// UpdateEventDisplay rewrites the display fields (conversation_name, title)
+// of one event; used by the IM display backfill.
+func (s *Store) UpdateEventDisplay(ctx context.Context, id, convName, title string) error {
+	_, err := store.QueryMany[eventRow](ctx, s.db,
+		`UPDATE type::record($id) SET conversation_name = $cn, title = $title RETURN AFTER;`,
+		map[string]any{"id": id, "cn": convName, "title": title})
+	return err
+}
+
+// MailEventsForBackfill returns mail events whose content is still missing
+// (title 「新邮件」 or empty sender / body) for the mail detail backfill.
+func (s *Store) MailEventsForBackfill(ctx context.Context) ([]Event, error) {
+	rows, err := store.QueryMany[eventRow](ctx, s.db,
+		`SELECT * FROM event_item WHERE source = 'mail' AND (title = $fallback OR sender_name = '' OR body = '') ORDER BY occurred_at DESC;`,
+		map[string]any{"fallback": mailFallbackTitle})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Event, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.event())
+	}
+	return out, nil
+}
+
+// UpdateEventMailDetail rewrites the content fields (title, body, sender_name)
+// of one mail event; used by the mail detail backfill.
+func (s *Store) UpdateEventMailDetail(ctx context.Context, id, title, body string, truncated bool, senderName string) error {
+	_, err := store.QueryMany[eventRow](ctx, s.db,
+		`UPDATE type::record($id) SET title = $title, body = $body, body_truncated = $truncated, sender_name = $sender RETURN AFTER;`,
+		map[string]any{"id": id, "title": title, "body": body, "truncated": truncated, "sender": senderName})
+	return err
 }
 
 // LegacyMarkerKey marks the one-off IM aggregation legacy-ledger wipe.

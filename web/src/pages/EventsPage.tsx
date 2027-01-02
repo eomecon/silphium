@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   getEvent,
   listEventSources,
@@ -16,7 +16,6 @@ import { InlineMarkdown, Markdown } from "../components/Markdown";
 import { EventTriage, triageListStateLabel, triageListStateTone } from "../components/EventTriage";
 import { useToast } from "../components/Toasts";
 import { fmtDateTime } from "../constants";
-import { PageHeader } from "../components/PageHeader";
 import { Tooltip } from "../components/Tooltip";
 
 const SOURCE_LABELS: Record<string, string> = { im: "钉钉 IM", oa: "OA 审批", mail: "新邮件" };
@@ -74,7 +73,7 @@ const STATE_TONE: Record<string, string> = {
   connected: "good",
   waiting_login: "warn",
   disconnected: "bad",
-  paused: "warn",
+  paused: "",
 };
 
 const STATE_TIPS: Record<string, string> = {
@@ -95,6 +94,136 @@ function useDebouncedValue<T>(value: T, delayMs: number): T {
     return () => window.clearTimeout(timer);
   }, [value, delayMs]);
   return debounced;
+}
+
+function summarizeSources(sources: EventSourceStatus[]): { tone: "good" | "warn" | "bad"; label: string; tip: string } {
+  const disconnected = sources.filter((s) => s.state === "disconnected").length;
+  const attention = sources.filter((s) => s.state === "waiting_login" || s.state === "paused").length;
+  if (disconnected > 0) {
+    return { tone: "bad", label: `来源异常 · ${disconnected}`, tip: "有来源已断开，点开查看原因" };
+  }
+  if (attention > 0) {
+    return { tone: "warn", label: `来源待处理 · ${attention}`, tip: "有来源等待登录或已暂停，点开查看" };
+  }
+  return { tone: "good", label: "来源正常", tip: "三个来源都已连接，点开查看详情或暂停" };
+}
+
+function SourceStatusButton({
+  sources,
+  pendingSource,
+  needDws,
+  needLogin,
+  onToggle,
+}: {
+  sources: EventSourceStatus[];
+  pendingSource: string;
+  needDws: boolean;
+  needLogin: boolean;
+  onToggle: (source: string, paused: boolean) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuId = useId();
+  const summary = summarizeSources(sources);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [open]);
+
+  const close = () => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
+
+  return (
+    <div className="events-source-status" ref={rootRef}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className={`events-source-btn ${summary.tone}`}
+        title={summary.tip}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={menuId}
+        onClick={() => setOpen((value) => !value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && open) {
+            event.stopPropagation();
+            close();
+          }
+        }}
+      >
+        <span className="events-source-dot" aria-hidden="true" />
+        <span>{summary.label}</span>
+        <span className="events-source-caret" aria-hidden="true" />
+      </button>
+      {open && (
+        <div
+          id={menuId}
+          className="events-source-pop"
+          role="dialog"
+          aria-label="来源状态"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              close();
+            }
+          }}
+        >
+          {needDws && (
+            <div className="events-source-hint" role="status">
+              <span>
+                未找到可用的 dws：安装 <code>dingtalk-workspace-cli</code>，并确认 <code>[events].dws_bin</code> 指向可执行文件。
+              </span>
+              <Link to="/settings/integrations" className="events-source-hint-link">
+                前往平台集成下载
+              </Link>
+            </div>
+          )}
+          {needLogin && (
+            <div className="events-source-hint" role="status">
+              <span>
+                dws 等待登录：在终端运行 <code>dws auth login</code>，或在平台集成页点「登录钉钉」，登录后来源会自动重连。
+              </span>
+              <Link to="/settings/integrations" className="events-source-hint-link">
+                前往平台集成登录
+              </Link>
+            </div>
+          )}
+          {sources.map((s) => (
+            <div key={s.source} className="events-source-row">
+              <div className="events-source-head">
+                <span className="events-source-name">{SOURCE_LABELS[s.source] ?? s.source}</span>
+                <Tooltip content={STATE_TIPS[s.paused ? "paused" : s.state] ?? s.state}>
+                  <span className={`badge ${STATE_TONE[s.state] ?? ""}`}>{STATE_LABELS[s.state] ?? s.state}</span>
+                </Tooltip>
+              </div>
+              {s.detail && <div className="events-source-detail">{s.detail}</div>}
+              <div className="events-source-foot">
+                <span className="events-source-time">
+                  {s.last_event_at ? `最近事件 ${fmtDateTime(s.last_event_at)}` : "还没有事件"}
+                </span>
+                <button
+                  type="button"
+                  className="events-source-toggle"
+                  onClick={() => onToggle(s.source, !s.paused)}
+                  disabled={pendingSource === s.source}
+                >
+                  {s.paused ? "恢复" : "暂停"}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function notifyLabel(ev: EventItem): string {
@@ -200,6 +329,8 @@ export function EventsPage() {
   );
   const hasFilter =
     q !== "" || sourceFilter !== "" || kindFilter !== "" || triageFilter !== "" || statusFilter !== "active";
+  const filterActive =
+    sourceFilter !== "" || kindFilter !== "" || triageFilter !== "" || statusFilter !== "active";
 
   const clearFilters = () => {
     setStatusFilter("active");
@@ -218,40 +349,6 @@ export function EventsPage() {
 
   return (
     <section className="page events-page">
-      <PageHeader
-        title="事件"
-        desc={<>
-            钉钉私聊、群聊（含 @我）、待我审批的 OA 与新邮件实时入账；只积累查阅，不逐条推送到钉钉。新事件会先研判，由你决定采纳、纠正或忽略；采纳后点「发送答复」才会回到原会话。
-        </>}
-        right={
-          unread > 0 ? (
-            <Tooltip content="未读事件数：还没标为已读或已忽略的事件">
-              <span className="events-unread-count">未读 {unread}</span>
-            </Tooltip>
-          ) : undefined
-        }
-      />
-
-      {needDws && (
-        <div className="notice notice-action" role="status">
-          <span>
-            未找到可用的 dws：安装 <code>dingtalk-workspace-cli</code>，并确认 <code>[events].dws_bin</code> 指向可执行文件。
-          </span>
-          <Link to="/settings/integrations" className="btn small">
-            前往平台集成下载
-          </Link>
-        </div>
-      )}
-      {needLogin && (
-        <div className="notice notice-action" role="status">
-          <span>
-            dws 等待登录：在终端运行 <code>dws auth login</code>，或在平台集成页点「登录钉钉」，登录后来源会自动重连。
-          </span>
-          <Link to="/settings/integrations" className="btn small">
-            前往平台集成登录
-          </Link>
-        </div>
-      )}
       {serviceDisabled && (
         <div className="notice" role="status">
           事件服务未启用（<code>[events].enabled = false</code>）。
@@ -268,54 +365,43 @@ export function EventsPage() {
         </div>
       )}
 
-      {sources.length > 0 && (
-        <div className="events-sources" role="group" aria-label="来源状态">
-          {sources.map((s) => (
-            <div key={s.source} className="events-source-card">
-              <div className="events-source-head">
-                <span className="events-source-name">{SOURCE_LABELS[s.source] ?? s.source}</span>
-                <Tooltip content={STATE_TIPS[s.paused ? "paused" : s.state] ?? s.state}>
-                  <span className={`badge ${STATE_TONE[s.state] ?? ""}`}>{STATE_LABELS[s.state] ?? s.state}</span>
-                </Tooltip>
-              </div>
-              {s.detail && <div className="events-source-detail">{s.detail}</div>}
-              <div className="events-source-foot">
-                <span className="events-source-time">
-                  {s.last_event_at ? `最近事件 ${fmtDateTime(s.last_event_at)}` : "还没有事件"}
-                </span>
-                <button
-                  type="button"
-                  className="btn events-source-toggle"
-                  onClick={() => pauseMutation.mutate({ source: s.source, paused: !s.paused })}
-                  disabled={pauseMutation.isPending}
-                >
-                  {s.paused ? "恢复" : "暂停"}
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
       <div className="events-layout">
-        <div className="events-main-col">
-          <div className="events-toolbar" role="search" aria-label="筛选事件">
-            <div className="access-status-filters" role="group" aria-label="按状态筛选">
-              {STATUS_TABS.map((tab) => (
-                <button
-                  key={tab.value}
-                  type="button"
-                  className={"access-filter" + (statusFilter === tab.value ? " active" : "")}
-                  aria-pressed={statusFilter === tab.value}
-                  onClick={() => {
-                    setStatusFilter(tab.value);
-                    setSelectedId(null);
-                  }}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
+        <header className="events-topbar">
+          <div className="events-topbar-title">
+            <h1 id="events-title" tabIndex={-1}>
+              事件
+            </h1>
+            <Tooltip
+              content={
+                <span className="page-desc">
+                  钉钉私聊、群聊（含 @我）、待我审批的 OA 与新邮件实时入账；只积累查阅，不逐条推送到钉钉。新事件会先研判，由你决定采纳、纠正或忽略；采纳后点「发送答复」才会回到原会话。
+                </span>
+              }
+            >
+              <button type="button" className="page-help" aria-label="页面用途说明">
+                ?
+              </button>
+            </Tooltip>
+          </div>
+
+          <div className="events-status-tabs" role="group" aria-label="按状态筛选">
+            {STATUS_TABS.map((tab) => (
+              <button
+                key={tab.value}
+                type="button"
+                className={"events-status-tab" + (statusFilter === tab.value ? " active" : "")}
+                aria-pressed={statusFilter === tab.value}
+                onClick={() => {
+                  setStatusFilter(tab.value);
+                  setSelectedId(null);
+                }}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="events-topbar-search" role="search" aria-label="筛选事件">
             <select
               className="input events-select"
               value={sourceFilter}
@@ -354,6 +440,11 @@ export function EventsPage() {
                 </option>
               ))}
             </select>
+            {filterActive && (
+              <button type="button" className="events-filter-clear" onClick={clearFilters}>
+                清除
+              </button>
+            )}
             <input
               className="input events-search"
               type="search"
@@ -364,9 +455,28 @@ export function EventsPage() {
             />
           </div>
 
-          <aside className="access-list-panel events-list-panel" aria-label="事件列表">
+          <div className="events-topbar-right">
+            {unread > 0 && (
+              <Tooltip content="未读事件数：还没标为已读或已忽略的事件">
+                <span className="events-unread-count">未读 {unread}</span>
+              </Tooltip>
+            )}
+            {sources.length > 0 && (
+              <SourceStatusButton
+                sources={sources}
+                pendingSource={pauseMutation.isPending ? (pauseMutation.variables?.source ?? "") : ""}
+                needDws={needDws}
+                needLogin={needLogin}
+                onToggle={(source, paused) => pauseMutation.mutate({ source, paused })}
+              />
+            )}
+          </div>
+        </header>
+
+        <div className="events-main-col">
+          <aside className="events-list-panel" aria-label="事件列表">
             <div className="access-list-head">
-              <span>事件</span>
+              <span>{statusFilter === "active" ? "全部事件" : (STATUS_TABS.find((tab) => tab.value === statusFilter)?.label ?? "事件")}</span>
               <span>{listQuery.isFetching ? "刷新中…" : `${items.length} 条`}</span>
             </div>
             {listQuery.isLoading ? (
@@ -386,7 +496,7 @@ export function EventsPage() {
                 </div>
               )
             ) : (
-              <ol className="access-list events-list">
+              <ol className="events-list">
                 {items.map((ev) => {
                   const selected = ev.id === selectedId;
                   return (
@@ -423,14 +533,14 @@ export function EventsPage() {
                             {triageListStateLabel(ev.triage_state)}
                           </span>
                           {ev.triage_has_new && <span className="triage-badge accent">有新消息</span>}
-                          <span className="events-item-who">
-                            {ev.source === "im"
-                              ? ev.conversation_name || ev.sender_name || "—"
-                              : ev.sender_name || "—"}
-                            {ev.source !== "im" && ev.conversation_name && ev.conversation_name !== ev.sender_name
-                              ? ` · ${ev.conversation_name}`
-                              : ""}
-                          </span>
+                          {ev.source !== "im" && (
+                            <span className="events-item-who">
+                              {ev.sender_name || "—"}
+                              {ev.conversation_name && ev.conversation_name !== ev.sender_name
+                                ? ` · ${ev.conversation_name}`
+                                : ""}
+                            </span>
+                          )}
                           {ev.source === "im" && ev.message_count > 1 && (
                             <span className="events-item-count">{ev.message_count} 条</span>
                           )}
@@ -455,7 +565,7 @@ export function EventsPage() {
           </aside>
         </div>
 
-        <section ref={detailRef} className="access-detail-card events-detail-card" aria-label="事件详情">
+        <section ref={detailRef} className="events-detail-card" aria-label="事件详情">
           {detail ? (
             <>
               <div className="access-detail-head">

@@ -10,7 +10,9 @@ status / actions on the right). This guard keeps the next page from copying the
 old shape back in.
 
 Checks
-  1. Every `web/src/pages/*Page.tsx` that renders `.page` uses `<PageHeader>`
+  1. Every `web/src/pages/*Page.tsx` that renders `.page` uses `<PageHeader>`,
+     or a desktop window toolbar (`<header className="...events-topbar">` with
+     an `<h1>`, `.page-help` and `<Tooltip>`; see docs/design/desktop-style.md),
      and does not hand-write `page-head` or `eyebrow`.
   2. No `.page` / `.*-page` CSS rule caps the page width below 1600px or centers
      it with `margin: ... auto`.
@@ -38,7 +40,7 @@ PAGE_WIDE_MIN_PX = 1600
 
 
 def strip_comments(css: str) -> str:
-    return re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    return re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
 
 
 def parse_rules(css: str, ctx: str = "") -> list[tuple[str, str, str]]:
@@ -98,8 +100,18 @@ def check_pages() -> list[str]:
             continue
         shell_pages += 1
         name = path.name
-        if "<PageHeader" not in src or 'components/PageHeader"' not in src:
-            problems.append(f"{name}: 渲染 .page 但没用 <PageHeader>（见 docs/design/frontend-layout.md 规则 2）")
+        uses_page_header = "<PageHeader" in src and 'components/PageHeader"' in src
+        uses_window_toolbar = (
+            re.search(r'<header\s+className="[^"]*\b(?:events-topbar|window-toolbar)\b', src) is not None
+            and "<h1" in src
+            and 'className="page-help"' in src
+            and "<Tooltip" in src
+        )
+        if not (uses_page_header or uses_window_toolbar):
+            problems.append(
+                f"{name}: 渲染 .page 但没用 <PageHeader>，也没有桌面窗口工具栏"
+                "（<header class=…topbar> + h1 + page-help + Tooltip；见 docs/design/desktop-style.md）"
+            )
         if re.search(r'<header\s+className="page-head', src):
             problems.append(f"{name}: 手写了 <header className=\"page-head\">，请改用 PageHeader")
         if 'className="eyebrow"' in src:
@@ -189,7 +201,7 @@ def main() -> int:
         for item in problems:
             print(f"  - {item}")
         return 1
-    print("OK: 页面外壳符合布局约定（铺满主区 + 单行 PageHeader）")
+    print("OK: 页面外壳符合布局约定（铺满主区 + 单行 PageHeader 或桌面窗口工具栏）")
     return 0
 
 

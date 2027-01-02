@@ -1,5 +1,5 @@
 import { Link, Outlet, useRouterState } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
 import type { StatsSnapshot } from "../types";
@@ -23,6 +23,41 @@ function readSidebarExpanded(): boolean {
   }
 }
 
+// Pages that now live under settings: reaching any of them shows the settings
+// menu in the sidebar even though the URL keeps its original path.
+const SETTINGS_ROUTES = ["/chat", "/work", "/bots", "/tools", "/knowledge", "/access", "/cmdb", "/projects"];
+
+function trimUiPrefix(pathname: string): string {
+  return pathname.startsWith("/ui/") ? pathname.slice(3) : pathname;
+}
+
+type NavItem = {
+  to: string;
+  label: string;
+  tip: string;
+  current: boolean;
+  icon: ReactNode;
+};
+
+function NavIcon({ children }: { children: ReactNode }) {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      {children}
+    </svg>
+  );
+}
+
+function NavLink({ item }: { item: NavItem }) {
+  return (
+    <Tooltip content={item.tip} side="right">
+      <Link to={item.to} className="side-nav-item" aria-current={item.current ? "page" : undefined}>
+        <NavIcon>{item.icon}</NavIcon>
+        <span className="side-nav-label">{item.label}</span>
+      </Link>
+    </Tooltip>
+  );
+}
+
 export function AppShell() {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const [expanded, setExpanded] = useState(readSidebarExpanded);
@@ -41,7 +76,7 @@ export function AppShell() {
   const scrollPositions = useRef<Record<string, number>>({});
   const previousPath = useRef<string | null>(null);
 
-  const isSettings = pathname.includes("/settings");
+  const isSettings = pathname.includes("/settings") || SETTINGS_ROUTES.includes(trimUiPrefix(pathname));
   const isIntegrations = pathname.endsWith("/settings/integrations");
   const isObservability = pathname.endsWith("/settings/observability");
   const isDebug = pathname.endsWith("/settings/debug");
@@ -54,6 +89,153 @@ export function AppShell() {
   const isCMDB = pathname === "/ui/cmdb" || pathname === "/cmdb";
   const isProjects = pathname === "/ui/projects" || pathname === "/projects";
   const isEvents = pathname === "/ui/events" || pathname === "/events";
+
+  // Main menu: only what the person watches themselves (事件).
+  const mainNav: NavItem[] = [
+    {
+      to: "/events",
+      label: "事件",
+      tip: "事件：钉钉私聊、群聊、OA 审批与新邮件收件箱",
+      current: isEvents,
+      icon: (
+        <>
+          <path d="M2 3.5A1.5 1.5 0 0 1 3.5 2h9A1.5 1.5 0 0 1 14 3.5v6.2a1.5 1.5 0 0 1-1.5 1.5H7.6L4.5 14v-2.8h-1A1.5 1.5 0 0 1 2 9.7z" />
+          <path d="M5 5.6h6M5 8h4" />
+        </>
+      ),
+    },
+  ];
+
+  // Settings → 平台: platform integration and runtime settings.
+  const platformNav: NavItem[] = [
+    {
+      to: "/settings/integrations",
+      label: "集成",
+      tip: "集成：钉钉 dws 下载、登录与平台接入",
+      current: isIntegrations,
+      icon: <path d="M6 2.5v3M10 2.5v3M4.5 5.5h7v2.5a3.5 3.5 0 0 1-7 0zM8 11.5v2" />,
+    },
+    {
+      to: "/settings/models",
+      label: "模型",
+      tip: "模型：虚拟模型映射、智能路由与上游厂商",
+      current: pathname.endsWith("/settings/models"),
+      icon: (
+        <>
+          <rect x="2.5" y="2.5" width="11" height="11" rx="2" />
+          <path d="M5 6h6M5 9h4" />
+        </>
+      ),
+    },
+    {
+      to: "/settings/observability",
+      label: "观测",
+      tip: "观测：实时用量与运行指标",
+      current: isObservability,
+      icon: <path d="M2.5 13V3M2.5 13h11M5 10l2.5-3 2 2 3-3.5" />,
+    },
+    {
+      to: "/settings/debug",
+      label: "调试",
+      tip: "调试：模型调用原文、用量与缓存命中",
+      current: isDebug,
+      icon: <path d="M3 4.5L6.5 8 3 11.5M8 11.5h5" />,
+    },
+  ];
+
+  // Settings → AI 的数据: data the AI works from, moved out of the main menu.
+  const aiDataNav: NavItem[] = [
+    {
+      to: "/chat",
+      label: "工作区",
+      tip: "工作区：和 Silphium 对话",
+      current: isChat,
+      icon: <path d="M2 3h12v2H2zM2 7h8v2H2zM2 11h10v2H2z" />,
+    },
+    {
+      to: "/work",
+      label: "任务",
+      tip: "任务：正在跑的工作与待办",
+      current: isWork,
+      icon: (
+        <>
+          <rect x="2.5" y="2.5" width="11" height="11" rx="2" />
+          <path d="M5 8l2 2 4-4" />
+        </>
+      ),
+    },
+    {
+      to: "/bots",
+      label: "机器人",
+      tip: "机器人：机器人配置与技能绑定",
+      current: isBots,
+      icon: (
+        <>
+          <rect x="2.5" y="5" width="11" height="8" rx="2" />
+          <path d="M8 2.5V5M5.5 9h.01M10.5 9h.01M4.5 13l-1 1.2M11.5 13l1 1.2" />
+        </>
+      ),
+    },
+    {
+      to: "/tools",
+      label: "工具",
+      tip: "工具：Agent 可用的 Skill 技能包与 MCP 服务",
+      current: isTools,
+      icon: (
+        <path d="M9.8 2.4a3.2 3.2 0 0 0-3.1 4.1L2.6 10.6a1.5 1.5 0 0 0 2.1 2.1l4.1-4.1a3.2 3.2 0 0 0 4.1-3.1l-2 2-1.6-.4-.4-1.6z" />
+      ),
+    },
+    {
+      to: "/knowledge",
+      label: "知识库",
+      tip: "知识库：记忆、文档、附件、项目与指标",
+      current: isKnowledge,
+      icon: (
+        <>
+          <path d="M3 2.5h7.5a1.5 1.5 0 0 1 1.5 1.5v9.5H4.5A1.5 1.5 0 0 1 3 12z" />
+          <path d="M3 12a1.5 1.5 0 0 1 1.5-1.5H12M6 6h3.5M6 8.5h2.5" />
+        </>
+      ),
+    },
+    {
+      to: "/access",
+      label: "访问",
+      tip: "访问：SSH / 数据库 / K8s 会话、审批与录像",
+      current: isAccess,
+      icon: (
+        <>
+          <path d="M6.2 9.8a3 3 0 0 0 4.2 0l2.2-2.2a3 3 0 0 0-4.2-4.2l-1 1" />
+          <path d="M9.8 6.2a3 3 0 0 0-4.2 0L3.4 8.4a3 3 0 0 0 4.2 4.2l1-1" />
+        </>
+      ),
+    },
+    {
+      to: "/cmdb",
+      label: "CMDB",
+      tip: "CMDB：配置项台账、关系与变更事件",
+      current: isCMDB,
+      icon: (
+        <>
+          <rect x="2" y="2.5" width="4.5" height="3.5" rx="1" />
+          <rect x="9.5" y="2.5" width="4.5" height="3.5" rx="1" />
+          <rect x="5.75" y="10" width="4.5" height="3.5" rx="1" />
+          <path d="M6.5 4.25h3M4.25 6v1.5h7.5V6M8 7.5V10" />
+        </>
+      ),
+    },
+    {
+      to: "/projects",
+      label: "项目",
+      tip: "项目：本机项目与 repo-map 覆盖情况",
+      current: isProjects,
+      icon: (
+        <>
+          <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z" />
+          <path d="M5 8h6" />
+        </>
+      ),
+    },
+  ];
 
   const statsQuery = useQuery({
     queryKey: ["stats"],
@@ -95,10 +277,12 @@ export function AppShell() {
                   ? "任务 · Silphium Gateway"
                   : isChat
                     ? "工作区 · Silphium Gateway"
-                    : isSettings
-                      ? "模型 · Silphium Gateway"
-                      : "Silphium Gateway";
-  }, [isEvents, isProjects, isIntegrations, isObservability, isDebug, isBots, isTools, isKnowledge, isAccess, isChat, isWork, isSettings]);
+                    : isCMDB
+                      ? "CMDB · Silphium Gateway"
+                      : isSettings
+                        ? "模型 · Silphium Gateway"
+                        : "Silphium Gateway";
+  }, [isEvents, isProjects, isIntegrations, isObservability, isDebug, isBots, isTools, isKnowledge, isAccess, isChat, isWork, isCMDB, isSettings]);
 
   useEffect(() => {
     const previous = previousPath.current;
@@ -137,7 +321,7 @@ export function AppShell() {
 
   return (
     <LiveStatusProvider value={liveStatus}>
-      <div className={"app" + (expanded ? " sidebar-expanded" : "")}>
+      <div className={"app" + (expanded ? " sidebar-expanded" : "") + (isEvents ? " app-flush" : "")}>
         <div className="sky" aria-hidden="true">
           <span className="sky-stars s1" />
           <span className="sky-stars s2" />
@@ -171,183 +355,36 @@ export function AppShell() {
 
           {isSettings && (
             <nav className="sidebar-nav" aria-label="设置菜单">
-                          <Tooltip content="集成：钉钉 dws 下载、登录与平台接入" side="right">
-  <Link
-                  to="/settings/integrations"
-                  className="side-nav-item"
-                  aria-current={isIntegrations ? "page" : undefined}
-                >
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M6 2.5v3M10 2.5v3M4.5 5.5h7v2.5a3.5 3.5 0 0 1-7 0zM8 11.5v2" />
-                  </svg>
-                  <span className="side-nav-label">集成</span>
-                </Link>
-            </Tooltip>
-                          <Tooltip content="模型：虚拟模型映射、智能路由与上游厂商" side="right">
-  <Link
-                  to="/settings/models"
-                  className="side-nav-item"
-                  aria-current={pathname.endsWith("/settings/models") ? "page" : undefined}
-                >
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <rect x="2.5" y="2.5" width="11" height="11" rx="2" />
-                    <path d="M5 6h6M5 9h4" />
-                  </svg>
-                  <span className="side-nav-label">模型</span>
-                </Link>
-            </Tooltip>
-                          <Tooltip content="观测：实时用量与运行指标" side="right">
-  <Link
-                  to="/settings/observability"
-                  className="side-nav-item"
-                  aria-current={isObservability ? "page" : undefined}
-                >
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M2.5 13V3M2.5 13h11M5 10l2.5-3 2 2 3-3.5" />
-                  </svg>
-                  <span className="side-nav-label">观测</span>
-                </Link>
-            </Tooltip>
-                          <Tooltip content="调试：模型调用原文、用量与缓存命中" side="right">
-  <Link
-                  to="/settings/debug"
-                  className="side-nav-item"
-                  aria-current={isDebug ? "page" : undefined}
-                >
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M3 4.5L6.5 8 3 11.5M8 11.5h5" />
-                  </svg>
-                  <span className="side-nav-label">调试</span>
-                </Link>
-            </Tooltip>
+              <div className="side-nav-group" role="group" aria-labelledby="side-nav-group-platform">
+                <div className="side-nav-group-label" id="side-nav-group-platform">
+                  平台
+                </div>
+                {platformNav.map((item) => (
+                  <NavLink key={item.to} item={item} />
+                ))}
+              </div>
+              <div className="side-nav-group" role="group" aria-labelledby="side-nav-group-ai">
+                <div className="side-nav-group-label" id="side-nav-group-ai">
+                  AI 的数据
+                </div>
+                {aiDataNav.map((item) => (
+                  <NavLink key={item.to} item={item} />
+                ))}
+              </div>
             </nav>
           )}
 
           {!isSettings && (
             <nav className="sidebar-nav" aria-label="主菜单">
-                          <Tooltip content="工作区：和 Silphium 对话" side="right">
-  <Link
-                  to="/chat"
-                  className="side-nav-item"
-                  aria-current={isChat ? "page" : undefined}
-                >
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M2 3h12v2H2zM2 7h8v2H2zM2 11h10v2H2z" />
-                  </svg>
-                  <span className="side-nav-label">工作区</span>
-                </Link>
-            </Tooltip>
-                          <Tooltip content="任务：正在跑的工作与待办" side="right">
-  <Link
-                  to="/work"
-                  className="side-nav-item"
-                  aria-current={isWork ? "page" : undefined}
-                >
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <rect x="2.5" y="2.5" width="11" height="11" rx="2" />
-                    <path d="M5 8l2 2 4-4" />
-                  </svg>
-                  <span className="side-nav-label">任务</span>
-                </Link>
-            </Tooltip>
-                          <Tooltip content="机器人：机器人配置与技能绑定" side="right">
-  <Link
-                  to="/bots"
-                  className="side-nav-item"
-                  aria-current={isBots ? "page" : undefined}
-                >
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <rect x="2.5" y="5" width="11" height="8" rx="2" />
-                    <path d="M8 2.5V5M5.5 9h.01M10.5 9h.01M4.5 13l-1 1.2M11.5 13l1 1.2" />
-                  </svg>
-                  <span className="side-nav-label">机器人</span>
-                </Link>
-            </Tooltip>
-                          <Tooltip content="工具：Agent 可用的 Skill 技能包与 MCP 服务" side="right">
-  <Link
-                  to="/tools"
-                  className="side-nav-item"
-                  aria-current={isTools ? "page" : undefined}
-                >
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M9.8 2.4a3.2 3.2 0 0 0-3.1 4.1L2.6 10.6a1.5 1.5 0 0 0 2.1 2.1l4.1-4.1a3.2 3.2 0 0 0 4.1-3.1l-2 2-1.6-.4-.4-1.6z" />
-                  </svg>
-                  <span className="side-nav-label">工具</span>
-                </Link>
-            </Tooltip>
-                          <Tooltip content="知识库：记忆、文档、附件、项目与指标" side="right">
-  <Link
-                  to="/knowledge"
-                  className="side-nav-item"
-                  aria-current={isKnowledge ? "page" : undefined}
-                >
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M3 2.5h7.5a1.5 1.5 0 0 1 1.5 1.5v9.5H4.5A1.5 1.5 0 0 1 3 12z" />
-                    <path d="M3 12a1.5 1.5 0 0 1 1.5-1.5H12M6 6h3.5M6 8.5h2.5" />
-                  </svg>
-                  <span className="side-nav-label">知识库</span>
-                </Link>
-            </Tooltip>
-                          <Tooltip content="访问：SSH / 数据库 / K8s 会话、审批与录像" side="right">
-  <Link
-                  to="/access"
-                  className="side-nav-item"
-                  aria-current={isAccess ? "page" : undefined}
-                >
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M6.2 9.8a3 3 0 0 0 4.2 0l2.2-2.2a3 3 0 0 0-4.2-4.2l-1 1" />
-                    <path d="M9.8 6.2a3 3 0 0 0-4.2 0L3.4 8.4a3 3 0 0 0 4.2 4.2l1-1" />
-                  </svg>
-                  <span className="side-nav-label">访问</span>
-                </Link>
-            </Tooltip>
-                          <Tooltip content="CMDB：配置项台账、关系与变更事件" side="right">
-  <Link
-                  to="/cmdb"
-                  className="side-nav-item"
-                  aria-current={isCMDB ? "page" : undefined}
-                >
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <rect x="2" y="2.5" width="4.5" height="3.5" rx="1" />
-                    <rect x="9.5" y="2.5" width="4.5" height="3.5" rx="1" />
-                    <rect x="5.75" y="10" width="4.5" height="3.5" rx="1" />
-                    <path d="M6.5 4.25h3M4.25 6v1.5h7.5V6M8 7.5V10" />
-                  </svg>
-                  <span className="side-nav-label">CMDB</span>
-                </Link>
-            </Tooltip>
-                          <Tooltip content="项目：本机项目与 repo-map 覆盖情况" side="right">
-  <Link
-                  to="/projects"
-                  className="side-nav-item"
-                  aria-current={isProjects ? "page" : undefined}
-                >
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z" />
-                    <path d="M5 8h6" />
-                  </svg>
-                  <span className="side-nav-label">项目</span>
-                </Link>
-            </Tooltip>
-                          <Tooltip content="事件：钉钉私聊、群聊、OA 审批与新邮件收件箱" side="right">
-  <Link
-                  to="/events"
-                  className="side-nav-item"
-                  aria-current={isEvents ? "page" : undefined}
-                >
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M2 3.5A1.5 1.5 0 0 1 3.5 2h9A1.5 1.5 0 0 1 14 3.5v6.2a1.5 1.5 0 0 1-1.5 1.5H7.6L4.5 14v-2.8h-1A1.5 1.5 0 0 1 2 9.7z" />
-                    <path d="M5 5.6h6M5 8h4" />
-                  </svg>
-                  <span className="side-nav-label">事件</span>
-                </Link>
-            </Tooltip>
+              {mainNav.map((item) => (
+                <NavLink key={item.to} item={item} />
+              ))}
             </nav>
           )}
 
           <div className="sidebar-foot">
             {isSettings && (
-                          <Tooltip content="主页：平台状态与接入引导" side="right">
+                          <Tooltip content="主页：回到首页" side="right">
   <Link to="/" className="side-nav-item">
                   <svg viewBox="0 0 16 16" aria-hidden="true">
                     <path d="M2.5 7.5L8 2.5l5.5 5M4 6.5V13h8V6.5" />
@@ -356,7 +393,7 @@ export function AppShell() {
                 </Link>
             </Tooltip>
             )}
-                        <Tooltip content="设置：模型、集成、观测与调试" side="right">
+                        <Tooltip content="设置：平台接入与 AI 数据" side="right">
   <Link
                 to="/settings/models"
                 className={"side-nav-item" + (isSettings ? " active" : "")}

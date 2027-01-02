@@ -1,8 +1,8 @@
 # 平台集成（integrations）
 
-- [integrations.md](integrations.md) — 产品说明 + 开发设计（0.13.0；0.15.0 修订：退出登录 R11、登录态失效提示 R12）
+- [integrations.md](integrations.md) — 产品说明 + 开发设计（0.13.0；0.15.0 修订：退出登录 R11、登录态失效提示 R12；2027-01-02 首页简化修订：删除首页引导卡，原 R7）
 - [integrations.feature.md](integrations.feature.md) — 行为场景
-- [integrations.page.md](integrations.page.md) — 页面三层（集成页 `/ui/settings/integrations` + 首页引导 `/ui/`）
+- [integrations.page.md](integrations.page.md) — 页面三层（集成页 `/ui/settings/integrations`；原首页引导 `/ui/` 已于 2027-01-02 删除）
 
 验收记录见 [docs/integrations/acceptance.md](../../integrations/acceptance.md)。
 
@@ -23,6 +23,12 @@
 - [x] 自动化：`internal/integrations`（退出成功 / 幂等 / 失败不改状态 / 取消等待中的登录）、`internal/events`（停止监听 / 不重试 / 重新登录后恢复 / 暂停来源不动）、`internal/gateway`（404 / 502 / 转发 / 503）
 - [x] 部署：`make update-local`
 - [ ] 真实退出实测：点击「确认退出」会清掉本机真实钉钉登录态（需重新扫码登录），待用户本人确认后点一次
+
+## 首页简化修订任务清单（2027-01-02）
+
+- [x] 规格同步：`integrations.md` 原 R7 划掉 + 开发设计「首页简化修订」；`integrations.feature.md` 首页引导场景改为「首页不再显示钉钉引导卡」；`integrations.page.md` 去掉首页引导三层；导航调整见新篇 [../home/_index.md](../home/_index.md)
+- [x] 实现：`web/src/pages/HomePage.tsx` 只留 hello world（删引导卡组件、集成状态查询与导入）；`web/src/styles.css` 删除 `.home-page-guide` / `.home-guide*`
+- [x] 自动化与实看：`bun run typecheck`、`make check-ui`、`check_design_thin.py`、`make update-local` 后浏览器核对
 
 ## 下期候选
 
