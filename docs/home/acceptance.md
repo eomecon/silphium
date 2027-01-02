@@ -1,6 +1,6 @@
 # 首页与侧栏导航（home）验收记录
 
-日期 2027-01-02；版本 **0.16.0**（未发布）；环境 macOS/arm64，gateway `127.0.0.1:20188`（pid 4944，`make update-local` 由 3739 切到 4944），前端资产 `assets/index-BxSMIIqO.css`、`assets/index-psB4-tZ6.js`。实看用 Playwright 无头浏览器（1440×900），含窄栏（56px）与展开栏（200px）两种侧栏状态。
+日期 2027-01-02；版本 **0.16.0**（已发布）；环境 macOS/arm64，gateway `127.0.0.1:20188`（pid 4944，`make update-local` 由 3739 切到 4944），前端资产 `assets/index-BxSMIIqO.css`、`assets/index-psB4-tZ6.js`。实看用 Playwright 无头浏览器（1440×900），含窄栏（56px）与展开栏（200px）两种侧栏状态。
 
 ## 自动化验证（全部 PASS）
 
