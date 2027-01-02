@@ -114,7 +114,12 @@ func TestParseDatabaseCI(t *testing.T) {
 		{name: "tls invalid", ci: ci(map[string]any{"engine": "postgres", "address": "h", "tls": "off"}), wantKind: "invalid_attr"},
 		{name: "tls bool rejected", ci: ci(map[string]any{"engine": "postgres", "address": "h", "tls": true}), wantKind: "invalid_attr"},
 		{name: "tls_name invalid", ci: ci(map[string]any{"engine": "postgres", "address": "h", "tls_name": "a b"}), wantKind: "invalid_attr"},
-		{name: "password_secret other CI", ci: ci(map[string]any{"engine": "postgres", "address": "h", "password_secret": "cmdb://db:other/password"}), wantKind: "invalid_attr"},
+		{name: "password_secret external credential CI syntax", ci: ci(map[string]any{"engine": "postgres", "address": "h", "password_secret": "cmdb://credential:shared/password"}), check: func(t *testing.T, spec derivedSpec) {
+			if spec.SecretCIKey != "credential:shared" || spec.SecretName != "password" {
+				t.Fatalf("spec = %+v", spec)
+			}
+		}},
+		{name: "password_secret bad ci key", ci: ci(map[string]any{"engine": "postgres", "address": "h", "password_secret": "cmdb://Bad Key/password"}), wantKind: "invalid_attr"},
 		{name: "password_secret not cmdb", ci: ci(map[string]any{"engine": "postgres", "address": "h", "password_secret": "env://PW"}), wantKind: "invalid_attr"},
 		{name: "password_secret bad name", ci: ci(map[string]any{"engine": "postgres", "address": "h", "password_secret": "cmdb://db:orders-prod/Bad-Name"}), wantKind: "invalid_attr"},
 		{name: "attr non scalar", ci: ci(map[string]any{"engine": "postgres", "address": "h", "username": []any{"a"}}), wantKind: "invalid_attr"},
@@ -454,6 +459,168 @@ func TestAccessDatabasesRoute(t *testing.T) {
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("no cmdb status = %d", w.Code)
 	}
+}
+
+func TestSharedCredentialCI(t *testing.T) {
+	ctx := context.Background()
+	credCI := func() cmdb.CI {
+		return cmdb.CI{
+			Key: "credential:haochang-db", Type: cmdb.TypeCredential, Status: cmdb.StatusActive,
+			Name: "haochang 共用库账号",
+			Attrs: map[string]any{
+				"username": "readonly", "host_pattern": "db-*.haochang.tv",
+			},
+		}
+	}
+	logstarCI := func(extra map[string]any) cmdb.CI {
+		attrs := map[string]any{
+			"engine": "clickhouse", "address": "db-aws.haochang.tv", "port": float64(19179),
+			"password_secret": "cmdb://credential:haochang-db/password",
+		}
+		for k, v := range extra {
+			attrs[k] = v
+		}
+		return cmdb.CI{
+			Key: "db:logstar", Type: cmdb.TypeDatabase, Status: cmdb.StatusActive,
+			Name: "logstar", Attrs: attrs,
+		}
+	}
+	newSrv := func(accessStub *stubAccessService, cmdbStub *stubCMDBService) *Server {
+		srv := NewServer(newTestConfig("http://127.0.0.1:1"))
+		srv.SetAccess(accessStub)
+		srv.SetCMDB(cmdbStub)
+		return srv
+	}
+
+	t.Run("derive uses shared credential secret and links credential CI to target", func(t *testing.T) {
+		accessStub := &stubAccessService{targets: []access.Target{}}
+		cmdbStub := &stubCMDBService{
+			cis:      map[string]cmdb.CI{"db:logstar": logstarCI(nil), "credential:haochang-db": credCI()},
+			secrets:  []cmdb.SecretMeta{{Name: "password", Kind: "password"}},
+			keysByCI: map[string][]string{"db:logstar": {"db:logstar"}},
+		}
+		srv := newSrv(accessStub, cmdbStub)
+
+		spec, err := srv.ensureDerivedDBTarget(ctx, "db:logstar")
+		if err != nil {
+			t.Fatalf("ensureDerivedDBTarget: %v", err)
+		}
+		if spec.SecretRef != "cmdb://credential:haochang-db/password" || spec.Username != "readonly" ||
+			spec.SecretCIKey != "credential:haochang-db" {
+			t.Fatalf("spec = %+v", spec)
+		}
+		if cmdbStub.lastSecretCI != "credential:haochang-db" {
+			t.Fatalf("ListSecrets ci = %q", cmdbStub.lastSecretCI)
+		}
+		if len(accessStub.putAccounts) != 1 {
+			t.Fatalf("putAccounts = %d", len(accessStub.putAccounts))
+		}
+		acct := accessStub.putAccounts[0]
+		if acct.Username != "readonly" || acct.SecretRef != "cmdb://credential:haochang-db/password" {
+			t.Fatalf("account = %+v", acct)
+		}
+		// Own-CI link already exists; only the credential -> target link is added.
+		if len(cmdbStub.linksAdded) != 1 {
+			t.Fatalf("linksAdded = %+v", cmdbStub.linksAdded)
+		}
+		got := cmdbStub.linksAdded[0]
+		if got.CIKey != "credential:haochang-db" || got.RefKind != cmdb.RefAccessTarget ||
+			got.RefKey != "db:logstar" || got.Role != "credential" {
+			t.Fatalf("credential link = %+v", got)
+		}
+	})
+
+	t.Run("database username overrides inherited and credential link is idempotent", func(t *testing.T) {
+		accessStub := &stubAccessService{targets: []access.Target{}}
+		cmdbStub := &stubCMDBService{
+			cis: map[string]cmdb.CI{
+				"db:logstar":             logstarCI(map[string]any{"username": "explicit", "address": "DB-AWS.haochang.tv"}),
+				"credential:haochang-db": credCI(),
+			},
+			secrets: []cmdb.SecretMeta{{Name: "password"}},
+			keysByCI: map[string][]string{
+				"db:logstar":             {"db:logstar"},
+				"credential:haochang-db": {"db:logstar"},
+			},
+		}
+		srv := newSrv(accessStub, cmdbStub)
+
+		spec, err := srv.ensureDerivedDBTarget(ctx, "db:logstar")
+		if err != nil {
+			t.Fatalf("ensureDerivedDBTarget: %v", err)
+		}
+		if spec.Username != "explicit" || spec.SecretRef != "cmdb://credential:haochang-db/password" {
+			t.Fatalf("spec = %+v", spec)
+		}
+		if len(cmdbStub.linksAdded) != 0 {
+			t.Fatalf("linksAdded = %+v, want none", cmdbStub.linksAdded)
+		}
+	})
+
+	t.Run("invalid credential reference is rejected", func(t *testing.T) {
+		service := cmdb.CI{Key: "service:other", Type: cmdb.TypeService, Status: cmdb.StatusActive}
+		retired := credCI()
+		retired.Status = cmdb.StatusRetired
+		cases := []struct {
+			name  string
+			cis   map[string]cmdb.CI
+			dbCI  cmdb.CI
+			debug string
+		}{
+			{name: "missing credential CI", cis: map[string]cmdb.CI{}, dbCI: logstarCI(nil)},
+			{name: "referenced CI is not credential", cis: map[string]cmdb.CI{"credential:haochang-db": service}, dbCI: logstarCI(nil)},
+			{name: "credential CI retired", cis: map[string]cmdb.CI{"credential:haochang-db": retired}, dbCI: logstarCI(nil)},
+			{name: "host_pattern mismatch", cis: map[string]cmdb.CI{"credential:haochang-db": credCI()}, dbCI: logstarCI(map[string]any{"address": "db-other.example.com"})},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				accessStub := &stubAccessService{targets: []access.Target{}}
+				tc.cis["db:logstar"] = tc.dbCI
+				cmdbStub := &stubCMDBService{cis: tc.cis, secrets: []cmdb.SecretMeta{{Name: "password"}}}
+				srv := newSrv(accessStub, cmdbStub)
+				_, err := srv.ensureDerivedDBTarget(ctx, "db:logstar")
+				if err == nil {
+					t.Fatalf("ensureDerivedDBTarget succeeded, want invalid_attr")
+				}
+				kind, status := dbInputKindAndStatus(t, err)
+				if kind != "invalid_attr" || status != http.StatusBadRequest {
+					t.Fatalf("kind=%s status=%d err=%v", kind, status, err)
+				}
+				if len(accessStub.putTargets) != 0 || len(cmdbStub.linksAdded) != 0 {
+					t.Fatalf("derived state written despite invalid credential: targets=%d links=%d",
+						len(accessStub.putTargets), len(cmdbStub.linksAdded))
+				}
+			})
+		}
+	})
+
+	t.Run("list shows credential reference, inherited username and credential secret", func(t *testing.T) {
+		accessStub := &stubAccessService{targets: []access.Target{}}
+		cmdbStub := &stubCMDBService{
+			items:    []cmdb.CISummary{{Key: "db:logstar"}},
+			cis:      map[string]cmdb.CI{"db:logstar": logstarCI(nil), "credential:haochang-db": credCI()},
+			secrets:  []cmdb.SecretMeta{{Name: "password", Kind: "password"}},
+			keysByCI: map[string][]string{},
+		}
+		srv := newSrv(accessStub, cmdbStub)
+
+		list, err := srv.listDatabases(ctx, "", "", 50)
+		if err != nil {
+			t.Fatalf("listDatabases: %v", err)
+		}
+		if len(list.Items) != 1 {
+			t.Fatalf("items = %+v", list.Items)
+		}
+		item := list.Items[0]
+		if !item.Ready || item.Problem != "" || item.Username != "readonly" ||
+			item.Credential != "credential:haochang-db" || !item.SecretConfigured ||
+			item.SecretName != "password" {
+			t.Fatalf("item = %+v", item)
+		}
+		if cmdbStub.lastSecretCI != "credential:haochang-db" {
+			t.Fatalf("ListSecrets ci = %q", cmdbStub.lastSecretCI)
+		}
+	})
 }
 
 var _ = httptest.NewRecorder

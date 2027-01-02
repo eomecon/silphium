@@ -75,7 +75,8 @@ USE NS silphium DB main;
 -- cmdb_ci -------------------------------------------------------------------
 DEFINE TABLE IF NOT EXISTS cmdb_ci SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS key ON cmdb_ci TYPE string;
-DEFINE FIELD IF NOT EXISTS type ON cmdb_ci TYPE string ASSERT $value INSIDE ['service', 'host', 'database', 'kube_cluster', 'kube_namespace', 'workload', 'domain'];
+DEFINE FIELD IF NOT EXISTS type ON cmdb_ci TYPE string ASSERT $value INSIDE ['service', 'host', 'database', 'kube_cluster', 'kube_namespace', 'workload', 'domain', 'credential'];
+-- 0.17.0 起白名单含 credential：由 schema/0037_cmdb_credential.surql 以 DEFINE FIELD OVERWRITE 重写本字段定义（上行为当前有效定义）。
 DEFINE FIELD IF NOT EXISTS name ON cmdb_ci TYPE string DEFAULT '';
 DEFINE FIELD IF NOT EXISTS project ON cmdb_ci TYPE string DEFAULT '';
 DEFINE FIELD IF NOT EXISTS env ON cmdb_ci TYPE string DEFAULT '';
@@ -112,8 +113,9 @@ DEFINE INDEX IF NOT EXISTS cmdb_rel_to ON cmdb_rel FIELDS to_key;
 
 -- cmdb_link -----------------------------------------------------------------
 -- single_ref is NONE for doc links (a document may cover several CIs) and
--- "<ref_kind>:<ref_key>" otherwise, so the UNIQUE index allows many doc rows
--- but at most one CI per access_target / ops_profile / ops_playbook.
+-- for role=credential links (a credential CI coexists with the owner link),
+-- and "<ref_kind>:<ref_key>" otherwise, so the UNIQUE index allows many doc
+-- rows but at most one owner CI per access_target / ops_profile / ops_playbook.
 DEFINE TABLE IF NOT EXISTS cmdb_link SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS ci_key ON cmdb_link TYPE string;
 DEFINE FIELD IF NOT EXISTS ref_kind ON cmdb_link TYPE string ASSERT $value INSIDE ['access_target', 'doc', 'ops_profile', 'ops_playbook'];
@@ -121,6 +123,7 @@ DEFINE FIELD IF NOT EXISTS ref_key ON cmdb_link TYPE string;
 DEFINE FIELD IF NOT EXISTS role ON cmdb_link TYPE string DEFAULT '';
 DEFINE FIELD IF NOT EXISTS source ON cmdb_link TYPE string DEFAULT 'manual' ASSERT $value INSIDE ['manual', 'imported'];
 DEFINE FIELD IF NOT EXISTS single_ref ON cmdb_link TYPE option<string> VALUE IF $this.ref_kind = 'doc' THEN NONE ELSE $this.ref_kind + ':' + $this.ref_key END;
+-- 0.17.0 起 role=credential 的共享凭据 link 与属主 link 并存：由 schema/0038_cmdb_link_credential.surql 以 DEFINE FIELD OVERWRITE 重写本字段定义（上行为 0031 原文）。
 DEFINE FIELD IF NOT EXISTS created_at ON cmdb_link TYPE datetime DEFAULT time::now();
 DEFINE FIELD IF NOT EXISTS created_by ON cmdb_link TYPE string DEFAULT '';
 DEFINE INDEX IF NOT EXISTS cmdb_link_edge ON cmdb_link FIELDS ci_key, ref_kind, ref_key UNIQUE;

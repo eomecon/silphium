@@ -743,6 +743,21 @@ func TestServiceIntegrationRelsAndLinks(t *testing.T) {
 	if _, err := env.svc.AddLink(ctx, "alice", LinkInput{CIKey: "service:ledger", RefKind: RefAccessTarget, RefKey: "web-01"}); err != nil {
 		t.Errorf("re-link after removal: %v", err)
 	}
+
+	// Shared credential links (role=credential) coexist with the owner link on
+	// one access_target: single_ref is NONE for them, so the single-target
+	// index ignores the credential link while non-credential links still clash.
+	if _, err := env.svc.AddLink(ctx, "alice", LinkInput{CIKey: "host:web-01", RefKind: RefAccessTarget, RefKey: "web-01", Role: "credential"}); err != nil {
+		t.Fatalf("credential link on owned target: %v", err)
+	}
+	tkeys, err = env.svc.LinkedTargetKeys(ctx, "host:web-01")
+	if err != nil || !slices.Equal(tkeys, []string{"web-01"}) {
+		t.Errorf("credential LinkedTargetKeys = %v err=%v", tkeys, err)
+	}
+	_, err = env.svc.AddLink(ctx, "alice", LinkInput{CIKey: "service:payment-api", RefKind: RefAccessTarget, RefKey: "web-01"})
+	if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "target_already_linked") {
+		t.Errorf("second owner link beside credential link: got %v", err)
+	}
 }
 
 func TestServiceIntegrationContext(t *testing.T) {

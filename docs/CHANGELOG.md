@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.17.0 - 2027-01-02（未发布）
+
+数据库查询支持共享凭据 CI：多台库共用同一套账号密码（如 `db-*.haochang.tv`）时，密码只封存在一个 `credential` CI 的 `cmdb_secret` 里，各 `database` CI 用 `password_secret=cmdb://<credential-ci>/<name>` 引用，轮换只改一处、下次查询即生效。
+
+- CMDB 新增 `credential` 配置项类型：`internal/cmdb/types.go` 的 `TypeCredential` 与 `CITypes`；新迁移 `schema/0037_cmdb_credential.surql` 以 `DEFINE FIELD OVERWRITE` 把 `cmdb_ci.type` 白名单扩到 8 种（`credential`）；Web CMDB 页类型下拉与标签同步（「凭据」）；CMDB 规格 `01-product-design.md` / `02-technical-design.md` 同步。
+- 数据库工具派生（`internal/gateway/db_derived.go`）：`password_secret` 从「只能指本 CI」放宽为 `cmdb://<ci-key>/<name>`，`ci-key` 可以是本 CI 或一个 active 的 `credential` CI；新增 `resolveCredentialSpec`——校验被引用 CI 存在、类型为 `credential`、状态 active，有 `host_pattern` attr 时数据库 `address` 必须匹配（glob、大小写不敏感，如 `db-*.haochang.tv`），本 CI 未写 `username` 时继承凭据 CI 的 `username`；`ensureDerivedDBTarget` 按密钥属主 CI 查 `cmdb_secret`，派生账号的 `secret_ref` 指向 `cmdb://<credential-ci>/<name>`，并补一条 `cmdb_link(凭据 CI → access_target, role=credential)` 让 `ResolveSecretForTarget` 放行、`secret_used` 审计能关联凭据 CI 与 target；新迁移 `schema/0038_cmdb_link_credential.surql` 让 `cmdb_link.single_ref` 对 `role=credential` 取 `NONE`（原先唯一索引把这条 link 当成与属主 `role=access` link 冲突而拒写，实测在真库上共享凭据无法解析）；`/api/access/databases` 增 `credential` 字段，`secret_configured` 看密钥属主 CI 的密钥元数据。
+- 规格与测试：`docs/spec/db-tool/db-tool.md`（R3、A18、attrs 词汇表与凭据 CI 词汇表、派生流程、列表、迁移）与 `db-tool.feature.md` 增补共享凭据场景；`internal/gateway/db_derived_test.go` 新增 `TestSharedCredentialCI`（共享派生与 link、用户名覆盖与 link 幂等、非法引用四类拒绝、列表展示）。
+
+模型用量归属：每条网关用量带来源（调用方设备 / 功能：对话、研判、周报、自动任务）× 账号归属（个人 / 公司），设备 token 可改名并绑定默认厂商，模型页「用量归属」按来源 × 账号展示并导出月度用量证明（CSV / Markdown）。
+
+- 厂商配置新增 `account`（`personal` 个人 / `company` 公司 / 留空=未标注）与 `default_model`（`internal/service/config.go` 校验；`/api/providers` 透传；厂商弹窗新增「账号归属」选择）；`gateway_usage` 新增 `caller / feature / provider / account` 四列（`schema/0039_usage_attribution.surql`，既有行 `MIGRATE EXISTING ROWS` 补空串归「未标注」），落库当时快照厂商账号。
+- 调用方由鉴权 guard 解析（`internal/gateway/server.go`）：设备 token → 该 token 名称（`TokenRecord.Caller`），本机回环 → `local`，静态 token → `token`；代理请求功能默认 `chat`，`X-Silphium-Feature` 头可声明 `chat|triage|report|auto`（未知值按 chat，转发前剥离）；后台 completer（`BuildFeatureCompleter`，研判打 `triage`）在 `llm.Reply.Usage` 解析上游 usage 后写入 `caller=local`、对应 feature 的用量。
+- 设备默认厂商绑定：token 记录新增 `default_provider`；虚拟模型 `silphium` 或空模型在 token 绑定厂商时走该厂商 `default_model`（未设取首个启用模型），显式 `<厂商>/<模型>` 或精确模型名覆盖绑定；绑定厂商不存在 / 已禁用 / 无可用模型返回 503 并说明，不静默回退；`auto_route` 不受影响。CLI `silphium gateway tokens list` 显示绑定列，新增 `tokens rename <id> <name>`、`tokens bind <id> <provider|->`（校验厂商存在）；token 名称即报表里的「来源」。
+- 保留与月度报表：`gateway_usage` 30 天原始明细超期时先按天 × 维度以绝对值和覆盖写永久表 `gateway_usage_daily`（一天一个事务：删旧日汇总 → 写新 → 删该天明细，幂等）再删明细；`store.GatewayUsageMonth` 按天优先日汇总、没有日汇总才取原始明细，不重不漏。新增 `GET /api/usage/report?month=YYYY-MM`（账号汇总 / 占比 / 结论句 / 明细）与 `GET /api/usage/export?month=&format=csv|md`（附件下载；CSV 带 BOM；Markdown 含账号汇总、结论、明细与脚注）。
+- 模型页新增「用量归属」区（`ModelsPage.tsx`）：月份选择（近 6 个月）、个人 / 公司 / 未标注三块汇总、结论句、按功能拆分与 账号 × 来源 × 功能 × 厂商 × 模型 明细表、导出 CSV / 导出 Markdown 下载；`styles.css` 新增 `.usage-*`。规格三层 `docs/spec/usage/`、验收记录 `docs/usage/acceptance.md`、`docs/spec/_index.md` 同步；已知限制：网关内置网页对话与记忆抽取的直连调用暂不入账（报表脚注说明）。
+- 测试：`internal/gateway/usage_attribution_test.go`（守护进程身份与绑定解析、显式覆盖、不可用报错、feature 头、featureCompleter 落库、报表聚合与结论、CSV / Markdown 渲染、月份解析、两个端点）、`tokens` 增补（改名 / 绑定 / 未知 id / Caller 回退）、`internal/llm/complete_test.go`（解析 usage）、`internal/store/gateway_usage_test.go` 集成 `TestGatewayUsageRollupAndMonth`（滚动汇总幂等、按天去重、最近明细）。
+
 ## 0.16.0 - 2027-01-02
 
 首页与左侧栏简化、事件页收干净：首页 `/ui/` 只留 `hello world`，删除钉钉三步引导卡；左侧主菜单只保留「事件」，其余 8 个页面（工作区、任务、机器人、工具、知识库、访问、CMDB、项目）迁入「设置」，设置菜单分「平台」（集成、模型、观测、调试）与「AI 的数据」两组；路由不变，迁入页照旧直达。这是首页简化的第一版，后续可能继续修订。

@@ -25,6 +25,7 @@ const CI_TYPES = [
   "kube_namespace",
   "workload",
   "domain",
+  "credential",
 ] as const;
 
 const TYPE_LABELS: Record<string, string> = {
@@ -35,6 +36,7 @@ const TYPE_LABELS: Record<string, string> = {
   kube_namespace: "K8s 命名空间",
   workload: "工作负载",
   domain: "域名",
+  credential: "凭据",
 };
 
 const RELS = ["runs_on", "connects_to", "depends_on", "member_of", "exposes"] as const;

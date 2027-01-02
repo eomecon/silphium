@@ -19,6 +19,7 @@ const (
 	TypeKubeNamespace = "kube_namespace"
 	TypeWorkload      = "workload"
 	TypeDomain        = "domain"
+	TypeCredential    = "credential"
 )
 
 // Relation predicates (R7).
@@ -80,7 +81,7 @@ const (
 )
 
 // CITypes is the closed whitelist of CI types.
-var CITypes = []string{TypeService, TypeHost, TypeDatabase, TypeKubeCluster, TypeKubeNamespace, TypeWorkload, TypeDomain}
+var CITypes = []string{TypeService, TypeHost, TypeDatabase, TypeKubeCluster, TypeKubeNamespace, TypeWorkload, TypeDomain, TypeCredential}
 
 // Rels is the closed whitelist of relation predicates.
 var Rels = []string{RelRunsOn, RelConnectsTo, RelDependsOn, RelMemberOf, RelExposes}

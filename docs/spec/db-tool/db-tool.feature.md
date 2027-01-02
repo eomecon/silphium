@@ -1,6 +1,6 @@
 # 数据库工具（db）— 行为描述
 
-记的是查库、改库这件事：数据库连接信息已经记在 CMDB 的 `database` CI 里，密码封存在同一个 CI 的 `cmdb_secret` 里；silphium 的「访问」本来就管着受控连接、授权、人工审批、会话与录像。这一版把 mink 的 8 种引擎接进「访问」的数据库通道，让操作者或任意 agent 按 CI 查询与修改数据库，改、删和判定不出的语句必须由人批准。
+记的是查库、改库这件事：数据库连接信息已经记在 CMDB 的 `database` CI 里，密码封存在同一个 CI 的 `cmdb_secret` 里（多台库共用同一套账号时，密码封存在一个 `credential` CI 里、由这些 `database` CI 引用）；silphium 的「访问」本来就管着受控连接、授权、人工审批、会话与录像。这一版把 mink 的 8 种引擎接进「访问」的数据库通道，让操作者或任意 agent 按 CI 查询与修改数据库，改、删和判定不出的语句必须由人批准。
 
 产品说明与开发设计见 [db-tool.md](db-tool.md)。
 
@@ -80,6 +80,25 @@ flowchart TD
     Given database CI 配了 password_secret 或同 CI 有名为 password 的 cmdb_secret
     Then 派生账号的 secret_ref 指向 cmdb://<ci-key>/<name>
     And 执行时通过访问既有通道解密，账号与日志里只有引用没有密钥值
+
+  Scenario: 多台库共用同一套账号密码
+    Given 一个 credential CI 的 attrs 写了用户名与 host_pattern=db-*.haochang.tv，它的 cmdb_secret 里有 password
+    And 两个 database CI 的地址匹配 db-*.haochang.tv，password_secret 都指向 cmdb://<credential-ci>/password 且没写 username
+    When 分别按这两个 database CI 发起查询
+    Then 两个派生账号的 secret_ref 都是 cmdb://<credential-ci>/password，用户名都继承凭据 CI 的用户名
+    And 凭据 CI 与每个派生 target 之间各有一条 role=credential 的 cmdb_link
+    And 轮换时只改 credential CI 的 password 一次，两个 CI 的下一次查询都用新密码
+
+  Scenario: 引用凭据 CI 不合法时不派生
+    Given database CI 的 password_secret 指向不存在、不是 credential 类型或已退役的 CI，或数据库地址不匹配凭据 CI 的 host_pattern
+    When 发起查询
+    Then 返回 invalid_attr
+    And 不派生 target、不连接
+
+  Scenario: database CI 写了 username 时以它为准
+    Given database CI 既写了 username 又引用了带 username 的 credential CI
+    When 派生账号
+    Then 账号用户名取 database CI 自己的 username
 
   Scenario: 显式密码引用失败不回退空密码
     Given database CI 的 password_secret 指向一个不存在的密钥

@@ -1,16 +1,17 @@
 # 数据库工具（db）：增强「访问」的数据库能力
 
-记录日期 2027-01-01。行为场景见同目录 [db-tool.feature.md](db-tool.feature.md)，计划索引见 [_index.md](_index.md)。对应版本：**0.11.0**。
+记录日期 2027-01-01。行为场景见同目录 [db-tool.feature.md](db-tool.feature.md)，计划索引见 [_index.md](_index.md)。对应版本：**0.11.0**；0.17.0 增补共享凭据 CI（`credential`）。
 
 上游调研与实测记录在本文件「调研与实测（2027-01-01）」一节。
 
 ## 产品说明
 
-- **用来做什么**：agent 或操作者要查或改一个业务数据库时，数据库地址、库名、用户名等连接信息已经在 CMDB 的 `database` 配置项（CI）里，密码封存在同一个 CI 的 `cmdb_secret` 里；silphium 已有的「访问」（access broker，`internal/access`）本来就是受控连接 SSH / DB / K8s 的通道，带策略、人工审批、会话与加密录像。这一版把 [mink](https://github.com/eomecon/mink)（8 种引擎的 Go 库）接进「访问」的数据库通道，并让「访问」按 CMDB 的 `database` CI 工作——不再另起一套数据库工具。
+- **用来做什么**：agent 或操作者要查或改一个业务数据库时，数据库地址、库名、用户名等连接信息已经在 CMDB 的 `database` 配置项（CI）里，密码封存在同一个 CI 的 `cmdb_secret` 里（多台库共用同一套账号时，密码封存在一个 `credential` CI 里、由这些 `database` CI 引用）；silphium 已有的「访问」（access broker，`internal/access`）本来就是受控连接 SSH / DB / K8s 的通道，带策略、人工审批、会话与加密录像。这一版把 [mink](https://github.com/eomecon/mink)（8 种引擎的 Go 库）接进「访问」的数据库通道，并让「访问」按 CMDB 的 `database` CI 工作——不再另起一套数据库工具。
 - **做成后干成哪一件事**：给出一个 `database` CI 的 key 和一条语句，就能经「访问」的授权、人工审批、会话与录像执行并拿到结构化结果。只读语句直接执行；改、删、DDL 以及判定不出的语句停下来等人在 `/ui/access` 或 `silphium access approve <session_key>` 批准，不批准就不执行。
 - **第一版核心功能**：
   - **8 种引擎**：`mysql`、`postgres`、`clickhouse`、`mssql`、`sqlite`、`surrealdb`、`trino`、`redis`（mink v0.4.0 驱动；`pg`/`mariadb`/`sqlite3` 等别名归一到这 8 个）。
-  - **CMDB 为源，派生 target**：`database` CI 的 attrs 存连接信息；每次按 CI 执行前由 gateway 把 CI 派生（或更新）成一条 `access_target`（key = CI key）+ 一个默认 `access_account`（密码引用 `cmdb://<ci-key>/<name>`，无密钥时为空密码账号）+ 三条默认 `access_grant`（读直通、写与破坏需审批）+ 一条 `cmdb_link`。
+  - **CMDB 为源，派生 target**：`database` CI 的 attrs 存连接信息；每次按 CI 执行前由 gateway 把 CI 派生（或更新）成一条 `access_target`（key = CI key）+ 一个默认 `access_account`（密码引用 `cmdb://<ci-key>/<name>` 或共享凭据 CI 的 `cmdb://<credential-ci>/<name>`，无密钥时为空密码账号）+ 三条默认 `access_grant`（读直通、写与破坏需审批）+ 一条 `cmdb_link`。
+  - **共享凭据 CI（0.17.0）**：同一套账号密码用于多台库（如 `db-*.haochang.tv`）时，建一个 `credential` CI 持有共用用户名（`username` attr）与密码（它的 `cmdb_secret`），可声明 `host_pattern` 限定适用的地址；`database` CI 的 `password_secret` 指向它，不再每台复制一份密码——轮换只改一处，下次查询即生效。
   - **策略与审批复用「访问」**：`analyzeSQL` 抽成共享 `internal/sqlpolicy` 并扩到 8 引擎方言；判不出只读的语句按 `destructive`（fail-closed）走审批；解析失败或多语句直接拒绝。人工审批走「访问」既有的 `waiting_approval` 会话：`/ui/access` 批准/拒绝，或 `silphium access sessions --status waiting_approval` 找到后 `silphium access approve <session_key>`；等待上限 5 分钟，超时取消。
   - **入口**：内置工具 `silphium tool db list|query`（`silphium tool list` 可见 `db`）+ MCP `silphium-db`（`silphium mcp db`，工具 `db_list` / `db_query`）+ gateway `/api/access/databases` 与 `/api/access/exec` 的 `ci` 字段；gateway 启动自动注册 `mcp_server` 行与同名 skill，自家 chat 与 SDLC agent 自动可用。
   - **审计与观测复用「访问」**：`access_session` / `access_event` / `access_recording`（加密、脱敏，含查询结果 JSON）、`/ui/access` 页面；不新建 `db_query_log` 表。
@@ -19,7 +20,7 @@
 
 ### 目标
 
-- **G1 按 CI 查询**：给定 `type=database` 且 `status=active` 的 CI key 与一条语句，连接信息全部来自该 CI 的 attrs，密码来自同 CI 的 `cmdb_secret`，经「访问」的 grant 判定后执行并返回结构化结果。
+- **G1 按 CI 查询**：给定 `type=database` 且 `status=active` 的 CI key 与一条语句，连接信息全部来自该 CI 的 attrs，密码来自同 CI 或它引用的 `credential` CI 的 `cmdb_secret`，经「访问」的 grant 判定后执行并返回结构化结果。
 - **G2 改删需人工审批**：写（INSERT/UPDATE/DDL 等）与破坏（DELETE/DROP/TRUNCATE 等）语句进入 `waiting_approval` 会话，由人在 `/ui/access` 或命令行批准；拒绝、超时、取消都不执行。
 - **G3 内置工具 `db`**：`silphium tool db list` 列出 CMDB 里的 `database` CI（引擎、目标、库名、用户名、是否配了密钥、是否就绪）；`silphium tool db query <ci-key> --sql <SQL> [--timeout-sec N] [--json]` 执行一条语句；`--json` 输出网关原样 JSON。
 - **G4 MCP `silphium-db`**：`silphium mcp db` 提供 `db_list` 与 `db_query`；gateway 启动时自动注册 `mcp_server` 行与同名 skill；自家 chat / SDLC agent 自动可用。
@@ -29,7 +30,7 @@
 
 - **R1 只认 CMDB**：按 CI 执行时，CI 必须存在、`type=database`、`status=active`。不存在、类型不对、已退役都在派生与连接前拒绝。
 - **R2 连接信息只来自 CI attrs**：引擎、地址、端口、库名、用户名、TLS 等只读该 CI 的 attrs（词汇表见「数据模型与约束」）。引擎不支持、必填 attr 缺失或不合法、端口越界 → 拒绝并说明原因，不尝试连接。
-- **R3 密码只用 `cmdb://`**：`password_secret` attr 给出时必须是 `cmdb://<本 CI key>/<name>`；没给时若本 CI 有名为 `password` 的密钥就用它；都没有 → 空密码连接（sqlite、无密码 Redis、trust 认证的库）。显式给了 `password_secret` 但解析或解密失败 → 直接报 `secret_unavailable`，**不静默回退**到空密码。
+- **R3 密码只用 `cmdb://`**：`password_secret` attr 给出时必须是 `cmdb://<ci-key>/<name>`——`ci-key` 可以是本 CI（自己的密钥），也可以是一个 `credential` CI（共享凭据）；没给时若本 CI 有名为 `password` 的密钥就用它；都没有 → 空密码连接（sqlite、无密码 Redis、trust 认证的库）。显式给了 `password_secret` 但解析或解密失败 → 直接报 `secret_unavailable`，**不静默回退**到空密码。引用 `credential` CI 时：该 CI 必须存在、`type=credential`、`status=active`（否则 `invalid_attr`）；有 `host_pattern` attr 时数据库 `address` 必须匹配置（glob、大小写不敏感，如 `db-*.haochang.tv`），不匹配 → `invalid_attr` 且不派生；本 CI 的 `username` 为空时继承 `credential` CI 的 `username`，写了就以本 CI 为准。
 - **R4 每次执行现读、现派生、现解密**：不缓存 CI、密码、连接；CI attrs 改了，下一次查询就生效。派生 target 的字段随每次执行更新，派生 grant 只补缺不覆盖。
 - **R5 读直通、写与破坏需人工审批**：语句效果由 `internal/sqlpolicy` 判定：`read` 走读 grant 直接执行；`write` 命中写 grant（`require_approval=true`）→ `waiting_approval`；`destructive` 一律 `waiting_approval`。判不出的语句按 `destructive`（fail-closed）。解析失败、多语句 → 直接拒绝（`denied`），不进入审批。
 - **R6 审批是人做的**：「访问」的 MCP 工具不暴露批准/拒绝；批准只能在 `/ui/access` 或 `silphium access approve <session_key>`（CLI）。审批等待最长 5 分钟（`access.ServiceOptions.ApprovalWait` 缺省值）；拒绝 → `approval_rejected`，超时 → `timeout`，取消 → `session_closed`；三者都不执行。
@@ -63,7 +64,7 @@ CLI 输出：人类可读用表格（对齐现有 `silphium access` / `silphium 
 | A2 | 写语句（INSERT/UPDATE/DDL）进入 `waiting_approval`，批准后执行并返回结果 | 必须 |
 | A3 | 破坏语句（DELETE/DROP/TRUNCATE）进入 `waiting_approval`，拒绝后不执行并报 `approval_rejected` | 必须 |
 | A4 | 审批无人处理超过等待上限 → `timeout`，会话取消，不执行 | 应该 |
-| A5 | 密码来自同 CI 的 `cmdb_secret`（`password_secret` 或 `password`），派生账号只存 `cmdb://` 引用 | 必须 |
+| A5 | 密码来自同 CI 或引用的共享凭据 CI 的 `cmdb_secret`（`password_secret` 或 `password`），派生账号只存 `cmdb://` 引用 | 必须 |
 | A6 | 显式 `password_secret` 指向不存在或无法解密的密钥 → `secret_unavailable`，不回退空密码 | 应该 |
 | A7 | CI 不存在 / 不是 `database` / 已退役 → 分别报 `not_found` / `not_database` / `retired`，不连接 | 必须 |
 | A8 | 引擎不支持 / 必填 attr 缺失 / 端口越界 → `unsupported_engine` / `invalid_attr`，不派生不连接 | 必须 |
@@ -76,6 +77,7 @@ CLI 输出：人类可读用表格（对齐现有 `silphium access` / `silphium 
 | A15 | 同 key 已有非派生 target → `target_conflict`，不覆盖人工目标 | 应该 |
 | A16 | gateway 启动后 `mcp_server` 有 `silphium-db` 行与同名 skill；chat / SDLC agent 能调用 `db_list` / `db_query` | 应该 |
 | A17 | 六平台 `CGO_ENABLED=0` 编译通过（含 windows/amd64、windows/arm64） | 必须 |
+| A18 | 共享凭据：`credential` CI 持有 `username`/`host_pattern` 与密码；两个 `database` CI 的 `password_secret` 都指向它，派生账号都引用 `cmdb://<credential-ci>/password`，用户名沿用凭据 CI，凭据 CI 与每个派生 target 各有一条 `cmdb_link`（`role=credential`）；地址不匹配 `host_pattern` / 引用非 `credential` / 已退役 CI → `invalid_attr` 不派生；轮换只改凭据 CI 的密钥一次 | 必须 |
 
 ## 调研与实测（2027-01-01）
 
@@ -206,6 +208,8 @@ flowchart TD
 | `internal/gateway/server.go` | 改 | 注册 `GET /api/access/databases` |
 | `internal/cmdb/seed.go` | 改 | `proposeSeed` 跳过 `labels["cmdb_derived"] == "1"` 的 target（记入 skipped，原因 `derived from cmdb`） |
 | `schema/0033_access_db_mink.surql` | 新增 | `access_target.tls_mode`（string，默认 `''`）、`access_target.tls_name`（string，默认 `''`） |
+| `schema/0037_cmdb_credential.surql` | 新增（0.17.0） | `cmdb_ci.type` 白名单增加 `credential`（`DEFINE FIELD OVERWRITE ... ASSERT INSIDE [... , 'credential']`，只换定义不动已存行） |
+| `schema/0038_cmdb_link_credential.surql` | 新增（0.17.0） | `cmdb_link.single_ref` 改由 `DEFINE FIELD OVERWRITE` 定义：`ref_kind='doc'` 或 `role='credential'` 时为 `NONE`，让共享凭据 link 与属主 `role=access` link 能指向同一个 `access_target`（`cmdb_link_edge` 仍保证每个 CI 对同一 target 只有一条） |
 | `internal/dbtool/` | 新增（薄客户端） | `cli.go`（`Run(ctx, args, streams)`：`list`/`query`）、`client.go`（读 `~/.silphium/config.toml` 的 gateway 地址与 token，调 `/api/access/databases` 与 `/api/access/exec`）、`skill.go`（`BuiltinSkillMarkdown`、`BuiltinSkillDir`，同 `internal/repomap/skill.go`） |
 | `internal/tool/builtin.go` | 改 | 加 `dbSpec()`（`Name: "db"`，`Run` 转 `internal/dbtool.Run`），并在 `BuiltinSpecs()` 返回 |
 | `cmd/silphium/db_mcp.go` | 新增 | `silphium mcp db`：stdio JSON-RPC，工具 `db_list` / `db_query`，调 `/api/access/databases` 与 `/api/access/exec` |
@@ -257,7 +261,7 @@ flowchart TD
 }
 ```
 
-- 只读：不写任何记录，不解析密钥值；`secret_configured` 只看本 CI 有没有对应名称的密钥元数据（`password_secret` 指向的名字或 `password`）。
+- 只读：不写任何记录，不解析密钥值；`secret_configured` 看密钥属主 CI（本 CI，或 `password_secret` 引用的凭据 CI）有没有对应名称的密钥元数据（`password_secret` 指向的名字或 `password`）；引用了外部凭据 CI 时响应多一个 `credential` 字段给出其 key。
 - `ready=false` 时 `problem` 给出原因（`unsupported_engine` / `invalid_attr` 的中文说明）；`target` 对 sqlite 是文件路径。
 - 排序：按 CI key 升序；`status=active` 只列 active CI。
 - 失败：访问或 CMDB 未启用 → 503 `{"error": "..."}`。
@@ -301,22 +305,32 @@ flowchart TD
 | `address` | 非 sqlite 必需 | 主机名或 IP；sqlite 不用 |
 | `port` | 否 | 1–65535 的整数文本或数值（`5432` 或 `"5432"` 都认）；缺省或 0 按引擎默认：mysql 3306 / postgres 5432 / clickhouse 9000 / mssql 1433 / redis 6379 / surrealdb 8000 / trino 8080；越界或非数字 → `invalid_attr` |
 | `database` | sqlite 必需，其余可选 | 库名；sqlite 是文件路径；surrealdb 是 `ns/db`；trino 是 `catalog/schema`；redis 是 DB 编号（`0`–`15`） |
-| `username` | 否 | 为空则不传用户名（redis/sqlite 正常；mssql/trino 由驱动报连接错误） |
+| `username` | 否 | 为空则不传用户名（redis/sqlite 正常；mssql/trino 由驱动报连接错误）；引用了 `credential` CI 且本 attr 为空时继承凭据 CI 的 `username` |
 | `tls` | 否 | `disable`（缺省）｜`skip-verify`｜`preferred`｜`verify-full`；其它值 → `invalid_attr`；映射到 `access_target.tls_mode` |
 | `tls_name` | 否 | TLS 校验用的服务器名；空 = `address`；映射到 `access_target.tls_name` |
-| `password_secret` | 否 | 必须是 `cmdb://<本 CI key>/<name>`（`name` 匹配 `^[a-z][a-z0-9_]{0,31}$`）；指向别的 CI → `invalid_attr`；省略时用本 CI 名为 `password` 的密钥（若存在） |
+| `password_secret` | 否 | 必须是 `cmdb://<ci-key>/<name>`（`name` 匹配 `^[a-z][a-z0-9_]{0,31}$`）；`ci-key` 是本 CI 或一个 active 的 `credential` CI；其余 CI（不存在/非 credential/已退役）→ `invalid_attr`；省略时用本 CI 名为 `password` 的密钥（若存在） |
 | `gateway_key` | 否 | 透传 `access_target.gateway_key`（复用 access 既有 SSH 网关跳板） |
+
+**CMDB `credential` CI attrs 词汇表**（共享账号，被 `database` CI 引用；凭据本身仍封在它的 `cmdb_secret` 里，attrs 不放密码）：
+
+| attr | 必需 | 约束与说明 |
+|---|---|---|
+| `username` | 否 | 共用用户名；引用它的 `database` CI 未写 `username` 时继承 |
+| `host_pattern` | 否 | 适用地址的 glob（如 `db-*.haochang.tv`，大小写不敏感，只允许 `*`/`?` 通配，不含空白与 `/`）；设置后引用它的 `database` CI 的 `address` 必须匹配，否则 `invalid_attr` 且不派生；模式本身非法 → `invalid_attr` |
+
+凭据 CI 的密码用 `silphium cmdb secret set <credential-ci> <name>` 写入（通常名 `password`），`database` CI 用 `password_secret=cmdb://<credential-ci>/<name>` 引用；多个 `database` CI 引用同一个名字即共用同一份密钥。
 
 **派生记录（全部由 gateway 的 `ensureDerivedDBTarget` 写入）**：
 
 | 记录 | key | 字段 |
 |---|---|---|
 | `access_target` | `= CI key`（如 `db:orders-prod`） | `kind=db`、`engine`（规范化）、`address`、`port`、`database`、`tls`（`tls_mode==verify-full` 时 true 兼容旧字段）、`tls_mode`、`tls_name`、`gateway_key`、`name=CI.name`、`project`/`env`=CI 的、`labels=CI.labels 加 {"cmdb_derived":"1"}`、`enabled=true`；`created_by`/`updated_by`=`cmdb-sync` |
-| `access_account` | `<ci-key>:default` | `target_key=CI key`、`auth_type=db_password`、`username=attr username`（可空）、`secret_ref=cmdb://<ci-key>/<name>` 或空串、`is_default=true`、`enabled=true` |
+| `access_account` | `<ci-key>:default` | `target_key=CI key`、`auth_type=db_password`、`username=attr username`（可空；引用 `credential` CI 时可为继承的共用用户名）、`secret_ref=cmdb://<ci-key>/<name>` 或 `cmdb://<credential-ci>/<name>` 或空串、`is_default=true`、`enabled=true` |
 | `access_grant` | `<ci-key>:read` | `effect=read`、`query_allow=["(?s).*"]`、`require_approval=false` |
 | `access_grant` | `<ci-key>:write` | `effect=write`、`query_allow=["(?s).*"]`、`require_approval=true` |
 | `access_grant` | `<ci-key>:destructive` | `effect=destructive`、`query_allow=["(?s).*"]`、`require_approval=true` |
 | `cmdb_link` | CI → `ref_kind=access_target`、`ref_key=CI key` | `role=access`；`cmdb://` 密钥解析的前提（`ResolveSecretForTarget` 校验 link） |
+| `cmdb_link` | 被引用的 `credential` CI → `ref_kind=access_target`、`ref_key=CI key` | `role=credential`；仅在 `password_secret` 指向别的 CI 时补建（已存在跳过），让 `ResolveSecretForTarget` 放行共享凭据并把 `secret_used` 审计关联到凭据 CI 与 target |
 
 **约束**：
 
@@ -349,7 +363,7 @@ flowchart TD
 | 派生 | CI `type != database` | 400 `not_database` | 否 |
 | 派生 | CI `status != active` | 400 `retired` | 否 |
 | 派生 | 引擎不在 8 个里 | 400 `unsupported_engine` | 否 |
-| 派生 | 缺 `address`/`database`（按引擎）、端口非法、`tls` 非法、`password_secret` 不是 `cmdb://<本 CI>/…` | 400 `invalid_attr`（message 点名 attr） | 否 |
+| 派生 | 缺 `address`/`database`（按引擎）、端口非法、`tls` 非法、`password_secret` 格式非法、引用的 `credential` CI 不存在/非 credential/已退役、地址不匹配其 `host_pattern` | 400 `invalid_attr`（message 点名 attr / 地址） | 否 |
 | 派生 | 同 key 已有非派生 target | 409 `target_conflict` | 否 |
 | 请求 | `ci` 与 `target` 同时给 / 空语句 / 超 1 MiB | 400 `validation` | 否 |
 | 分类 | 多语句、无法解析 | 403 `denied`（原因「SQL 无法识别或包含多条语句」） | 是（`denied`） |
@@ -371,7 +385,7 @@ flowchart TD
 
 ### 运行与部署路径
 
-- **本地启动**：沿用仓库既有流程——`make update-local`（构建前端 + 安装 `~/.local/bin/silphium` + 重启 gateway），检查 `curl -s http://127.0.0.1:20188/health`；不需要新进程或新端口。gateway 启动时 `store.ApplySchema` 自动应用 `schema/0033_access_db_mink.surql`。
+- **本地启动**：沿用仓库既有流程——`make update-local`（构建前端 + 安装 `~/.local/bin/silphium` + 重启 gateway），检查 `curl -s http://127.0.0.1:20188/health`；不需要新进程或新端口。gateway 启动时 `store.ApplySchema` 自动应用 `schema/0033_access_db_mink.surql`、`schema/0037_cmdb_credential.surql` 与 `schema/0038_cmdb_link_credential.surql`。
 - **测试入口**：`go test ./internal/sqlpolicy/... ./internal/access/... ./internal/gateway/... ./internal/dbtool/... ./cmd/silphium/...`；集成测试沿用 access 既有 `service_integration_db_test.go` 的做法（sqlite 用 `:memory:`，MySQL/PG 需要真实服务时由环境开关控制）。
 - **远程/部署**：仓库发布流程不变（`scripts/build-release.sh` 与 `.github/workflows/release.yml` 用 `CGO_ENABLED=0` 交叉编译；M0 已实测六平台可编译）。无新环境变量、无新端口、无新守护进程。
 - **首次可用路径**：在 CMDB 登记一个 `database` CI（例如 `silphium cmdb ci add --type database --key db:orders-prod --name 订单库 --attr engine=postgres --attr address=10.0.0.5 --attr port=5432 --attr database=orders --attr username=app`），再存密钥（`silphium cmdb secret set db:orders-prod password --kind password`，交互式输入，值不走参数），然后 `silphium tool db list` 应显示就绪，`silphium tool db query db:orders-prod --sql "select 1"` 直通。
@@ -379,9 +393,9 @@ flowchart TD
 
 ### 部署配置说明
 
-- **CMDB 侧配置**：一个 `database` CI 的 attrs（见数据模型表）+ 同 CI 的 `cmdb_secret`（名 `password`，或由 `password_secret` 指向的名字）。密钥值只经 CLI 交互式输入或 stdin 写入，不从命令行参数、提示词、MCP 传入（沿用 0.10.0 规则）。
+- **CMDB 侧配置**：一个 `database` CI 的 attrs（见数据模型表）+ 同 CI 的 `cmdb_secret`（名 `password`，或由 `password_secret` 指向的名字）；多台库共用同一套账号密码时，建一个 `credential` CI（attrs `username` / `host_pattern`），用 `silphium cmdb secret set <credential-ci> password` 写一次密码，各 `database` CI 写 `password_secret=cmdb://<credential-ci>/password`。密钥值只经 CLI 交互式输入或 stdin 写入，不从命令行参数、提示词、MCP 传入（沿用 0.10.0 规则）。
 - **gateway 配置**：不需要新配置项。`~/.silphium/config.toml` 现有 gateway 地址与 token 被 `silphium tool db` / `silphium mcp db` 读取（同 `silphium access`）。
-- **迁移**：启动时自动执行 0033；旧 access target 的 `tls=true` 在 mink 路径等价 `verify-full`，`tls=false` 等价 `disable`，无需手工迁移。
+- **迁移**：启动时自动执行 0033、0037 与 0038；旧 access target 的 `tls=true` 在 mink 路径等价 `verify-full`，`tls=false` 等价 `disable`，无需手工迁移；已有 7 种 CI 类型的数据不受 0037 影响，`credential` 是新可选类型。
 - **跨方配置**：无（不引入第三方服务或新凭据来源）。
 
 ### 验收对齐与优先级
@@ -405,11 +419,12 @@ flowchart TD
 | A15 | 应该 | 非派生 target 冲突 | `labels.cmdb_derived` 检查 → `target_conflict` |
 | A16 | 应该 | 内置注册与 skill | `EnsureBuiltinDBMCPServer`/`EnsureBuiltinDBSkill` + chat/SDLC skill 并列 |
 | A17 | 必须 | 六平台编译 | M0 已实测通过；发布前再跑 `make release-build` |
+| A18 | 必须 | 共享凭据 CI | `resolveCredentialSpec`（凭据 CI 校验 / `host_pattern` / 用户名继承）+ `ensureCredentialLink`；`TestSharedCredentialCI` |
 
 ### 设计对说明交叉验证
 
 - 产品说明的「8 引擎」↔ `normalizeDBEngine` + mink 8 驱动；「CMDB 为源派生 target」↔ `ensureDerivedDBTarget`；「读直通、写与破坏人工审批」↔ 三条默认 grant + `Check` 的 `RequiresApproval`；「不建 `db_query_log`」↔ 复用 `access_session`/`access_event`/`access_recording`；「薄壳」↔ `internal/dbtool` 只做 HTTP 客户端与渲染。
-- 行为规则逐条落点：R1→派生校验；R2→`parseDatabaseCI`；R3→派生 account `secret_ref`；R4→每次 exec 前 ensure；R5/R6→`internal/access` 策略与审批；R7→`DBResult` 上限与录像；R8→`cmdb_derived` 冲突检查；R9→`cmdb seed` 跳过；R10→派生记录不删；R11→工具参数只有 CI 与语句。
+- 行为规则逐条落点：R1→派生校验；R2→`parseDatabaseCI`；R3→派生 account `secret_ref`（含 `resolveCredentialSpec` 的共享凭据 CI 校验与用户名继承）；R4→每次 exec 前 ensure；R5/R6→`internal/access` 策略与审批；R7→`DBResult` 上限与录像；R8→`cmdb_derived` 冲突检查；R9→`cmdb seed` 跳过；R10→派生记录不删；R11→工具参数只有 CI 与语句。
 - 旧草案中被替换的条目：`internal/dbtool` 服务端与 `/api/db/*`、`confirm_token`、`db_query_log`、`ResolveSecretForFeature("db_tool")` 全部删除；`silphium tool db` / `silphium mcp db` / 内置注册保留为薄壳。
 
 ### 技术不做
@@ -426,13 +441,14 @@ flowchart TD
 #### 1. 派生流程（`internal/gateway/db_derived.go`）
 
 1. `cmdb.Service.GetCI(ctx, ciKey)`：`ErrNotFound` → 404 `not_found`。校验 `ci.Type == "database"`（否则 400 `not_database`）、`ci.Status == "active"`（否则 400 `retired`）。
-2. `parseDatabaseCI(ci)`：读 `ci.Attrs`，规范化引擎、端口（缺省表）、tls、tls_name、gateway_key、password_secret；校验（R2）；输出 `derivedSpec{Engine, Address, Port, Database, Username, TLSMode, TLSName, GatewayKey, SecretName}`。
+2. `parseDatabaseCI(ci)`：读 `ci.Attrs`，规范化引擎、端口（缺省表）、tls、tls_name、gateway_key、password_secret（拆成 `SecretCIKey`/`SecretName`，`ci-key` 允许是本 CI 或别的 CI）；校验（R2）；输出 `derivedSpec{Engine, Address, Port, Database, Username, TLSMode, TLSName, GatewayKey, SecretCIKey, SecretName}`。
+2a. `resolveCredentialSpec(ctx, ci, spec)`：`SecretCIKey` 指向别的 CI 时，`GetCI` 该凭据 CI——必须 `type=credential` 且 active，有 `host_pattern` 时地址必须匹配，本 CI `username` 为空时继承凭据 CI 的 `username`；设 `SecretRef=cmdb://<credential-ci>/<name>`。错误 → 400 `invalid_attr`。
 3. 冲突检查：`access.Service.Targets(ctx)` 找不到同 key，或找到但 `Labels["cmdb_derived"] == "1"`；否则 409 `target_conflict`。
 4. `access.Service.PutTarget(ctx, Target{Key: ciKey, Kind: "db", ...}, "cmdb-sync")`——upsert。`TLS` 兼容字段 = `TLSMode == "verify-full"`。
 5. 账号：`access.Service.PutAccount(ctx, Account{Key: ciKey + ":default", TargetKey: ciKey, AuthType: "db_password", Username: spec.Username, SecretRef: spec.SecretRef, Default: true, Enabled: true}, "cmdb-sync")`。
-   - `spec.SecretRef`：`password_secret` attr 给出 → `cmdb://<ciKey>/<name>`；否则 `cmdb.ListSecrets(ctx, ciKey)` 有名为 `password` 的密钥 → `cmdb://<ciKey>/password`；否则 `""`（空密码账号）。
+   - `spec.SecretRef`：`password_secret` attr 给出 → `cmdb://<secret-owner>/<name>`（owner 是本 CI 或引用的凭据 CI，见步骤 2a）；否则 `cmdb.ListSecrets(ctx, ciKey)` 有名为 `password` 的密钥 → `cmdb://<ciKey>/password`；否则 `""`（空密码账号）。
 6. grants：`access.Service.Grants(ctx, ciKey)` 里按 key 补缺 `read`/`write`/`destructive`（`PutGrant`），已有的不动。
-7. link：`cmdb.LinkedTargetKeys(ctx, ciKey)` 不含 `ciKey` → `cmdb.AddLink(ctx, "cmdb-sync", LinkInput{CIKey: ciKey, RefKind: "access_target", RefKey: ciKey, Role: "access"})`（已存在则跳过，不报错）。
+7. link：`cmdb.LinkedTargetKeys(ctx, ciKey)` 不含 `ciKey` → `cmdb.AddLink(ctx, "cmdb-sync", LinkInput{CIKey: ciKey, RefKind: "access_target", RefKey: ciKey, Role: "access"})`（已存在则跳过，不报错）；`SecretCIKey` 指向外部凭据 CI 时，`ensureCredentialLink` 对凭据 CI 补 `LinkInput{CIKey: <credential-ci>, RefKind: "access_target", RefKey: ciKey, Role: "credential"}`（已存在跳过）——`ResolveSecretForTarget` 因此放行，`secret_used` 事件同时带凭据 CI 与 target。
 8. 全部成功才调 `access.Service.Exec`；任何一步失败都不连接数据库。
 
 > `access.Service.Grants` 是既有方法（`internal/access/service.go:182`）；`cmdb.Service.AddLink` / `LinkedTargetKeys` 也是既有方法（`internal/cmdb/service.go:395/479`）。
@@ -491,7 +507,7 @@ func Analyze(engine, sql string) (Analysis, error)
 
 #### 5. 列表（`GET /api/access/databases`）
 
-- `cmdb.Service.Search(ctx, cmdb.Filter{Type: "database", Status: status, Limit: limit})` 得 `[]cmdb.CISummary` 与 `truncated`（`CISummary` 不带 attrs）→ 对每条 CI 调 `cmdb.Service.GetCI` 拿 attrs 后 `parseDatabaseCI` 得 `engine/target/problem`；`cmdb.Service.ListSecrets(ctx, ciKey)` 查 `secret_name` 是否存在 → `secret_configured`；`target_key = ci.Key`；`ready = problem == ""`。`limit` 上限 200，N+1 次 `GetCI` 在这个规模内可接受。
+- `cmdb.Service.Search(ctx, cmdb.Filter{Type: "database", Status: status, Limit: limit})` 得 `[]cmdb.CISummary` 与 `truncated`（`CISummary` 不带 attrs）→ 对每条 CI 调 `cmdb.Service.GetCI` 拿 attrs 后 `parseDatabaseCI` + `resolveCredentialSpec` 得 `engine/target/username/credential/problem`；`cmdb.Service.ListSecrets(ctx, secretOwner)`（`SecretCIKey` 或本 CI）查 `secret_name` 是否存在 → `secret_configured`；`target_key = ci.Key`；`ready = problem == ""`。`limit` 上限 200，N+1 次 `GetCI` 在这个规模内可接受。
 - `q` 在 gateway 侧对 key/name/engine 做小写子串过滤（CMDB 的 `q` 搜索范围不同，避免语义混淆）；`limit` 缺省 50、最大 200；超过截断时 `truncated=true`。
 - 不写记录、不调用 `ensureDerivedDBTarget`（列表只读）；`ready` 只反映 attrs 合法性。
 
@@ -532,7 +548,7 @@ func Analyze(engine, sql string) (Analysis, error)
 - `internal/sqlpolicy/*_test.go`：8 引擎的 read/write/destructive 样例、多语句拒绝、未知语句 → destructive、空语句。
 - `internal/access/minkrun_test.go`：各引擎 `mink.Spec` 装配表（端口缺省、TLS 映射、sqlite Path、surrealdb/trino database 形态）、`Batch→DBResult` 映射（rows/affected/failed、Truncated）、sqlite `:memory:` 真跑 select/insert/update/delete。
 - `internal/access` 既有 policy/sqlpolicy 测试更新到新包；`service_integration_db_test.go` 改 sqlite。
-- `internal/gateway/db_derived_test.go`：`parseDatabaseCI` 全分支（缺 attr、非法端口、别名、tls 非法、password_secret 指向别的 CI）、`ensureDerivedDBTarget`（新派生、二次幂等、CI 改 attrs 后 target 更新、grant 被改后不覆盖、冲突 key、link 补建）、`/api/access/databases` 响应、`/api/access/exec` 带 `ci` 与 `target` 互斥。
+- `internal/gateway/db_derived_test.go`：`parseDatabaseCI` 全分支（缺 attr、非法端口、别名、tls 非法、password_secret 格式）、`ensureDerivedDBTarget`（新派生、二次幂等、CI 改 attrs 后 target 更新、grant 被改后不覆盖、冲突 key、link 补建）、`TestSharedCredentialCI`（共享凭据 CI 派生/继承用户名/`host_pattern` 校验/凭据 link 幂等/列表）、`/api/access/databases` 响应、`/api/access/exec` 带 `ci` 与 `target` 互斥。
 - `internal/cmdb/seed_test.go`：派生 target 被跳过。
 - `internal/store/sdlc_test.go`：`EnsureBuiltinDBMCPServer` / `EnsureBuiltinDBSkill` 幂等。
 - `cmd/silphium/db_mcp_test.go`（或 `internal/dbtool`）：`db_list`/`db_query` 对假 gateway 的请求形状与错误映射；MCP 工具定义。

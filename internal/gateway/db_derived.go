@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -19,7 +20,10 @@ const (
 	cmdbDerivedLabel = "cmdb_derived"
 )
 
-var cmdbSecretNameRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+var (
+	cmdbSecretNameRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+	cmdbCIKeyRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9:._-]{1,63}$`)
+)
 
 // dbInputError is a request-level failure of the CMDB database derivation or
 // listing. Status maps straight onto the HTTP response and Kind is the
@@ -58,8 +62,12 @@ type derivedSpec struct {
 	TLSMode    string
 	TLSName    string
 	GatewayKey string
-	SecretName string
-	SecretRef  string
+	// SecretCIKey is the CI that owns the password secret: the database CI
+	// itself, or a shared `credential` CI referenced by attrs.password_secret.
+	// Empty means no explicit reference (own CI's `password` secret, if any).
+	SecretCIKey string
+	SecretName  string
+	SecretRef   string
 }
 
 // parseDatabaseCI validates the attrs of one database CI and returns the
@@ -123,20 +131,21 @@ func parseDatabaseCI(ci cmdb.CI) (derivedSpec, error) {
 	if err != nil {
 		return derivedSpec{}, err
 	}
-	secretName, err := parsePasswordSecretAttr(attrs, ci.Key)
+	secretCIKey, secretName, err := parsePasswordSecretAttr(attrs)
 	if err != nil {
 		return derivedSpec{}, err
 	}
 	return derivedSpec{
-		Engine:     engine,
-		Address:    address,
-		Port:       port,
-		Database:   database,
-		Username:   username,
-		TLSMode:    tlsMode,
-		TLSName:    tlsName,
-		GatewayKey: gatewayKey,
-		SecretName: secretName,
+		Engine:      engine,
+		Address:     address,
+		Port:        port,
+		Database:    database,
+		Username:    username,
+		TLSMode:     tlsMode,
+		TLSName:     tlsName,
+		GatewayKey:  gatewayKey,
+		SecretCIKey: secretCIKey,
+		SecretName:  secretName,
 	}, nil
 }
 
@@ -208,25 +217,108 @@ func parseDatabaseTLS(attrs map[string]any) (string, error) {
 	}
 }
 
-// parsePasswordSecretAttr validates the optional password_secret attr. It
-// must reference a secret on the same CI as cmdb://<ci-key>/<name>.
-func parsePasswordSecretAttr(attrs map[string]any, ciKey string) (string, error) {
+// parsePasswordSecretAttr parses the optional password_secret attr as
+// cmdb://<ci-key>/<name>. The referenced CI may be the database CI itself
+// (its own secret) or a shared `credential` CI; resolveCredentialSpec checks
+// which one it is when the CI actually exists.
+func parsePasswordSecretAttr(attrs map[string]any) (string, string, error) {
 	raw, present, err := attrText(attrs, "password_secret")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !present {
-		return "", nil
+		return "", "", nil
 	}
 	if !strings.HasPrefix(raw, "cmdb://") {
-		return "", dbInputErr(http.StatusBadRequest, "invalid_attr", "attr password_secret 必须是 cmdb://<本 CI key>/<name>")
+		return "", "", dbInputErr(http.StatusBadRequest, "invalid_attr", "attr password_secret 必须是 cmdb://<ci-key>/<name>")
 	}
 	rest := strings.TrimPrefix(raw, "cmdb://")
 	ciPart, name, ok := strings.Cut(rest, "/")
-	if !ok || ciPart != ciKey || !cmdbSecretNameRe.MatchString(name) {
-		return "", dbInputErr(http.StatusBadRequest, "invalid_attr", "attr password_secret 必须是 cmdb://%s/<name>", ciKey)
+	if !ok || !cmdbCIKeyRe.MatchString(ciPart) || !cmdbSecretNameRe.MatchString(name) {
+		return "", "", dbInputErr(http.StatusBadRequest, "invalid_attr", "attr password_secret 必须是 cmdb://<ci-key>/<name>")
 	}
-	return name, nil
+	return ciPart, name, nil
+}
+
+// resolveCredentialSpec handles a password_secret that points at another CI.
+// That CI must be an active `credential` CI; when it declares a host_pattern
+// attr the database address must match it (glob, case-insensitive), and an
+// empty database username inherits the credential CI's username. Secrets of a
+// shared credential CI are never copied: the derived account keeps pointing at
+// cmdb://<credential-ci>/<name>.
+func (s *Server) resolveCredentialSpec(ctx context.Context, ci cmdb.CI, spec derivedSpec) (derivedSpec, error) {
+	if spec.SecretCIKey == "" || spec.SecretCIKey == ci.Key {
+		return spec, nil
+	}
+	cred, err := s.cmdb.GetCI(ctx, spec.SecretCIKey)
+	if err != nil {
+		if errors.Is(err, cmdb.ErrNotFound) {
+			return spec, dbInputErr(http.StatusBadRequest, "invalid_attr",
+				"attr password_secret 引用的 CI 不存在: %s", spec.SecretCIKey)
+		}
+		return spec, err
+	}
+	if cred.Type != cmdb.TypeCredential {
+		return spec, dbInputErr(http.StatusBadRequest, "invalid_attr",
+			"attr password_secret 引用的 CI %s 类型是 %s，不是 credential", cred.Key, cred.Type)
+	}
+	if cred.Status != cmdb.StatusActive {
+		return spec, dbInputErr(http.StatusBadRequest, "invalid_attr",
+			"attr password_secret 引用的凭据 CI %s 状态是 %s，不是 active", cred.Key, cred.Status)
+	}
+	pattern, _, err := attrText(cred.Attrs, "host_pattern")
+	if err != nil {
+		return spec, err
+	}
+	if err := checkCredentialHostPattern(cred.Key, pattern, spec.Address); err != nil {
+		return spec, err
+	}
+	if spec.Username == "" {
+		username, _, err := attrText(cred.Attrs, "username")
+		if err != nil {
+			return spec, err
+		}
+		spec.Username = username
+	}
+	spec.SecretRef = "cmdb://" + cred.Key + "/" + spec.SecretName
+	return spec, nil
+}
+
+// checkCredentialHostPattern matches one database address against a
+// credential CI's optional host_pattern glob (e.g. db-*.haochang.tv).
+func checkCredentialHostPattern(credKey, pattern, address string) error {
+	p := strings.ToLower(strings.TrimSpace(pattern))
+	if p == "" {
+		return nil
+	}
+	if strings.ContainsAny(p, " \t\r\n/\\") {
+		return dbInputErr(http.StatusBadRequest, "invalid_attr",
+			"凭据 CI %s 的 host_pattern 无效: %s", credKey, pattern)
+	}
+	if _, err := path.Match(p, ""); err != nil {
+		return dbInputErr(http.StatusBadRequest, "invalid_attr",
+			"凭据 CI %s 的 host_pattern 无效: %s", credKey, pattern)
+	}
+	host := strings.ToLower(strings.TrimSpace(address))
+	if host == "" {
+		return dbInputErr(http.StatusBadRequest, "invalid_attr",
+			"没有 address，无法匹配凭据 CI %s 的 host_pattern %s", credKey, pattern)
+	}
+	ok, err := path.Match(p, host)
+	if err != nil || !ok {
+		return dbInputErr(http.StatusBadRequest, "invalid_attr",
+			"数据库地址 %s 不匹配凭据 CI %s 的 host_pattern %s", address, credKey, pattern)
+	}
+	return nil
+}
+
+// secretOwnerKey returns the CI that owns the password secret: a referenced
+// credential CI, or the database CI itself.
+func secretOwnerKey(ciKey string, spec derivedSpec) string {
+	if spec.SecretCIKey != "" {
+		return spec.SecretCIKey
+	}
+	return ciKey
 }
 
 // ensureDerivedDBTarget validates the CI and upserts the access target,
@@ -255,6 +347,10 @@ func (s *Server) ensureDerivedDBTarget(ctx context.Context, ciKey string) (deriv
 	if err != nil {
 		return derivedSpec{}, err
 	}
+	spec, err = s.resolveCredentialSpec(ctx, ci, spec)
+	if err != nil {
+		return derivedSpec{}, err
+	}
 
 	targets, err := s.access.Targets(ctx)
 	if err != nil {
@@ -271,7 +367,8 @@ func (s *Server) ensureDerivedDBTarget(ctx context.Context, ciKey string) (deriv
 		break
 	}
 
-	secrets, err := s.cmdb.ListSecrets(ctx, ciKey)
+	secretOwner := secretOwnerKey(ciKey, spec)
+	secrets, err := s.cmdb.ListSecrets(ctx, secretOwner)
 	if err != nil {
 		return derivedSpec{}, err
 	}
@@ -285,7 +382,7 @@ func (s *Server) ensureDerivedDBTarget(ctx context.Context, ciKey string) (deriv
 		}
 	}
 	if secretName != "" {
-		spec.SecretRef = "cmdb://" + ciKey + "/" + secretName
+		spec.SecretRef = "cmdb://" + secretOwner + "/" + secretName
 	}
 
 	labels := make(map[string]string, len(ci.Labels)+1)
@@ -351,7 +448,33 @@ func (s *Server) ensureDerivedDBTarget(ctx context.Context, ciKey string) (deriv
 			return derivedSpec{}, err
 		}
 	}
+	if spec.SecretCIKey != "" && spec.SecretCIKey != ciKey {
+		if err := s.ensureCredentialLink(ctx, spec.SecretCIKey, ciKey); err != nil {
+			return derivedSpec{}, err
+		}
+	}
 	return spec, nil
+}
+
+// ensureCredentialLink binds a shared credential CI to one derived access
+// target so ResolveSecretForTarget hands its secret out for that target and
+// the secret_used audit event is traceable to both sides.
+func (s *Server) ensureCredentialLink(ctx context.Context, credKey, targetKey string) error {
+	links, err := s.cmdb.LinkedTargetKeys(ctx, credKey)
+	if err != nil {
+		return err
+	}
+	for _, key := range links {
+		if key == targetKey {
+			return nil
+		}
+	}
+	if _, err := s.cmdb.AddLink(ctx, cmdbDerivedActor, cmdb.LinkInput{
+		CIKey: credKey, RefKind: cmdb.RefAccessTarget, RefKey: targetKey, Role: "credential",
+	}); err != nil && !errors.Is(err, cmdb.ErrConflict) {
+		return err
+	}
+	return nil
 }
 
 // accessDatabaseItem is one row of GET /api/access/databases.
@@ -362,6 +485,7 @@ type accessDatabaseItem struct {
 	Target           string `json:"target"`
 	Database         string `json:"database,omitempty"`
 	Username         string `json:"username,omitempty"`
+	Credential       string `json:"credential,omitempty"`
 	SecretConfigured bool   `json:"secret_configured"`
 	SecretName       string `json:"secret_name,omitempty"`
 	TargetKey        string `json:"target_key"`
@@ -415,9 +539,15 @@ func (s *Server) listDatabases(ctx context.Context, q, status string, limit int)
 				continue
 			}
 		}
+		if parseErr == nil {
+			spec, parseErr = s.resolveCredentialSpec(ctx, ci, spec)
+		}
 		item := accessDatabaseItem{
 			CIKey: ci.Key, Name: ci.Name, Engine: spec.Engine,
 			Database: spec.Database, Username: spec.Username, TargetKey: ci.Key,
+		}
+		if spec.SecretCIKey != "" && spec.SecretCIKey != ci.Key {
+			item.Credential = spec.SecretCIKey
 		}
 		if parseErr != nil {
 			var de *dbInputError
@@ -451,18 +581,21 @@ func (s *Server) listDatabases(ctx context.Context, q, status string, limit int)
 				item.Target = raw
 			}
 		}
-		secrets, serr := s.cmdb.ListSecrets(ctx, ci.Key)
+		secrets, serr := s.cmdb.ListSecrets(ctx, secretOwnerKey(ci.Key, spec))
 		if serr == nil {
 			for _, meta := range secrets {
+				if spec.SecretName != "" {
+					if meta.Name == spec.SecretName {
+						item.SecretConfigured = true
+						item.SecretName = meta.Name
+					}
+					continue
+				}
 				if meta.Name == "password" {
 					item.SecretConfigured = true
 					if item.SecretName == "" {
 						item.SecretName = "password"
 					}
-				}
-				if meta.Name == spec.SecretName {
-					item.SecretConfigured = true
-					item.SecretName = meta.Name
 				}
 			}
 		}

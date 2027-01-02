@@ -54,7 +54,7 @@
 | 字段 | 含义 | 规则 |
 |---|---|---|
 | `key` | 稳定标识，跨类型全局唯一 | 见 R1；创建后不可改 |
-| `type` | 实体类型 | 七选一白名单，见下 |
+| `type` | 实体类型 | 八选一白名单，见下 |
 | `name` | 展示名 | 默认等于 key，可改 |
 | `project` | 项目 / 业务域 | 自由字符串，可空 |
 | `env` | 环境（prod / staging / …） | 自由字符串，可空 |
@@ -66,7 +66,7 @@
 | `rev` | 版本号 | 从 1 起，每次成功更新 +1（R4） |
 | `created_at/by`、`updated_at/by` | 审计 | 自动记录 |
 
-**类型白名单（7 种，不可扩展）**：`service`（服务）、`host`（主机）、`database`（数据库实例 / 库）、`kube_cluster`（Kubernetes 集群或 context）、`kube_namespace`（命名空间）、`workload`（K8s 中的部署/工作负载单元）、`domain`（对外域名）。需要更细的分类用 `labels`。
+**类型白名单（8 种，不可扩展；0.17.0 增加 `credential`）**：`service`（服务）、`host`（主机）、`database`（数据库实例 / 库）、`kube_cluster`（Kubernetes 集群或 context）、`kube_namespace`（命名空间）、`workload`（K8s 中的部署/工作负载单元）、`domain`（对外域名）、`credential`（共享凭据持有者：用户名 / 适用地址模式写在 attrs，密码仍封在它的 `cmdb_secret` 里、以 `cmdb://` 引用；供数据库工具等通过引用共用一套账号，attrs 本身不放密码）。需要更细的分类用 `labels`。
 
 ### 4.2 关系 Rel
 
@@ -114,7 +114,7 @@ CI 与外部系统对象之间的关联。Link 归 CMDB 所有，被绑定的系
 | 编号 | 规则 |
 |---|---|
 | R1 | **key**：`^[a-z0-9][a-z0-9:._-]{1,63}$`，全局唯一，创建后不可改。推荐写法 `<type>:<slug>`（如 `service:payment-api`、`host:web-01`），**推荐但不强制**。重复创建返回冲突。 |
-| R2 | **type** 只能取七种白名单之一；非法值在 schema 与校验两层拒绝。 |
+| R2 | **type** 只能取八种白名单之一（0.17.0 起含 `credential`）；非法值在 schema 与校验两层拒绝。 |
 | R3 | **project / env / owner** 是自由字符串，不建外键、不做强校验（避免登记被阻断）；搜索按值精确匹配；M1 不提供候选值提示（等出现真实需求再补）。 |
 | R4 | **乐观锁**：更新 CI 必须携带当前 `rev`；`rev` 不匹配返回冲突（409），不静默覆盖；成功则 `rev + 1`。创建时不允许指定 `rev`。 |
 | R5 | **来源与覆盖**：`manual` 人工值最高，发现（`discovered`，M2）不得覆盖人工值；`imported` 种子只补缺，重跑不修改已存在的 CI 与绑定。 |

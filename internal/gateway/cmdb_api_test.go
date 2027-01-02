@@ -50,6 +50,8 @@ type stubCMDBService struct {
 	getCIErr   error
 	addLinkErr error
 	cis        map[string]cmdb.CI
+	keysByCI   map[string][]string
+	linksAdded []cmdb.LinkInput
 }
 
 func (s *stubCMDBService) CreateCI(_ context.Context, actor string, ci cmdb.CI) (cmdb.CI, error) {
@@ -125,6 +127,7 @@ func (s *stubCMDBService) ListRels(_ context.Context, ci, rel string, limit int)
 
 func (s *stubCMDBService) AddLink(_ context.Context, actor string, in cmdb.LinkInput) (cmdb.Link, error) {
 	s.actor, s.lastIn = actor, in
+	s.linksAdded = append(s.linksAdded, in)
 	if s.addLinkErr != nil {
 		return cmdb.Link{}, s.addLinkErr
 	}
@@ -148,6 +151,9 @@ func (s *stubCMDBService) LinkedTargetKeys(_ context.Context, ciKey string) ([]s
 	s.lastKey = ciKey
 	if s.err != nil {
 		return nil, s.err
+	}
+	if s.keysByCI != nil {
+		return s.keysByCI[ciKey], nil
 	}
 	return s.keys, nil
 }
